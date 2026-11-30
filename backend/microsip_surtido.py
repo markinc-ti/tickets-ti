@@ -1220,3 +1220,118 @@ def ordenes_excel(r, empresa_nombre="", marca=None):
         pass
     out = BytesIO(); wb.save(out)
     return out.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------
+# Reparto: cómo se reparte lo que hay (Excel corto)
+# ---------------------------------------------------------------------------------------------
+def _corto(nombre):
+    n = re.sub(r"^\s*ALMAC[EÉ]N\s+", "", nombre or "", flags=re.I).strip()
+    return n or (nombre or "")
+
+
+def reparto_excel(r, empresa_nombre=""):
+    """Breve y fácil: por artículo, cuánto hay en CEDIS, cuánto se manda a cada sucursal y cuánto se queda.
+    Ej.: hay 500 guantes en CEDIS → 13 Sur 100, Dentigo 150, 33 Pte 200, se quedan 50.
+    Hojas: 'Reparto de CEDIS' (una fila por artículo), 'Entre sucursales' y 'Por sucursal' (lista para surtir)."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter as L
+    wb = Workbook(write_only=True)
+    A = "Arial"
+    ROJO = PatternFill("solid", fgColor="D8192F"); VERDE = PatternFill("solid", fgColor="E2EFDA"); GRIS = PatternFill("solid", fgColor="F2F2F2")
+    F_T = Font(name=A, size=13, bold=True); F_S = Font(name=A, size=9, color="595959"); F_C = Font(name=A, bold=True, color="FFFFFF")
+    F_N = Font(name=A, size=10); F_B = Font(name=A, size=10, bold=True)
+    AC = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ENT = '#,##0;-#,##0;""'
+
+    def c(ws, v, f=F_N, fill=None, al=None, fmt=None):
+        x = WriteOnlyCell(ws, value=v)
+        x.font = f
+        if fill is not None:
+            x.fill = fill
+        if al is not None:
+            x.alignment = al
+        if fmt:
+            x.number_format = fmt
+        return x
+
+    cedis_nom = "CEDIS"
+    sub = f"{empresa_nombre} · {_encabezado(r)}" if empresa_nombre else _encabezado(r)
+
+    # --- Hoja 1: Reparto de CEDIS
+    arts = {}
+    for x in r.get("de_cedis") or []:
+        a = arts.setdefault(x["articulo_id"], {"articulo": x["articulo"], "clave": x["clave"], "cedis": x.get("cedis_tiene") or 0, "dest": {}})
+        a["dest"][_corto(x["destino"])] = a["dest"].get(_corto(x["destino"]), 0) + x["cantidad"]
+    orden = [_corto(t["nombre"]) for t in r.get("tiendas") or []]
+    sucs = [s for s in orden if any(s in a["dest"] for a in arts.values())]
+    sucs += sorted({s for a in arts.values() for s in a["dest"]} - set(sucs))
+    n = len(sucs)
+    ws = wb.create_sheet("Reparto de CEDIS")
+    for i, w in enumerate([46, 16, 12] + [12] * n + [12, 13], 1):
+        ws.column_dimensions[L(i)].width = w
+    ws.freeze_panes = "D5"
+    ws.auto_filter.ref = f"A4:{L(5 + n)}{4 + max(len(arts), 1)}"
+    ws.append([c(ws, f"Reparto de lo que hay en {cedis_nom}", F_T)])
+    ws.append([c(ws, sub, F_S)])
+    ws.append([c(ws, f"Cuánto hay en {cedis_nom}, cuánto se manda a cada sucursal y cuánto se queda. Según la venta de cada sucursal; "
+                     f"{cedis_nom} se guarda lo que necesita para su propia venta.", F_S)])
+    ws.append([c(ws, h, F_C, ROJO, AC) for h in ["Artículo", "Clave", f"Hay en {cedis_nom}"] + [f"→ {s}" for s in sucs] + ["Total a mandar", f"Se queda en {cedis_nom}"]])
+    fila = 5
+    ct, cq = L(4 + n), L(5 + n)
+    for a in sorted(arts.values(), key=lambda a: a["articulo"]):
+        ws.append([c(ws, a["articulo"]), c(ws, a["clave"]), c(ws, a["cedis"], F_B, fmt=ENT)]
+                  + [c(ws, a["dest"].get(s) or None, fmt=ENT) for s in sucs]
+                  + [c(ws, f"=SUM(D{fila}:{L(3 + n)}{fila})" if n else 0, F_B, fill=GRIS, fmt=ENT),
+                     c(ws, f"=C{fila}-{ct}{fila}", F_B, fill=VERDE, fmt=ENT)])
+        fila += 1
+    if arts:
+        ws.append([c(ws, "TOTAL", F_B), c(ws, ""), c(ws, f"=SUM(C5:C{fila - 1})", F_B, fmt=ENT)]
+                  + [c(ws, f"=SUM({L(4 + k)}5:{L(4 + k)}{fila - 1})", F_B, fmt=ENT) for k in range(n)]
+                  + [c(ws, f"=SUM({ct}5:{ct}{fila - 1})", F_B, fill=GRIS, fmt=ENT), c(ws, f"=SUM({cq}5:{cq}{fila - 1})", F_B, fill=VERDE, fmt=ENT)])
+    else:
+        ws.append([c(ws, f"{cedis_nom} no tiene que mandar nada con estos filtros.")])
+
+    # --- Hoja 2: Entre sucursales
+    ent = sorted(r.get("entre_sucursales") or [], key=lambda x: (x["articulo"], x["origen"]))
+    ws = wb.create_sheet("Entre sucursales")
+    for i, w in enumerate([46, 16, 18, 18, 10], 1):
+        ws.column_dimensions[L(i)].width = w
+    ws.freeze_panes = "A5"
+    ws.auto_filter.ref = f"A4:E{4 + max(len(ent), 1)}"
+    ws.append([c(ws, "Lo que se pasan las sucursales entre ellas", F_T)])
+    ws.append([c(ws, sub, F_S)])
+    ws.append([c(ws, "La que no lo vende (o le sobra mucho) se lo pasa a la que sí lo vende y le falta.", F_S)])
+    ws.append([c(ws, h, F_C, ROJO, AC) for h in ("Artículo", "Clave", "De", "A", "Cantidad")])
+    for x in ent:
+        ws.append([c(ws, x["articulo"]), c(ws, x["clave"]), c(ws, _corto(x["origen"])), c(ws, _corto(x["destino"]), F_B), c(ws, x["cantidad"], F_B, fmt=ENT)])
+    if not ent:
+        ws.append([c(ws, "No hay traspasos entre sucursales con estos filtros.")])
+
+    # --- Hoja 3: Por sucursal (lo que va a recibir cada una, para surtir)
+    lst = [(_corto(x["destino"]), x["articulo"], x["clave"], x["cantidad"], cedis_nom) for x in r.get("de_cedis") or []]
+    lst += [(_corto(x["destino"]), x["articulo"], x["clave"], x["cantidad"], _corto(x["origen"])) for x in ent]
+    lst.sort(key=lambda t: (orden.index(t[0]) if t[0] in orden else 99, t[0], t[1]))
+    ws = wb.create_sheet("Por sucursal")
+    for i, w in enumerate([18, 46, 16, 10, 18], 1):
+        ws.column_dimensions[L(i)].width = w
+    ws.freeze_panes = "A5"
+    ws.auto_filter.ref = f"A4:E{4 + max(len(lst), 1)}"
+    ws.append([c(ws, "Lo que recibe cada sucursal", F_T)])
+    ws.append([c(ws, sub, F_S)])
+    ws.append([c(ws, "Filtra por sucursal para tener su lista: qué le llega, cuánto y de dónde.", F_S)])
+    ws.append([c(ws, h, F_C, ROJO, AC) for h in ("Sucursal", "Artículo", "Clave", "Cantidad", "Viene de")])
+    for s, art, cl, q, de in lst:
+        ws.append([c(ws, s, F_B), c(ws, art), c(ws, cl), c(ws, q, F_B, fmt=ENT), c(ws, de)])
+    if not lst:
+        ws.append([c(ws, "No hay nada que repartir con estos filtros.")])
+    try:
+        from openpyxl.workbook.properties import CalcProperties
+        wb.calculation = CalcProperties(fullCalcOnLoad=True)
+    except Exception:
+        pass
+    out = BytesIO(); wb.save(out)
+    return out.getvalue()
