@@ -278,7 +278,21 @@ def _sumar_meses(f, n):
     return date(a, m, min(f.day, monthrange(a, m)[1]))
 
 
-def _existencias(cur):
+def _existencias(cur, diag=None):
+    """Existencia real por almacén = entradas - salidas de SALDOS_IN (lo mismo que muestra Microsip).
+    No se usa CAPAS_COSTOS: en la base real (30 nov 2026) las capas no cuadran (ej. CARTUCHO DE TURBOCAINA:
+    capas dicen 13 SUR 0 y CEDIS 1,850 con valor negativo; SALDOS_IN dice 13 SUR 32 y CEDIS 0), porque los costos
+    no se han recalculado. Una existencia negativa (se vendió sin tener) cuenta como 0."""
+    try:
+        cur.execute("""SELECT ALMACEN_ID, ARTICULO_ID, SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) FROM SALDOS_IN
+                       GROUP BY ALMACEN_ID, ARTICULO_ID""")
+        out = {(a, b): max(0.0, float(e or 0)) for a, b, e in cur.fetchall() if e and float(e) > 0}
+        if diag is not None:
+            diag["existencias"] = "SALDOS_IN"
+        return out
+    except Exception as e:
+        if diag is not None:
+            diag["existencias"] = f"CAPAS_COSTOS (SALDOS_IN falló: {str(e)[-120:]})"
     cur.execute("""SELECT ALMACEN_ID, ARTICULO_ID, SUM(EXISTENCIA) FROM CAPAS_COSTOS
                    WHERE CAPA_AGOTADA = 'N' GROUP BY ALMACEN_ID, ARTICULO_ID""")
     return {(a, b): float(e or 0) for a, b, e in cur.fetchall()}
@@ -927,7 +941,7 @@ def _leer_microsip(config, desde, hasta, diagnostico):
         cur.execute("SELECT ALMACEN_ID, NOMBRE FROM ALMACENES")
         crudos = {i: (_t(n) or "") for i, n in cur.fetchall()}
         ventas, abiertos_sets = _ventas(cur, desde, hasta, hasta - timedelta(days=29), diag, diagnostico)
-        existencias = _existencias(cur)
+        existencias = _existencias(cur, diag)
         traspasos = _traspasos(cur, desde, hasta, diag)
         lotes = _lotes_caducidad(cur, diag)
         ids = {a for (_, a) in ventas} | {t["articulo"] for t in traspasos} | {a for (_, a) in existencias}
