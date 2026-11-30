@@ -1522,16 +1522,17 @@ def api_surtido(dias: int = 365, cobertura: Optional[int] = None, tiendas: Optio
 @app.get("/api/microsip/surtido/{formato}")
 def api_surtido_archivo(formato: str, dias: int = 365, cobertura: Optional[int] = None, tiendas: Optional[str] = None,
                         cedis: Optional[str] = None, texto: Optional[str] = None, lineas: Optional[str] = None, atipicas: bool = True,
-                        semanas: Optional[float] = None, marca: Optional[str] = None, usuario: dict = Depends(requiere_surtido)):
-    if formato not in ("excel", "pdf", "ordenes-pdf", "ordenes-excel", "reparto-excel"):
+                        semanas: Optional[float] = None, marca: Optional[str] = None, sucursal: Optional[str] = None,
+                        usuario: dict = Depends(requiere_surtido)):
+    if formato not in ("excel", "pdf", "ordenes-pdf", "ordenes-excel", "reparto-excel", "pedido-excel", "pedido-pdf"):
         raise HTTPException(status_code=404, detail="Formato desconocido")
     try:
-        return _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, lineas, atipicas, semanas, marca)
+        return _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, lineas, atipicas, semanas, marca, sucursal)
     finally:
         microsip_surtido.liberar_memoria()
 
 
-def _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, lineas, atipicas, semanas, marca):
+def _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, lineas, atipicas, semanas, marca, sucursal=None):
     r = _surtido(usuario, dias, cobertura, tiendas, cedis, texto, lineas, atipicas=atipicas, semanas=semanas)
     empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
     if formato.startswith("ordenes-"):
@@ -1543,6 +1544,15 @@ def _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, l
         return Response(content=microsip_surtido.ordenes_excel(r, empresa, marca),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="ordenes_compra_{sufijo}.xlsx"'})
+    if formato.startswith("pedido-"):
+        # Pedido sugerido de una sucursal (sucursal = su nombre tal como sale en la consulta; vacío = todas).
+        suf = re.sub(r"[^A-Za-z0-9]+", "_", sucursal or "todas").strip("_") or "todas"
+        if formato == "pedido-pdf":
+            return Response(content=microsip_surtido.pedido_pdf(r, empresa, sucursal), media_type="application/pdf",
+                            headers={"Content-Disposition": f'attachment; filename="pedido_{suf}.pdf"'})
+        return Response(content=microsip_surtido.pedido_excel(r, empresa, sucursal),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="pedido_{suf}.xlsx"'})
     if formato == "reparto-excel":
         return Response(content=microsip_surtido.reparto_excel(r, empresa),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

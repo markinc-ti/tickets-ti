@@ -588,7 +588,7 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
         x["n"] = len(x["folios"])
 
     nom = lambda a: nombres_alm.get(a, str(a))
-    comprar, de_cedis, entre, frecuentes, no_vende, parados, detalle, atipicas = [], [], [], [], [], [], [], []
+    comprar, de_cedis, entre, frecuentes, no_vende, parados, detalle, atipicas, pedidos = [], [], [], [], [], [], [], [], []
     for a in sorted(arts, key=lambda x: info[x]["nombre"]):
         i = info[a]
         filas = {}
@@ -640,8 +640,10 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
         faltas.sort(key=lambda x: -filas[x[0]]["vd"])
         cedis_queda = cedis_disp
         sin_cubrir = 0
+        ped = {}   # pedido de cada sucursal: cuánto pide y de dónde le llega
         for t, falta in faltas:
             f = filas[t]
+            p = ped[t] = {"pedir": falta, "cedis": 0, "suc": []}
             porque = (f"vende {f['vd']:.1f} por día hábil ({f['vendido']:,.0f} en {f['habiles']} días que abrió"
                       + (f", sin contar ventas atípicas: en total vendió {f['vendido_real']:,.0f}" if f["vendido_real"] - f["vendido"] >= 1 else "")
                       + f") y tiene {f['existencia']:,.0f}: le alcanza {_fmt_dias(f['cobertura'])}")
@@ -658,6 +660,7 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
                               "motivo_destino": f"En {nom(t)} {porque}.", "vd_destino": f["vd"]})
                 sobra[o]["cant"] -= q
                 falta -= q
+                p["suc"].append(f"{nom(o)} {q:,}")
             if falta > 0 and cedis_queda >= 1:
                 q = int(min(falta, math.floor(cedis_queda)))
                 if q > 0:
@@ -666,6 +669,8 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
                                      "completo": q >= falta})
                     cedis_queda -= q
                     falta -= q
+                    p["cedis"] = q
+            p["sin"] = max(0, falta)
             if falta > 0:
                 sin_cubrir += falta
 
@@ -712,6 +717,33 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
                                  "recomendacion": f"No mandarle más. Le llegaron {r['u']:,.0f} en {r['n']} traspaso(s) y vendió {f['vendido_real']:,.0f}"
                                                   + (f"; tiene {f['existencia']:,.0f}: {destino_reg}." if f["existencia"] >= 1 else ".")})
 
+        # Pedido por sucursal: lo que le falta (lo mismo que se reparte arriba) y, si pide prestado seguido a otras
+        # sucursales y sí lo vende, completar su mínimo aunque todavía no esté en faltante, para que ya no pida prestado.
+        for t, f in filas.items():
+            p = ped.get(t)
+            r = rec_por.get((t, a))
+            extra = False
+            if not p and r and r["n"] >= 2 and f["vd"] > 0 and f["vendido_real"] >= 0.6 * r["u"] and f["existencia"] < f["objetivo"]:
+                q = f["objetivo"] - int(math.floor(f["existencia"]))
+                if q > 0:
+                    dc = int(min(q, math.floor(cedis_queda))) if cedis_queda >= 1 else 0
+                    cedis_queda -= dc
+                    p = {"pedir": q, "cedis": dc, "suc": [], "sin": q - dc}
+                    extra = True
+            if not p or p["pedir"] <= 0:
+                continue
+            pide_a = ", ".join(f"{nom(o) if o else 'otro almacén'} {u:,.0f}" for o, u in sorted(r["origenes"].items(), key=lambda kv: -kv[1])) if r else ""
+            mot = (f"Vende {f['vd'] * f['abre']:.1f} por semana ({f['vd']:.1f} por día hábil) y tiene {f['existencia']:,.0f}: "
+                   f"le alcanza {_fmt_dias(f['cobertura'])}; para {_fmt_sem(semanas)} necesita {f['objetivo']:,}.")
+            if r:
+                mot += f" Pidió {r['n']} traspaso(s) a otras sucursales ({pide_a})"
+                mot += ": con este pedido ya no tendría que pedir prestado." if extra else "."
+            pedidos.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "sucursal": nom(t),
+                            "venta_semana": round(f["vd"] * f["abre"], 1), "existencia": f["existencia"],
+                            "alcanza": None if f["cobertura"] is None else round(min(f["cobertura"], 999), 1), "objetivo": f["objetivo"],
+                            "pedir": p["pedir"], "de_cedis": p["cedis"], "de_sucursales": ", ".join(p["suc"]), "por_comprar": p["sin"],
+                            "traspasos": r["n"] if r else 0, "pide_a": pide_a, "motivo": mot})
+
         detalle.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "vd_red": vd_red, "cedis": e_cedis,
                         "sucursales": {nom(t): {k: (round(v, 2) if isinstance(v, float) else v) for k, v in f.items()} for t, f in filas.items()}})
 
@@ -733,7 +765,8 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
     no_vende.sort(key=lambda x: -x["recibido"])
     parados.sort(key=lambda x: (x["sucursal"], -x["existencia"]))
     atipicas.sort(key=lambda x: (x["sucursal"], -x["piezas"]))
-    return {"comprar": comprar, "de_cedis": de_cedis, "entre_sucursales": entre, "traspaso_frecuente": frecuentes,
+    pedidos.sort(key=lambda x: (x["sucursal"], -x["venta_semana"]))
+    return {"pedidos": pedidos, "comprar": comprar, "de_cedis": de_cedis, "entre_sucursales": entre, "traspaso_frecuente": frecuentes,
             "traspaso_no_vende": no_vende, "parado": parados, "atipicas": atipicas, "detalle": detalle}
 
 
@@ -809,6 +842,7 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
         "resumen": {"comprar": sum(1 for x in res["comprar"] if x["comprar"] > 0), "piezas_comprar": sum(x["comprar"] for x in res["comprar"]),
                     "importe_comprar": round(sum(x.get("importe") or 0 for x in res["comprar"]), 2),
                     "ya_pedido": sum(1 for x in res["comprar"] if x.get("ya_pedido")),
+                    "pedidos": len(res["pedidos"]), "piezas_pedidos": sum(x["pedir"] for x in res["pedidos"]),
                     "de_cedis": len(res["de_cedis"]), "piezas_de_cedis": sum(x["cantidad"] for x in res["de_cedis"]),
                     "entre_sucursales": len(res["entre_sucursales"]), "piezas_entre": sum(x["cantidad"] for x in res["entre_sucursales"]),
                     "traspaso_frecuente": len(res["traspaso_frecuente"]), "traspaso_no_vende": len(res["traspaso_no_vende"]),
@@ -1335,3 +1369,131 @@ def reparto_excel(r, empresa_nombre=""):
         pass
     out = BytesIO(); wb.save(out)
     return out.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------
+# Pedido de una sucursal (Excel / PDF)
+# ---------------------------------------------------------------------------------------------
+PEDIDO_COLS = [("Artículo", "articulo", 0.22), ("Clave", "clave", 0.08), ("Vende por semana", "venta_semana", 0.06), ("Tiene", "existencia", 0.05),
+               ("Le alcanza (días hábiles)", "alcanza", 0.06), ("Pedir", "pedir", 0.05), ("De CEDIS", "de_cedis", 0.05),
+               ("De otra sucursal", "de_sucursales", 0.09), ("Por comprar", "por_comprar", 0.05), ("Pidió prestado a", "pide_a", 0.1),
+               ("Por qué", "motivo", 0.19)]
+
+
+def _pedido_de(r, sucursal):
+    filas = [x for x in r.get("pedidos") or [] if not sucursal or x["sucursal"] == sucursal]
+    return sorted(filas, key=lambda x: (x["sucursal"], x["articulo"]))
+
+
+def pedido_excel(r, empresa_nombre="", sucursal=None):
+    """Pedido sugerido de una sucursal (o de todas, una hoja por sucursal)."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter as L
+    wb = Workbook(write_only=True)
+    A = "Arial"
+    ROJO = PatternFill("solid", fgColor="D8192F"); AMAR = PatternFill("solid", fgColor="FFF2CC")
+    F_T = Font(name=A, size=13, bold=True); F_S = Font(name=A, size=9, color="595959"); F_C = Font(name=A, bold=True, color="FFFFFF")
+    F_N = Font(name=A, size=10); F_B = Font(name=A, size=10, bold=True)
+    AC = Alignment(horizontal="center", vertical="center", wrap_text=True); AW = Alignment(wrap_text=True, vertical="top")
+    ENT = '#,##0;-#,##0;""'
+
+    def c(ws, v, f=F_N, fill=None, al=None, fmt=None):
+        x = WriteOnlyCell(ws, value=v)
+        x.font = f
+        if fill is not None:
+            x.fill = fill
+        if al is not None:
+            x.alignment = al
+        if fmt:
+            x.number_format = fmt
+        return x
+
+    todas = _pedido_de(r, sucursal)
+    sucs = [sucursal] if sucursal else sorted({x["sucursal"] for x in todas})
+    if not sucs:
+        sucs = ["Sin pedido"]
+    anchos = [44, 16, 11, 9, 12, 9, 9, 22, 10, 26, 70]
+    for s in sucs:
+        filas = [x for x in todas if x["sucursal"] == s]
+        ws = wb.create_sheet(_corto(s)[:31] or "Pedido")
+        for i, w in enumerate(anchos, 1):
+            ws.column_dimensions[L(i)].width = w
+        ws.freeze_panes = "B5"
+        ws.auto_filter.ref = f"A4:K{4 + max(len(filas), 1)}"
+        ws.append([c(ws, f"Pedido sugerido de {_corto(s)}", F_T)])
+        ws.append([c(ws, f"{empresa_nombre} · {_encabezado(r)}" if empresa_nombre else _encabezado(r), F_S)])
+        ws.append([c(ws, "Según su venta por día hábil y lo que pide prestado a otras sucursales. 'Pedir' se surte primero de otra sucursal "
+                         "que lo tiene parado, luego de CEDIS; lo que no alcanza va a la compra.", F_S)])
+        ws.append([c(ws, h, F_C, ROJO, AC) for h, _, _ in PEDIDO_COLS])
+        n = 5
+        for x in filas:
+            ws.append([c(ws, x["articulo"], F_B), c(ws, x["clave"]), c(ws, x["venta_semana"], fmt="0.0"), c(ws, x["existencia"], fmt=ENT),
+                       c(ws, x["alcanza"], fmt="0.0"), c(ws, x["pedir"], F_B, AMAR, fmt=ENT), c(ws, x["de_cedis"] or None, fmt=ENT),
+                       c(ws, x["de_sucursales"] or None), c(ws, x["por_comprar"] or None, fmt=ENT), c(ws, x["pide_a"] or None, al=AW),
+                       c(ws, x["motivo"], al=AW)])
+            n += 1
+        if filas:
+            ws.append([c(ws, "TOTAL", F_B), c(ws, f"{len(filas)} artículos", F_B), c(ws, ""), c(ws, ""), c(ws, ""),
+                       c(ws, f"=SUM(F5:F{n - 1})", F_B, AMAR, fmt=ENT), c(ws, f"=SUM(G5:G{n - 1})", F_B, fmt=ENT), c(ws, ""),
+                       c(ws, f"=SUM(I5:I{n - 1})", F_B, fmt=ENT)])
+        else:
+            ws.append([c(ws, "No necesita pedir nada con estos filtros.")])
+    try:
+        from openpyxl.workbook.properties import CalcProperties
+        wb.calculation = CalcProperties(fullCalcOnLoad=True)
+    except Exception:
+        pass
+    out = BytesIO(); wb.save(out)
+    return out.getvalue()
+
+
+def pedido_pdf(r, empresa_nombre="", sucursal=None):
+    """Pedido sugerido de una sucursal en PDF horizontal (sin la columna larga del por qué)."""
+    from io import BytesIO
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import letter, landscape
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import inch
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+    todas = _pedido_de(r, sucursal)
+    sucs = [sucursal] if sucursal else sorted({x["sucursal"] for x in todas})
+    ROJO = colors.HexColor("#D8192F"); LINEA = colors.HexColor("#DDDDDD"); SUAVE = colors.HexColor("#F5F5F5"); AMAR = colors.HexColor("#FFF2CC")
+    p = ParagraphStyle("p", fontName="Helvetica", fontSize=7.8, leading=9.5)
+    pd = ParagraphStyle("pd", parent=p, alignment=2)
+    h1 = ParagraphStyle("h1", fontName="Helvetica-Bold", fontSize=15, leading=18)
+    sub = ParagraphStyle("sub", fontName="Helvetica", fontSize=8, leading=10, textColor=colors.HexColor("#5F6368"))
+    W = landscape(letter)[0] - 0.8 * inch
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(letter), leftMargin=0.4 * inch, rightMargin=0.4 * inch, topMargin=0.4 * inch,
+                            bottomMargin=0.4 * inch, title="Pedido sugerido por sucursal")
+    cols = [("Artículo", 0.29), ("Clave", 0.10), ("Vende por semana", 0.08), ("Tiene", 0.06), ("Alcanza (días)", 0.07), ("Pedir", 0.06),
+            ("De CEDIS", 0.06), ("De otra sucursal", 0.12), ("Por comprar", 0.06), ("Pidió prestado a", 0.10)]
+    n0 = lambda v: "" if not v else f"{v:,.0f}"
+    story = []
+    for k, s in enumerate(sucs or ["—"]):
+        filas = [x for x in todas if x["sucursal"] == s]
+        story += [Paragraph(escape(f"Pedido sugerido de {_corto(s)}" + (f" · {empresa_nombre}" if empresa_nombre else "")), h1),
+                  Paragraph(escape(_encabezado(r)), sub),
+                  Paragraph(escape(f"{len(filas)} artículos · {sum(x['pedir'] for x in filas):,} piezas a pedir · de CEDIS {sum(x['de_cedis'] for x in filas):,} · "
+                                   f"por comprar {sum(x['por_comprar'] for x in filas):,}"), sub), Spacer(1, 6)]
+        datos = [[Paragraph(f"<font color='white'><b>{escape(h)}</b></font>", p) for h, _ in cols]]
+        for x in filas:
+            datos.append([Paragraph(escape(x["articulo"]), p), Paragraph(escape(x["clave"] or ""), p), Paragraph(f"{x['venta_semana']:.1f}", pd),
+                          Paragraph(n0(x["existencia"]) or "0", pd), Paragraph("—" if x["alcanza"] is None else f"{x['alcanza']:.1f}", pd),
+                          Paragraph(f"<b>{x['pedir']:,}</b>", pd), Paragraph(n0(x["de_cedis"]), pd), Paragraph(escape(x["de_sucursales"]), p),
+                          Paragraph(n0(x["por_comprar"]), pd), Paragraph(escape(x["pide_a"]), p)])
+        if len(datos) == 1:
+            datos.append([Paragraph("No necesita pedir nada con estos filtros.", p)] + [""] * (len(cols) - 1))
+        t = Table(datos, colWidths=[W * a for _, a in cols], repeatRows=1)
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ROJO), ("GRID", (0, 0), (-1, -1), 0.4, LINEA), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                               ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, SUAVE]), ("BACKGROUND", (5, 1), (5, -1), AMAR),
+                               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+        story.append(t)
+        if k < len(sucs) - 1:
+            story.append(PageBreak())
+    doc.build(story)
+    return buf.getvalue()
