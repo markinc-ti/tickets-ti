@@ -241,6 +241,36 @@ def _ventas(cur, desde, hasta, corte_reciente, diag, detalle_pv=False):
     return _compactar(v), abiertos
 
 
+CAD_MIN_MESES = 6       # lote que caduca antes de esto no se pide a otra sucursal (que lo pida a CEDIS)
+CAD_PRONTO_MESES = 12   # lote que caduca antes de esto (y después de CAD_MIN_MESES) se pide primero: que se venda donde sí sale
+
+
+def _lotes_caducidad(cur, diag=None):
+    """{(almacen, articulo): [(caducidad, unidades)]} de los lotes con existencia (ARTICULOS_DISCRETOS TIPO 'L' + EXIS_DISCRETOS)."""
+    out = {}
+    try:
+        cur.execute("""SELECT e.ALMACEN_ID, d.ARTICULO_ID, d.FECHA, SUM(e.EXISTENCIA)
+                       FROM ARTICULOS_DISCRETOS d JOIN EXIS_DISCRETOS e ON e.ART_DISCRETO_ID = d.ART_DISCRETO_ID
+                       WHERE d.TIPO = 'L' AND d.FECHA IS NOT NULL AND e.EXISTENCIA > 0
+                       GROUP BY e.ALMACEN_ID, d.ARTICULO_ID, d.FECHA""")
+        for alm, art, f, u in cur.fetchall():
+            if u and float(u) > 0:
+                out.setdefault((alm, art), []).append((f.date() if hasattr(f, "date") and not isinstance(f, date) else f, float(u)))
+        for v in out.values():
+            v.sort()
+    except Exception as e:
+        if diag is not None:
+            diag["lotes"] = str(e)[-200:]
+    return out
+
+
+def _sumar_meses(f, n):
+    m = f.month - 1 + n
+    a, m = f.year + m // 12, m % 12 + 1
+    from calendar import monthrange
+    return date(a, m, min(f.day, monthrange(a, m)[1]))
+
+
 def _existencias(cur):
     cur.execute("""SELECT ALMACEN_ID, ARTICULO_ID, SUM(EXISTENCIA) FROM CAPAS_COSTOS
                    WHERE CAPA_AGOTADA = 'N' GROUP BY ALMACEN_ID, ARTICULO_ID""")
@@ -543,8 +573,16 @@ def ajustar_venta(v, ignorar_atipicas=True):
 
 
 def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, dias, semanas, dias_recientes, texto=None,
-             lineas=None, min_traspasos=3, ignorar_atipicas=True, hasta=None, abiertos_sets=None):
-    """semanas = para cuántas semanas surtir. Todo se mide en DÍAS HÁBILES de cada sucursal (los días que abrió)."""
+             lineas=None, min_traspasos=3, ignorar_atipicas=True, hasta=None, abiertos_sets=None, lotes=None):
+    """semanas = para cuántas semanas surtir. Todo se mide en DÍAS HÁBILES de cada sucursal (los días que abrió).
+    Orden para surtir lo que le falta a una sucursal (decisión de David, 30 nov 2026):
+      1. lo que otra sucursal tiene PRONTO A CADUCAR (lote que caduca entre 6 y 12 meses), para que se venda donde sí sale;
+      2. CEDIS (Almacén general), por defecto;
+      3. lo que otra sucursal tiene de sobra sin afectarla (nunca lotes que caducan en menos de 6 meses);
+      4. compra."""
+    lotes = lotes or {}
+    hoy = hasta or date.today()
+    lim_min, lim_pronto = _sumar_meses(hoy, CAD_MIN_MESES), _sumar_meses(hoy, CAD_PRONTO_MESES)
     tiendas = [t for t in tiendas if t != cedis]
     abiertos = dias_abiertos(abiertos_sets)
     por_sem = habiles_por_semana(abiertos_sets, hasta or date.today())
@@ -637,6 +675,27 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
                 extra = e - 2 * f["objetivo"]
                 if extra > 0:
                     sobra[t] = {"cant": extra, "motivo": f"le alcanza para {_fmt_dias(f['cobertura'])}"}
+        # Caducidad de lo que tiene cada sucursal: lo que caduca en menos de 6 meses no se pide; lo que caduca entre
+        # 6 y 12 meses se pide primero (sin dejar a esa sucursal sin lo de su semana).
+        cad = {}
+        for o, fo in filas.items():
+            ls = lotes.get((o, a)) or []
+            e_o = int(math.floor(fo["existencia"]))
+            corto = int(sum(u for fch, u in ls if fch < lim_min))
+            pronto = int(sum(u for fch, u in ls if lim_min <= fch < lim_pronto))
+            fpronto = next((fch for fch, u in ls if lim_min <= fch < lim_pronto), None)
+            cad[o] = {"corto": min(corto, e_o), "pronto": pronto, "fpronto": fpronto}
+            if o in sobra:   # lo que caduca en menos de 6 meses no se manda a otra sucursal
+                sobra[o]["cant"] = max(0, min(sobra[o]["cant"], e_o - cad[o]["corto"]))
+            if pronto > 0:
+                libre = e_o - cad[o]["corto"] - (fo["objetivo"] if fo["vendido"] > 0 else 0)
+                q = max(0, min(pronto, libre))
+                if q > 0:
+                    cad[o]["q"] = q
+                    s0 = sobra.setdefault(o, {"cant": 0, "motivo": f"tiene piezas que caducan pronto"})
+                    s0["cant"] = max(s0["cant"], q)
+        sobra = {o: v for o, v in sobra.items() if v["cant"] > 0}
+        cad_cedis = int(sum(u for fch, u in (lotes.get((cedis, a)) or []) if fch < lim_min)) if cedis else 0
         sobra_ini = {o: v["cant"] for o, v in sobra.items()}   # lo que se le puede quitar a cada una sin afectarla
         faltas.sort(key=lambda x: -filas[x[0]]["vd"])
         cedis_queda = cedis_disp
@@ -650,30 +709,54 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
                       + f") y tiene {f['existencia']:,.0f}: le alcanza {_fmt_dias(f['cobertura'])}")
             if f["traspasos"]:
                 porque += f"; pidió {f['traspasos']} traspaso(s) a otras sucursales ({f['recibido']:,.0f} pzas)"
-            for o in sorted(sobra, key=lambda x: (filas[x]["vendido"] > 0, filas[x]["vd"])):
+
+            def tomar(o, q, por_caducidad):
+                nonlocal falta
+                fo = filas[o]
+                if por_caducidad:
+                    mo = (f"En {nom(o)} hay {cad[o]['pronto']:,} que caducan pronto (lote que caduca el {cad[o]['fpronto'].strftime('%d/%m/%Y')}): "
+                          f"mejor que se vendan en {nom(t)}. Se queda con {int(math.floor(fo['existencia'])) - cad[o]['q']:,}.")
+                else:
+                    mo = (f"En {nom(o)} {sobra[o]['motivo']} (tiene {fo['existencia']:,.0f}). "
+                          + (f"Se le pueden pedir {sobra_ini[o]:,} sin afectarla: se queda con {int(math.floor(fo['existencia'])) - sobra_ini[o]:,} para su venta."
+                             if fo["vendido"] > 0 else "No lo vende: se le puede pedir todo."))
+                    if cad[o]["corto"]:
+                        mo += f" Tiene {cad[o]['corto']:,} que caducan en menos de {CAD_MIN_MESES} meses: esas no se piden."
+                entre.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "origen": nom(o), "destino": nom(t),
+                              "cantidad": q, "motivo_origen": mo, "motivo_destino": f"En {nom(t)} {porque}.", "vd_destino": f["vd"],
+                              "caducidad": cad[o]["fpronto"].isoformat() if por_caducidad else ""})
+                sobra[o]["cant"] -= q
+                if por_caducidad:
+                    cad[o]["q"] -= q
+                falta -= q
+                p["suc"].append(f"{nom(o)} {q:,}" + (f" (caduca {cad[o]['fpronto'].strftime('%m/%Y')})" if por_caducidad else ""))
+                p["de"][o] = p["de"].get(o, 0) + q
+
+            # 1) lo que otra sucursal tiene pronto a caducar (el lote que caduca primero, primero)
+            for o in sorted((o for o in sobra if cad[o].get("q")), key=lambda o: cad[o]["fpronto"]):
                 if falta <= 0:
                     break
-                q = min(falta, sobra[o]["cant"])
-                if q <= 0:
-                    continue
-                entre.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "origen": nom(o), "destino": nom(t),
-                              "cantidad": q, "motivo_origen": f"En {nom(o)} {sobra[o]['motivo']} (tiene {filas[o]['existencia']:,.0f}). "
-                                                              + (f"Se le pueden pedir {sobra_ini[o]:,} sin afectarla: se queda con {int(math.floor(filas[o]['existencia'])) - sobra_ini[o]:,} para su venta."
-                                                                 if filas[o]["vendido"] > 0 else "No lo vende: se le puede pedir todo."),
-                              "motivo_destino": f"En {nom(t)} {porque}.", "vd_destino": f["vd"]})
-                sobra[o]["cant"] -= q
-                falta -= q
-                p["suc"].append(f"{nom(o)} {q:,}")
-                p["de"][o] = q
+                q = min(falta, cad[o]["q"], sobra[o]["cant"])
+                if q > 0:
+                    tomar(o, q, True)
+            # 2) CEDIS (Almacén general), por defecto
             if falta > 0 and cedis_queda >= 1:
                 q = int(min(falta, math.floor(cedis_queda)))
                 if q > 0:
                     de_cedis.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "destino": nom(t), "cantidad": q,
-                                     "cedis_tiene": e_cedis, "motivo": f"En {nom(t)} {porque}.", "vd_destino": f["vd"],
-                                     "completo": q >= falta})
+                                     "cedis_tiene": e_cedis, "motivo": f"En {nom(t)} {porque}."
+                                     + (f" Ojo: en CEDIS hay {cad_cedis:,} que caducan en menos de {CAD_MIN_MESES} meses: mandar las de caducidad más larga."
+                                        if cad_cedis else ""), "vd_destino": f["vd"], "completo": q >= falta})
                     cedis_queda -= q
                     falta -= q
                     p["cedis"] = q
+            # 3) lo que otra sucursal tiene de sobra (sin afectarla)
+            for o in sorted(sobra, key=lambda x: (filas[x]["vendido"] > 0, filas[x]["vd"])):
+                if falta <= 0:
+                    break
+                q = min(falta, sobra[o]["cant"])
+                if q > 0:
+                    tomar(o, q, False)
             p["sin"] = max(0, falta)
             if falta > 0:
                 sin_cubrir += falta
@@ -749,13 +832,18 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
                 fo = filas[o]
                 e_o = int(math.floor(fo["existencia"]))
                 puede = (sobra[o]["cant"] if o in sobra else 0) + p["de"].get(o, 0)   # lo libre + lo que ya se le asignó a esta
+                nota_cad = ""
+                if cad[o]["corto"]:
+                    nota_cad += f" ({cad[o]['corto']:,} caducan en menos de {CAD_MIN_MESES} meses: no se piden)"
+                if cad[o]["pronto"]:
+                    nota_cad += f" ({cad[o]['pronto']:,} caducan antes de {CAD_PRONTO_MESES} meses: se piden primero)"
                 if fo["vendido"] <= 0:
-                    otras.append(f"{nom(o)} tiene {e_o:,} y no lo vende: se le pueden pedir {puede:,}")
+                    otras.append(f"{nom(o)} tiene {e_o:,} y no lo vende: se le pueden pedir {puede:,}{nota_cad}")
                 elif puede > 0:
-                    otras.append(f"{nom(o)} tiene {e_o:,} y ocupa {fo['objetivo']:,} para {_fmt_sem(semanas)}: solo se le pueden pedir {puede:,} (se queda con {e_o - puede:,})")
+                    otras.append(f"{nom(o)} tiene {e_o:,} y ocupa {fo['objetivo']:,} para {_fmt_sem(semanas)}: solo se le pueden pedir {puede:,} (se queda con {e_o - puede:,}){nota_cad}")
                 else:
                     tienen_y_ocupan = True
-                    otras.append(f"{nom(o)} tiene {e_o:,} y ocupa {fo['objetivo']:,} para {_fmt_sem(semanas)}: no pedirle, la dejaría corta")
+                    otras.append(f"{nom(o)} tiene {e_o:,} y ocupa {fo['objetivo']:,} para {_fmt_sem(semanas)}: no pedirle, la dejaría corta{nota_cad}")
             if p["sin"] > 0:
                 mot += (f" Las otras sucursales que tienen lo ocupan para su venta: mejor comprar {p['sin']:,} para surtir a todas."
                         if tienen_y_ocupan else f" Nadie más lo tiene de sobra: comprar {p['sin']:,}.")
@@ -814,13 +902,14 @@ def _leer_microsip(config, desde, hasta, diagnostico):
         ventas, abiertos_sets = _ventas(cur, desde, hasta, hasta - timedelta(days=29), diag, diagnostico)
         existencias = _existencias(cur)
         traspasos = _traspasos(cur, desde, hasta, diag)
+        lotes = _lotes_caducidad(cur, diag)
         ids = {a for (_, a) in ventas} | {t["articulo"] for t in traspasos} | {a for (_, a) in existencias}
         info = _articulos(cur, ids)
         compra = _datos_compra(cur, ids, hasta)
     finally:
         con.close()
     datos = {"crudos": crudos, "ventas": ventas, "abiertos": abiertos_sets, "existencias": existencias, "traspasos": traspasos, "info": info, "diag": diag,
-             "compra": compra}
+             "compra": compra, "lotes": lotes}
     _CACHE[clave] = (time.time(), datos)
     return datos
 
@@ -846,7 +935,7 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
         con_venta = {alm for (alm, _), v in ventas.items() if v["u"] > 0}
         tiendas = sorted(a for a in con_venta if a != cedis and a != ALMACEN_TRANSITO_ID and not NO_TIENDA.search(crudos.get(a, "")))
     res = calcular(ventas, existencias, traspasos, info, nombres, tiendas, cedis, dias, semanas, 30, texto, lineas, min_traspasos,
-                   ignorar_atipicas, hasta, datos["abiertos"])
+                   ignorar_atipicas, hasta, datos["abiertos"], datos.get("lotes"))
     dc = datos.get("compra") or {"marca": {}, "prov_clasif": {}, "ultima": {}, "pedido": {}, "proveedores": {}, "errores": {}}
     agregar_datos_compra(res["comprar"], dc)
     res["_proveedores"] = dc["proveedores"]
@@ -880,11 +969,12 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
 # ---------------------------------------------------------------------------------------------
 SECCIONES = [
     ("entre_sucursales", "1. Pasar de una sucursal a otra",
-     "Primero se aprovecha lo que está parado: la sucursal que no lo vende (o le sobra mucho) se lo pasa a la que sí lo vende y le falta.",
+     "Primero lo que otra sucursal tiene pronto a caducar (entre 6 y 12 meses), para que se venda donde sí sale. Si CEDIS no lo tiene, "
+     "la sucursal que no lo vende (o le sobra mucho) se lo pasa a la que le falta. Nunca se piden lotes que caducan en menos de 6 meses.",
      [("Artículo", "articulo", 0.25), ("Clave", "clave", 0.09), ("De", "origen", 0.09), ("A", "destino", 0.09), ("Cant.", "cantidad", 0.05),
       ("Por qué", "_porque", 0.43)]),
     ("de_cedis", "2. Que CEDIS mande",
-     "Lo que falta en cada sucursal y ninguna otra sucursal tiene de sobra, pero CEDIS sí tiene.",
+     "Lo que falta en cada sucursal se pide a CEDIS (Almacén general) por defecto.",
      [("Sucursal", "destino", 0.09), ("Artículo", "articulo", 0.27), ("Clave", "clave", 0.09), ("Mandar", "cantidad", 0.06),
       ("CEDIS tiene", "cedis_tiene", 0.07), ("Por qué", "motivo", 0.42)]),
     ("comprar", "3. Comprar",
@@ -1446,9 +1536,9 @@ def pedido_excel(r, empresa_nombre="", sucursal=None):
         ws.auto_filter.ref = f"A4:L{4 + max(len(filas), 1)}"
         ws.append([c(ws, f"Pedido sugerido de {_corto(s)}", F_T)])
         ws.append([c(ws, f"{empresa_nombre} · {_encabezado(r)}" if empresa_nombre else _encabezado(r), F_S)])
-        ws.append([c(ws, "Según su venta por día hábil y lo que pide prestado a otras sucursales. 'Pedir' se surte primero de otra sucursal "
-                         "que lo tiene de sobra (a la que lo vende se le dejan 2 semanas de su venta: solo se toma lo que le sobra), luego de CEDIS; "
-                         "lo que no alcanza va a la compra para surtir a todas.", F_S)])
+        ws.append([c(ws, "Según su venta por día hábil y lo que pide prestado a otras sucursales. 'Pedir' se surte así: 1) lo que otra sucursal tiene "
+                         f"pronto a caducar (entre {CAD_MIN_MESES} y {CAD_PRONTO_MESES} meses); 2) CEDIS (Almacén general); 3) otra sucursal que lo tiene "
+                         f"de sobra sin afectarla (nunca lotes que caducan en menos de {CAD_MIN_MESES} meses); 4) lo que no alcanza va a la compra.", F_S)])
         ws.append([c(ws, h, F_C, ROJO, AC) for h, _, _ in PEDIDO_COLS])
         n = 5
         for x in filas:
