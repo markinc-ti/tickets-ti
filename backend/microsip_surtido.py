@@ -27,6 +27,12 @@ CONCEPTO_TRASPASO_ID = 36           # "TRASPASO (SALIDA)" confirmado a mano; tam
 NO_TIENDA = re.compile(r"TRANSITO|TRÁNSITO|CUARENTENA|REPARACION|LABORATORIO|PREPARACION|LICITACION|EXPO", re.I)
 # DEPOSITO CORPO sí cuenta como sucursal: vende poco, pero su existencia se puede pasar a otras.
 ES_CEDIS = re.compile(r"GENERAL|CEDIS", re.I)
+# Almacenes de eventos (expos): venden solo en ciertos días; no se surten como sucursal (decisión de David, 30 nov 2026).
+EVENTOS = re.compile(r"\b(AMIC|ARIC|MARKINC|MARK INC)\b|EVENTO", re.I)
+# Además, un almacén que vende por temporadas tampoco se surte: debe haber vendido en al menos el 60% de las semanas
+# (desde su primera venta del periodo) y abrir en promedio 2 días o más por semana.
+MIN_SEMANAS_ACTIVA = 0.6
+MIN_DIAS_SEMANA = 2.0
 # Artículos que no son mercancía (cobros, servicios): no se surten ni se compran.
 NO_MERCANCIA = re.compile(r"^(ANTICIPO|FLETE|SERVICIO|ENVIO|ENVÍO|MANO DE OBRA|INSTALACION|INSTALACIÓN|DESCUENTO|REDONDEO)\b", re.I)
 
@@ -74,7 +80,8 @@ def opciones(config):
         cedis = next((a["id"] for a in alms if ES_CEDIS.search(a["nombre"])), None)
         for a in alms:
             a["es_cedis"] = a["id"] == cedis
-            a["tienda_sugerida"] = a["id"] != cedis and not NO_TIENDA.search(a["nombre"])
+            a["eventos"] = bool(EVENTOS.search(a["nombre"]))
+            a["tienda_sugerida"] = a["id"] != cedis and not NO_TIENDA.search(a["nombre"]) and not a["eventos"]
         cur.execute("SELECT LINEA_ARTICULO_ID, NOMBRE FROM LINEAS_ARTICULOS ORDER BY NOMBRE")
         lineas = [{"id": i, "nombre": _t(n)} for i, n in cur.fetchall()]
         return {"almacenes": alms, "cedis_sugerido": cedis, "lineas": lineas}
@@ -586,6 +593,26 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
     tiendas = [t for t in tiendas if t != cedis]
     abiertos = dias_abiertos(abiertos_sets)
     por_sem = habiles_por_semana(abiertos_sets, hasta or date.today())
+    # No se surten: almacenes de eventos, los que no venden (solo traspasos, ej. reparaciones) y los que venden por temporadas.
+    no_surtir = []
+    for t in tiendas:
+        d = (abiertos_sets or {}).get(t) or set()
+        n = nombres_alm.get(t, str(t))
+        motivo = None
+        if EVENTOS.search(n):
+            motivo = "almacén de eventos: solo vende en ciertos días"
+        elif not d:
+            motivo = "no tuvo ventas en el periodo (solo traspasos)"
+        else:
+            sem_v = {(x - LUNES_BASE).days // 7 for x in d}
+            tot = (((hasta or date.today()) - min(d)).days // 7) + 1
+            if len(sem_v) / max(1, tot) < MIN_SEMANAS_ACTIVA or por_sem.get(t, 0) < MIN_DIAS_SEMANA:
+                motivo = (f"solo vendió en {len(sem_v)} de {tot} semanas ({por_sem.get(t, 0):.1f} días por semana): "
+                          "vende por temporadas o eventos")
+        if motivo:
+            no_surtir.append({"id": t, "sucursal": n, "motivo": motivo})
+    quitar = {x["id"] for x in no_surtir}
+    tiendas = [t for t in tiendas if t not in quitar]
     abre = {t: por_sem.get(t, 6.0) for t in list(tiendas) + ([cedis] if cedis else [])}   # días hábiles por semana
     habiles = {t: max(1, abiertos.get(t, 0)) for t in abre}
     arts = set()
@@ -875,7 +902,7 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
     parados.sort(key=lambda x: (x["sucursal"], -x["existencia"]))
     atipicas.sort(key=lambda x: (x["sucursal"], -x["piezas"]))
     pedidos.sort(key=lambda x: (x["sucursal"], -x["venta_semana"]))
-    return {"pedidos": pedidos, "comprar": comprar, "de_cedis": de_cedis, "entre_sucursales": entre, "traspaso_frecuente": frecuentes,
+    return {"no_se_surten": no_surtir, "pedidos": pedidos, "comprar": comprar, "de_cedis": de_cedis, "entre_sucursales": entre, "traspaso_frecuente": frecuentes,
             "traspaso_no_vende": no_vende, "parado": parados, "atipicas": atipicas, "detalle": detalle}
 
 
@@ -943,6 +970,8 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
         diag["datos_compra"] = dc["errores"]
     abiertos = dias_abiertos(datos["abiertos"])
     por_sem = habiles_por_semana(datos["abiertos"], hasta)
+    fuera = {x["id"] for x in res.get("no_se_surten") or []}
+    tiendas = [t for t in tiendas if t not in fuera]
     res.update({
         "desde": desde.isoformat(), "hasta": hasta.isoformat(), "dias": dias, "semanas": semanas, "cobertura": round(semanas * 7),
         "dias_habiles": [{"sucursal": nombres.get(t, str(t)), "dias_que_abrio": abiertos.get(t, 0),

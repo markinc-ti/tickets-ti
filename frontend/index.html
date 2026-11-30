@@ -3336,7 +3336,7 @@ async function abrirSurtido(contenedor) {
     if (!SUR.cedis && SUR.op.cedis_sugerido) SUR.cedis = String(SUR.op.cedis_sugerido);
     document.getElementById('sur_cedis').innerHTML = '<option value="">— sin CEDIS —</option>' + alms.map(a => `<option value="${a.id}" ${String(a.id) === SUR.cedis ? 'selected' : ''}>${escapeHtml(a.nombre)}</option>`).join('');
     document.getElementById('sur_tiendas').innerHTML = alms.filter(a => !a.es_cedis).map(a => `<label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; color:var(--text);">
-      <input type="checkbox" class="sur_t" value="${a.id}" ${SUR.tiendas.includes(a.id) ? 'checked' : ''} style="width:auto;" />${escapeHtml(a.nombre)}</label>`).join('');
+      <input type="checkbox" class="sur_t" value="${a.id}" ${SUR.tiendas.includes(a.id) ? 'checked' : ''} style="width:auto;" />${escapeHtml(a.nombre)}${a.eventos ? ' <span style="font-size:10px; color:var(--muted);">(eventos: no se surte)</span>' : ''}</label>`).join('');
   } catch (e) { document.getElementById('sur_tiendas').innerHTML = `<span style="color:var(--copper);">${escapeHtml(e.message)}</span>`; }
 }
 function _surLeer() {
@@ -3403,7 +3403,8 @@ function pintarSurtido() {
   document.getElementById('sur_cuerpo').innerHTML = `
     <div style="font-size:12px; color:var(--muted); margin-bottom:8px;">Ventas del ${escapeHtml(r.desde)} al ${escapeHtml(r.hasta)} (${r.dias} días) · surtir para ${r.semanas} semana${r.semanas === 1 ? '' : 's'} de días hábiles ·
       Sucursales: ${escapeHtml(r.tiendas.map(t => t.nombre).join(', '))} · CEDIS: ${escapeHtml((r.cedis || {}).nombre || '—')} · ${s.articulos} artículos con venta o traspasos
-      <div style="margin-top:4px;">📅 Días que abrió cada sucursal: ${(r.dias_habiles || []).map(x => `<b>${escapeHtml(x.sucursal)}</b> ${x.dias_que_abrio} (${x.por_semana}/semana)`).join(' · ')}</div></div>
+      <div style="margin-top:4px;">📅 Días que abrió cada sucursal: ${(r.dias_habiles || []).map(x => `<b>${escapeHtml(x.sucursal)}</b> ${x.dias_que_abrio} (${x.por_semana}/semana)`).join(' · ')}</div>
+      ${(r.no_se_surten || []).length ? `<div style="margin-top:4px; color:#e8a33d;">🚫 No se surten: ${r.no_se_surten.map(x => `<b>${escapeHtml(x.sucursal)}</b> (${escapeHtml(x.motivo)})`).join(' · ')}</div>` : ''}</div>
     <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">
       ${SUR_SECCIONES.map(([k, t]) => `<button class="${SUR.vista === k ? 'primary' : 'secondary'}" style="font-size:12px;" onclick="SUR.vista='${k}'; pintarSurtido()">${t} <b>(${cuenta[k]})</b></button>`).join('')}
     </div>
