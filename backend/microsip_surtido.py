@@ -877,7 +877,7 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
             pedidos.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "sucursal": nom(t),
                             "venta_semana": round(f["vd"] * f["abre"], 1), "existencia": f["existencia"],
                             "alcanza": None if f["cobertura"] is None else round(min(f["cobertura"], 999), 1), "objetivo": f["objetivo"],
-                            "pedir": p["pedir"], "de_cedis": p["cedis"], "de_sucursales": ", ".join(p["suc"]), "por_comprar": p["sin"],
+                            "pedir": p["pedir"], "de_cedis": p["cedis"], "cedis_tiene": int(math.floor(e_cedis or 0)), "de_sucursales": ", ".join(p["suc"]), "por_comprar": p["sin"],
                             "traspasos": r["n"] if r else 0, "pide_a": pide_a, "otras": " · ".join(otras), "motivo": mot})
 
         detalle.append({"articulo_id": a, "clave": i["clave"], "articulo": i["nombre"], "vd_red": vd_red, "cedis": e_cedis,
@@ -1515,7 +1515,7 @@ def reparto_excel(r, empresa_nombre=""):
 # Pedido de una sucursal (Excel / PDF)
 # ---------------------------------------------------------------------------------------------
 PEDIDO_COLS = [("Artículo", "articulo", 0.22), ("Clave", "clave", 0.08), ("Vende por semana", "venta_semana", 0.06), ("Tiene", "existencia", 0.05),
-               ("Le alcanza (días hábiles)", "alcanza", 0.06), ("Pedir", "pedir", 0.05), ("De CEDIS", "de_cedis", 0.05),
+               ("Le alcanza (días hábiles)", "alcanza", 0.06), ("Pedir", "pedir", 0.05), ("De CEDIS", "de_cedis", 0.05), ("CEDIS tiene", "cedis_tiene", 0.05),
                ("De otra sucursal", "de_sucursales", 0.09), ("Por comprar", "por_comprar", 0.05), ("Pidió prestado a", "pide_a", 0.1),
                ("Otras sucursales: cuánto se les puede pedir sin afectarlas", "otras", 0.2), ("Por qué", "motivo", 0.19)]
 
@@ -1555,14 +1555,14 @@ def pedido_excel(r, empresa_nombre="", sucursal=None):
     sucs = [sucursal] if sucursal else sorted({x["sucursal"] for x in todas})
     if not sucs:
         sucs = ["Sin pedido"]
-    anchos = [44, 16, 11, 9, 12, 9, 9, 22, 10, 26, 55, 70]
+    anchos = [44, 16, 11, 9, 12, 9, 9, 10, 22, 10, 26, 55, 70]
     for s in sucs:
         filas = [x for x in todas if x["sucursal"] == s]
         ws = wb.create_sheet(_corto(s)[:31] or "Pedido")
         for i, w in enumerate(anchos, 1):
             ws.column_dimensions[L(i)].width = w
         ws.freeze_panes = "B5"
-        ws.auto_filter.ref = f"A4:L{4 + max(len(filas), 1)}"
+        ws.auto_filter.ref = f"A4:M{4 + max(len(filas), 1)}"
         ws.append([c(ws, f"Pedido sugerido de {_corto(s)}", F_T)])
         ws.append([c(ws, f"{empresa_nombre} · {_encabezado(r)}" if empresa_nombre else _encabezado(r), F_S)])
         ws.append([c(ws, "Según su venta por día hábil y lo que pide prestado a otras sucursales. 'Pedir' se surte así: 1) lo que otra sucursal tiene "
@@ -1573,13 +1573,13 @@ def pedido_excel(r, empresa_nombre="", sucursal=None):
         for x in filas:
             ws.append([c(ws, x["articulo"], F_B), c(ws, x["clave"]), c(ws, x["venta_semana"], fmt="0.0"), c(ws, x["existencia"], fmt=ENT),
                        c(ws, x["alcanza"], fmt="0.0"), c(ws, x["pedir"], F_B, AMAR, fmt=ENT), c(ws, x["de_cedis"] or None, fmt=ENT),
-                       c(ws, x["de_sucursales"] or None), c(ws, x["por_comprar"] or None, fmt=ENT), c(ws, x["pide_a"] or None, al=AW),
+                       c(ws, x.get("cedis_tiene", 0), fmt="#,##0"), c(ws, x["de_sucursales"] or None), c(ws, x["por_comprar"] or None, fmt=ENT), c(ws, x["pide_a"] or None, al=AW),
                        c(ws, x.get("otras") or None, al=AW), c(ws, x["motivo"], al=AW)])
             n += 1
         if filas:
             ws.append([c(ws, "TOTAL", F_B), c(ws, f"{len(filas)} artículos", F_B), c(ws, ""), c(ws, ""), c(ws, ""),
-                       c(ws, f"=SUM(F5:F{n - 1})", F_B, AMAR, fmt=ENT), c(ws, f"=SUM(G5:G{n - 1})", F_B, fmt=ENT), c(ws, ""),
-                       c(ws, f"=SUM(I5:I{n - 1})", F_B, fmt=ENT)])
+                       c(ws, f"=SUM(F5:F{n - 1})", F_B, AMAR, fmt=ENT), c(ws, f"=SUM(G5:G{n - 1})", F_B, fmt=ENT), c(ws, ""), c(ws, ""),
+                       c(ws, f"=SUM(J5:J{n - 1})", F_B, fmt=ENT)])
         else:
             ws.append([c(ws, "No necesita pedir nada con estos filtros.")])
     try:
@@ -1612,8 +1612,8 @@ def pedido_pdf(r, empresa_nombre="", sucursal=None):
     doc = SimpleDocTemplate(buf, pagesize=landscape(letter), leftMargin=0.4 * inch, rightMargin=0.4 * inch, topMargin=0.4 * inch,
                             bottomMargin=0.4 * inch, title="Pedido sugerido por sucursal")
     cols = [("Artículo", 0.20), ("Clave", 0.08), ("Vende por semana", 0.06), ("Tiene", 0.05), ("Alcanza (días)", 0.06), ("Pedir", 0.05),
-            ("De CEDIS", 0.05), ("De otra sucursal", 0.10), ("Por comprar", 0.06), ("Pidió prestado a", 0.10),
-            ("Otras sucursales: cuánto se les puede pedir", 0.19)]
+            ("De CEDIS", 0.05), ("CEDIS tiene", 0.05), ("De otra sucursal", 0.09), ("Por comprar", 0.05), ("Pidió prestado a", 0.10),
+            ("Otras sucursales: cuánto se les puede pedir", 0.16)]
     n0 = lambda v: "" if not v else f"{v:,.0f}"
     story = []
     for k, s in enumerate(sucs or ["—"]):
@@ -1626,7 +1626,7 @@ def pedido_pdf(r, empresa_nombre="", sucursal=None):
         for x in filas:
             datos.append([Paragraph(escape(x["articulo"]), p), Paragraph(escape(x["clave"] or ""), p), Paragraph(f"{x['venta_semana']:.1f}", pd),
                           Paragraph(n0(x["existencia"]) or "0", pd), Paragraph("—" if x["alcanza"] is None else f"{x['alcanza']:.1f}", pd),
-                          Paragraph(f"<b>{x['pedir']:,}</b>", pd), Paragraph(n0(x["de_cedis"]), pd), Paragraph(escape(x["de_sucursales"]), p),
+                          Paragraph(f"<b>{x['pedir']:,}</b>", pd), Paragraph(n0(x["de_cedis"]), pd), Paragraph(f"{x.get('cedis_tiene', 0):,}", pd), Paragraph(escape(x["de_sucursales"]), p),
                           Paragraph(n0(x["por_comprar"]), pd), Paragraph(escape(x["pide_a"]), p), Paragraph(escape(x.get("otras") or ""), p)])
         if len(datos) == 1:
             datos.append([Paragraph("No necesita pedir nada con estos filtros.", p)] + [""] * (len(cols) - 1))
