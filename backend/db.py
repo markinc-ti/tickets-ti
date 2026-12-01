@@ -2511,6 +2511,30 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS conformidad_origen TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS conformidad_ip TEXT;
         CREATE UNIQUE INDEX IF NOT EXISTS idx_soporte_aprob_token ON soporte_reportes(aprob_token);
+        -- Soporte (30 nov 2026): datos nuevos de la orden (tipo de cliente, técnico que instaló, depósito que vendió,
+        -- último servicio y fallas), el veredicto de las pruebas y la firma de Dirección dentro de la app.
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS cliente_tipo TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS tecnico_instalo TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS deposito_venta TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS ultimo_servicio TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS fallas_json TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto_en TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto_por_id INTEGER REFERENCES users(id);
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS aprob_firma_base64 TEXT;
+        -- Quién firma como Dirección los pendientes de Soporte (lo ve en "✍️ Firmas de Dirección").
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS firma_direccion_soporte BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Listas que el área de Soporte va armando con el botón +: tipos de cliente, técnicos que instalan,
+        -- depósitos dentales y fallas.
+        CREATE TABLE IF NOT EXISTS soporte_catalogos (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            tipo TEXT NOT NULL,
+            nombre TEXT NOT NULL,
+            creado_por_id INTEGER REFERENCES users(id),
+            creado_en TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_soporte_catalogos_u ON soporte_catalogos(empresa_id, tipo, LOWER(nombre));
         -- WhatsApp de Dirección para aprobar refacciones de Soporte.
         ALTER TABLE empresas ADD COLUMN IF NOT EXISTS soporte_whatsapp_direccion TEXT;
         ALTER TABLE empresas ADD COLUMN IF NOT EXISTS soporte_nombre_direccion TEXT;
@@ -16364,13 +16388,14 @@ TIPOS_SERVICIO_SOPORTE = {"mantenimiento": "Mantenimiento", "garantia": "Garant�
 _COLS_SOPORTE_LISTA = """r.id, r.folio, r.tipo_servicio, r.estado, r.cliente_nombre, r.cliente_telefono, r.cliente_ciudad,
     r.tipo_unidad, r.modelo, r.numero_serie, r.problema, r.firma_en, r.resolucion_enviada_en, r.encuesta_en,
     r.creado_en, r.actualizado_en, u.nombre_completo AS creado_por_nombre, r.aprob_estado, r.conformidad_en,
+    r.veredicto, r.cliente_tipo, r.deposito_venta, r.tecnico_instalo, r.fallas_json, r.aprob_enviada_en,
     (SELECT COUNT(*) FROM soporte_evidencias e WHERE e.reporte_id = r.id) AS evidencias"""
 
 
 def _soporte_fila(r):
     r = dict(r)
     for k, d in (("refacciones_json", []), ("interno_json", {}), ("encuesta_json", None), ("importado_json", None),
-                 ("seguimiento_json", {})):
+                 ("seguimiento_json", {}), ("fallas_json", [])):
         if k in r:
             v = r.pop(k)
             r[k.replace("_json", "")] = json.loads(v) if v else d
@@ -16480,11 +16505,17 @@ def crear_soporte(empresa_id, datos, usuario_id):
     cur.execute(
         """INSERT INTO soporte_reportes (empresa_id, folio, tipo_servicio, estado, cliente_nombre, cliente_telefono,
                cliente_email, cliente_direccion, cliente_ciudad, tipo_unidad, modelo, numero_serie, problema, token,
-               creado_por_id, creado_en, actualizado_en)
-           VALUES (%s, %s, %s, 'orden_pendiente_firma', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+               creado_por_id, creado_en, actualizado_en, cliente_tipo, tecnico_instalo, deposito_venta, ultimo_servicio,
+               fallas_json, interno_json)
+           VALUES (%s, %s, %s, 'orden_pendiente_firma', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+           RETURNING id""",
         (empresa_id, folio, datos["tipo_servicio"], datos["cliente_nombre"], datos.get("cliente_telefono"),
          datos.get("cliente_email"), datos.get("cliente_direccion"), datos.get("cliente_ciudad"), datos.get("tipo_unidad"),
-         datos.get("modelo"), datos.get("numero_serie"), datos["problema"], secrets.token_urlsafe(18), usuario_id, now, now),
+         datos.get("modelo"), datos.get("numero_serie"), datos["problema"], secrets.token_urlsafe(18), usuario_id, now, now,
+         datos.get("cliente_tipo"), datos.get("tecnico_instalo"), datos.get("deposito_venta"), datos.get("ultimo_servicio"),
+         json.dumps(datos.get("fallas") or [], ensure_ascii=False),
+         # El depósito que le vendió es el distribuidor del apartado interno (análisis por distribuidor).
+         json.dumps({"distribuidor": datos["deposito_venta"]}, ensure_ascii=False) if datos.get("deposito_venta") else None),
     )
     rid = cur.fetchone()["id"]
     cur.execute("INSERT INTO soporte_historial (reporte_id, estado, texto, usuario_id, creado_en) VALUES (%s, %s, %s, %s, %s)",
@@ -16565,7 +16596,9 @@ _CAMPOS_SOPORTE = {"tipo_servicio", "cliente_nombre", "cliente_telefono", "clien
                    "resolucion", "paqueteria", "ocurre", "orden_enviada_en", "resolucion_enviada_en",
                    "motivo_cancelacion", "estado", "aprob_estado", "aprob_token", "aprob_enviada_en", "aprob_en",
                    "aprob_nombre", "aprob_via", "aprob_comentario", "aprob_marcado_por_id", "material_generado_en",
-                   "conformidad_base64", "conformidad_nombre", "conformidad_en", "conformidad_origen", "conformidad_ip"}
+                   "conformidad_base64", "conformidad_nombre", "conformidad_en", "conformidad_origen", "conformidad_ip",
+                   "cliente_tipo", "tecnico_instalo", "deposito_venta", "ultimo_servicio", "veredicto", "veredicto_en",
+                   "veredicto_por_id", "aprob_firma_base64"}
 
 
 def actualizar_soporte(empresa_id, reporte_id, cambios: dict, usuario_id=None, historial=None):
@@ -16573,7 +16606,7 @@ def actualizar_soporte(empresa_id, reporte_id, cambios: dict, usuario_id=None, h
     for k, v in cambios.items():
         if k in _CAMPOS_SOPORTE:
             sets.append(f"{k} = %s"); valores.append(v)
-        elif k in ("refacciones", "interno", "encuesta", "seguimiento"):
+        elif k in ("refacciones", "interno", "encuesta", "seguimiento", "fallas"):
             sets.append(f"{k}_json = %s"); valores.append(json.dumps(v, ensure_ascii=False) if v is not None else None)
     now = ahora().isoformat(timespec="seconds")
     sets.append("actualizado_en = %s"); valores.append(now)
@@ -16666,6 +16699,87 @@ def borrar_evidencia_soporte(reporte_id, evidencia_id):
     conn.commit()
     cur.close(); conn.close()
     return ok
+
+
+# Listas de Soporte que se arman con el botón +. Las de base salen aunque nadie haya agregado nada.
+CATALOGOS_SOPORTE = {"tipo_cliente": "Tipo de cliente", "tecnico": "Técnico que instaló", "deposito": "Depósito dental",
+                     "falla": "Falla"}
+CATALOGOS_SOPORTE_BASE = {
+    "tipo_cliente": ["Doctor / consultorio", "Clínica", "Escuela / universidad", "Hospital / gobierno", "Depósito dental"],
+    "tecnico": [], "deposito": [],
+    "falla": ["No enciende", "Fuga de agua", "Fuga de aire", "No sube / no baja el sillón", "Pedal no responde",
+              "Lámpara no enciende", "Ruido extraño", "Escupidera / succión no funciona", "Jeringa triple no funciona"],
+}
+
+
+def listar_catalogos_soporte(empresa_id):
+    """{tipo: [nombres]} con las de base + las que agregó la empresa (sin repetir, sin importar mayúsculas)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT tipo, nombre FROM soporte_catalogos WHERE empresa_id = %s ORDER BY nombre", (empresa_id,))
+    filas = cur.fetchall()
+    cur.close(); conn.close()
+    out = {t: list(v) for t, v in CATALOGOS_SOPORTE_BASE.items()}
+    for f in filas:
+        lst = out.setdefault(f["tipo"], [])
+        if f["nombre"].lower() not in {x.lower() for x in lst}:
+            lst.append(f["nombre"])
+    for t in out:
+        base = CATALOGOS_SOPORTE_BASE.get(t, [])
+        out[t] = base + sorted((x for x in out[t] if x not in base), key=lambda x: x.lower())
+    return out
+
+
+def agregar_catalogo_soporte(empresa_id, tipo, nombre, usuario_id):
+    """Agrega una opción (si ya existe con otras mayúsculas, regresa la que ya estaba)."""
+    nombre = " ".join(str(nombre or "").split())[:150]
+    for x in listar_catalogos_soporte(empresa_id).get(tipo, []):
+        if x.lower() == nombre.lower():
+            return x
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_por_id, creado_en) VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""", (empresa_id, tipo, nombre, usuario_id, ahora().isoformat(timespec="seconds")))
+    conn.commit()
+    cur.close(); conn.close()
+    return nombre
+
+
+def es_firma_direccion_soporte(usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT firma_direccion_soporte FROM users WHERE id = %s AND activo = TRUE", (usuario_id,))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return bool(r and r["firma_direccion_soporte"])
+
+
+def usuarios_firma_direccion_soporte(empresa_id):
+    """Usuarios activos de la empresa y si firman como Dirección en Soporte."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, nombre_completo, username, puesto, firma_direccion_soporte FROM users
+                   WHERE empresa_id = %s AND activo = TRUE ORDER BY nombre_completo""", (empresa_id,))
+    r = [dict(x) for x in cur.fetchall()]
+    cur.close(); conn.close()
+    return r
+
+
+def guardar_firma_direccion_soporte(empresa_id, ids):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET firma_direccion_soporte = (id = ANY(%s)) WHERE empresa_id = %s", (list(ids or []), empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def ids_firma_direccion_soporte(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM users WHERE empresa_id = %s AND firma_direccion_soporte = TRUE AND activo = TRUE", (empresa_id,))
+    ids = [r["id"] for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return ids
 
 
 def sugerencias_soporte(empresa_id):

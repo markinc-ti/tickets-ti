@@ -219,9 +219,16 @@ class _Doc:
         return buf.getvalue()
 
 
+VEREDICTOS = {"ajuste_sencillo": "Ajuste sencillo", "aplica_garantia": "Aplica garantía", "no_aplica_garantia": "No aplica garantía"}
+
+
 def _datos_equipo(d, r):
-    d.datos([("Tipo de unidad dental", r.get("tipo_unidad")), ("Modelo", r.get("modelo")),
-             ("Número de serie", r.get("numero_serie")), ("Tipo de servicio", TIPOS.get(r.get("tipo_servicio"), r.get("tipo_servicio")))])
+    d.datos([("Número de serie", r.get("numero_serie")), ("Marca", r.get("tipo_unidad")), ("Modelo", r.get("modelo")),
+             ("Tipo de servicio", TIPOS.get(r.get("tipo_servicio"), r.get("tipo_servicio")))])
+    extra = [("Técnico que lo instaló", r.get("tecnico_instalo")), ("Depósito dental que lo vendió", r.get("deposito_venta")),
+             ("Último servicio", r.get("ultimo_servicio")), ("Tipo de cliente", r.get("cliente_tipo"))]
+    if any(v for _, v in extra):
+        d.datos(extra)
 
 
 def _datos_cliente(d, r):
@@ -242,7 +249,10 @@ def orden_servicio_pdf(r, empresa, evidencias, liga=None):
     d.seccion("Equipo")
     _datos_equipo(d, r)
     d.seccion("Problema reportado")
-    d.texto(r.get("problema"))
+    if r.get("fallas"):
+        d.datos([("Fallas", ", ".join(r["fallas"]))])
+    if (r.get("problema") or "") != ", ".join(r.get("fallas") or []):
+        d.texto(r.get("problema"))
     if evidencias:
         if not d.fotos(evidencias, titulo="Evidencia enviada por el cliente"):
             d.seccion("Evidencia enviada por el cliente")
@@ -290,7 +300,13 @@ def resolucion_pdf(r, empresa, evidencias, liga_encuesta=None):
     d.seccion("Equipo")
     _datos_equipo(d, r)
     d.seccion("Problema reportado")
-    d.texto(r.get("problema"))
+    if r.get("fallas"):
+        d.datos([("Fallas", ", ".join(r["fallas"]))])
+    if (r.get("problema") or "") != ", ".join(r.get("fallas") or []):
+        d.texto(r.get("problema"))
+    if r.get("veredicto"):
+        d.seccion("Veredicto de las pruebas")
+        d.datos([("Dictamen", VEREDICTOS.get(r["veredicto"], r["veredicto"]))])
     d.seccion("Diagnóstico")
     d.texto(r.get("diagnostico"))
     refacciones = [x for x in (r.get("refacciones") or []) if (x.get("descripcion") or "").strip()]
@@ -302,8 +318,9 @@ def resolucion_pdf(r, empresa, evidencias, liga_encuesta=None):
             filas.append([Paragraph(str(i), s["celda"]), Paragraph(_e(x.get("cantidad") or 1), s["celda"]),
                           Paragraph(_e(x.get("descripcion")), s["celda"]), Paragraph(_e(x.get("numero_parte") or "—"), s["celda"])])
         d.tabla(filas, [0.8 * cm, 2 * cm, ANCHO - 0.8 * cm - 2 * cm - 4 * cm, 4 * cm])
-    d.seccion("Qué se va a hacer")
-    d.texto(r.get("resolucion"))
+    if (r.get("resolucion") or "").strip():
+        d.seccion("Qué se va a hacer")
+        d.texto(r.get("resolucion"))
     seg = r.get("seguimiento") or {}
     atencion = seg.get("atencion") or "envio"
     if atencion in ("visita", "ambos"):
@@ -322,7 +339,7 @@ def resolucion_pdf(r, empresa, evidencias, liga_encuesta=None):
                  ("Entrega en ocurre", "Sí — se recoge en la sucursal de la paquetería" if ocurre else ("No — entrega a domicilio" if ocurre is False else "")),
                  ("Dirección", r.get("cliente_direccion")), ("Ciudad", r.get("cliente_ciudad"))])
     if evidencias:
-        d.fotos(evidencias, titulo="Evidencia del diagnóstico")
+        d.fotos(evidencias, titulo="Material de apoyo")
     # (Ya no lleva encuesta de satisfacción: se quitó a petición de Soporte.)
     return d.construir(f"{d.nombre_empresa} · Diagnóstico y resolución {folio_txt(r)}")
 
@@ -520,11 +537,20 @@ def material_pdf(r, empresa, solicita_nombre=None):
             c.setFont(FB, 7.4); c.setFillColor(TINTA); c.drawCentredString(xx + tw / 2, y - 0.3 * cm, lab)
             caja(xx, y - 1.15 * cm, tw, 0.73 * cm, borde=0.5)
             if nom:
-                c.setFont(FB, 7); c.drawCentredString(xx + tw / 2, y - 0.66 * cm, nom.upper())
+                firma_dir = r.get("aprob_firma_base64") if (aprobado and lab == "Autorizó") else None
+                if firma_dir:   # Dirección firmó en la app: su firma va en el recuadro
+                    try:
+                        raw = base64.b64decode(firma_dir.split(",", 1)[1])
+                        c.drawImage(ImageReader(BytesIO(raw)), xx + tw / 2 - 1.3 * cm, y - 1.02 * cm, width=2.6 * cm, height=0.55 * cm,
+                                    preserveAspectRatio=True, mask="auto")
+                    except Exception:
+                        pass
+                c.setFont(FB, 7); c.setFillColor(TINTA); c.drawCentredString(xx + tw / 2, y - 0.66 * cm if not firma_dir else y - 0.52 * cm, nom.upper())
                 if aprobado:
                     c.setFont(F, 5.4); c.setFillColor(colors.HexColor("#1F8A5B"))
-                    c.drawCentredString(xx + tw / 2, y - 0.9 * cm,
-                                        "Autorizado vía WhatsApp" if r.get("aprob_via") == "whatsapp" else "Firmó en papel")
+                    c.drawCentredString(xx + tw / 2, y - 0.9 * cm if not firma_dir else y - 1.06 * cm,
+                                        "Autorizado vía WhatsApp" if r.get("aprob_via") == "whatsapp" else
+                                        "Firmó en la app" if r.get("aprob_via") == "app" else "Firmó en papel")
             c.setFont(F, 5.6); c.setFillColor(TINTA); c.drawCentredString(xx + tw / 2, y - 1.12 * cm + 1, "Nombre y Firma")
         # línea de corte entre tantos
         if n < 2:

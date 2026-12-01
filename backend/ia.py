@@ -394,6 +394,40 @@ def leer_comprobante_transferencia_laboratorio(comprobante_base64: str, media_ty
     }
 
 
+PROMPT_LECTURA_SERIE = """Esta es la foto de la etiqueta o placa de una unidad dental (o de un equipo dental). \
+Lee el NÚMERO DE SERIE tal cual aparece (suele venir junto a "S/N", "SN", "No. de serie", "Serial", "Serie" o en un código \
+de barras con su texto). Si se ve, lee también el MODELO y la MARCA.
+
+Reglas:
+- Copia la serie exactamente: letras, números y guiones, sin espacios extra. No inventes caracteres que no se lean.
+- Si hay varios números, la serie es la que está junto a S/N o Serie; no confundas con el modelo, el voltaje, la fecha o el lote.
+- Si de plano no se lee la serie, regresa null.
+
+Responde ÚNICAMENTE con JSON válido, con esta forma exacta:
+{"numero_serie": "texto o null", "modelo": "texto o null", "marca": "texto o null", "confianza": "alta|media|baja"}"""
+
+
+def leer_serie_de_imagen(imagen_base64: str, media_type: str = "image/jpeg", empresa_id=None):
+    """Soporte: lee el número de serie de la foto de la etiqueta de la unidad. Es una ayuda para no teclearla:
+    la persona la ve en pantalla y la corrige antes de crear el reporte."""
+    datos_bytes, media_type_real = _decodificar_base64(imagen_base64, media_type)
+    if not media_type_real.startswith("image/"):
+        raise RuntimeError("Sube una foto (imagen) de la etiqueta con el número de serie.")
+    if media_type_real not in ("image/jpeg", "image/png", "image/gif", "image/webp"):
+        media_type_real = "image/jpeg"
+    bloques = [
+        {"type": "image", "source": {"type": "base64", "media_type": media_type_real, "data": base64.b64encode(datos_bytes).decode()}},
+        {"type": "text", "text": PROMPT_LECTURA_SERIE},
+    ]
+    r = _pedir_json_a_claude(bloques, empresa_id, system_extra=' Si no puedes leer nada, responde exactamente: {"numero_serie": null, "modelo": null, "marca": null, "confianza": "baja"}',
+                             tipo_consumo="leer_serie_soporte")
+    if not isinstance(r, dict):
+        r = {}
+    limpio = lambda v: (" ".join(str(v).split())[:120] or None) if v not in (None, "", "null") else None
+    return {"numero_serie": limpio(r.get("numero_serie")), "modelo": limpio(r.get("modelo")), "marca": limpio(r.get("marca")),
+            "confianza": r.get("confianza") if r.get("confianza") in ("alta", "media", "baja") else "media"}
+
+
 def leer_promocion_de_archivo(datos_base64: str, nombre_archivo: str = "", media_type: str = "application/octet-stream", empresa_id=None):
     """Lee un anuncio/volante de una promoción (imagen o PDF) y regresa
     {"nombre_promocion": str, "items": [{"nombre", "cantidad", "precio_promocional"}]}.

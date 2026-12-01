@@ -75,7 +75,7 @@ async function cargar() {
 function equipo() {
   return `<dl>
     <dt>Servicio</dt><dd>${esc(D.tipo_servicio)}</dd>
-    <dt>Equipo</dt><dd>${esc(D.tipo_unidad || '—')}${D.modelo ? ' · ' + esc(D.modelo) : ''}</dd>
+    <dt>Marca / modelo</dt><dd>${esc(D.tipo_unidad || '—')}${D.modelo ? ' · ' + esc(D.modelo) : ''}</dd>
     <dt>No. de serie</dt><dd>${esc(D.numero_serie || '—')}</dd>
     <dt>Fecha</dt><dd>${fecha(D.fecha)}</dd>
   </dl>`;
@@ -108,15 +108,15 @@ function pintar() {
   if (D.resolucion) {
     const r = D.resolucion;
     const refac = (r.refacciones || []).filter(x => x.descripcion);
-    html += `<div class="tarjeta"><h2>Diagnóstico</h2><p>${esc(r.diagnostico).replace(/\n/g, '<br>')}</p>
+    html += `<div class="tarjeta">${r.veredicto ? `<h2>Veredicto de las pruebas</h2><p><b>${esc(r.veredicto)}</b></p>` : ''}<h2${r.veredicto ? ' style="margin-top:14px;"' : ''}>Diagnóstico</h2><p>${esc(r.diagnostico).replace(/\n/g, '<br>')}</p>
       ${refac.length ? `<h2 style="margin-top:14px;">Refacciones</h2><table><tr><th>Cant.</th><th>Descripción</th><th>No. de parte</th></tr>
         ${refac.map(x => `<tr><td>${esc(x.cantidad)}</td><td>${esc(x.descripcion)}</td><td>${esc(x.numero_parte || '—')}</td></tr>`).join('')}</table>` : ''}
-      <h2 style="margin-top:14px;">Qué se va a hacer</h2><p>${esc(r.resolucion).replace(/\n/g, '<br>')}</p>
+      ${r.resolucion ? `<h2 style="margin-top:14px;">Qué se va a hacer</h2><p>${esc(r.resolucion).replace(/\n/g, '<br>')}</p>` : ''}
       ${atencionHtml(r)}
       <a class="boton secundario" style="margin-top:14px;" href="${API}/resolucion.pdf" target="_blank">📄 Descargar diagnóstico (PDF)</a></div>`;
     if (D.guia) {
       const g = D.guia;
-      html += `<div class="tarjeta"><h2>🧰 Guía de instalación</h2>
+      html += `<div class="tarjeta"><h2>🧰 Material de apoyo para cambiar la pieza</h2>
         ${g.notas ? `<p>${esc(g.notas).replace(/\n/g, '<br>')}</p>` : ''}
         ${g.link ? `<a class="boton secundario" style="margin-top:10px;" href="${esc(g.link)}" target="_blank" rel="noopener">▶️ Ver video / guía</a>` : ''}
         ${(g.archivos || []).map(a => `<a class="boton secundario" style="margin-top:10px;" href="${API}/guia/${a.id}" target="_blank">${(a.tipo || '').startsWith('video') ? '🎬' : (a.tipo || '').startsWith('image') ? '🖼️' : '📄'} ${esc(a.nombre || 'Guía')}</a>`).join('')}</div>`;

@@ -589,6 +589,7 @@
           <button class="menu-boton" id="btnChecadasLogistica" onclick="abrirChecadasLogistica()" style="display:none;"><span class="menu-icono">📱</span>Checadas de choferes</button>
           <button class="menu-boton" id="btnLaboratorio" onclick="abrirLaboratorio()" style="display:none;"><span class="menu-icono">🦷</span>Laboratorio</button>
           <button class="menu-boton" id="btnSoporte" onclick="abrirSoporte()" style="display:none;"><span class="menu-icono">🛠️</span>Soporte técnico</button>
+          <button class="menu-boton" id="btnFirmasDireccion" onclick="abrirFirmasDireccion()" style="display:none;"><span class="menu-icono">✍️</span>Firmas de Dirección <span id="badgeFirmasDireccion" style="margin-left:6px; background:#D8192F; color:#fff; border-radius:10px; padding:0 7px; font-size:12px; display:none;"></span></button>
         </div>
       </section>
       <section class="menu-seccion">
@@ -1671,6 +1672,9 @@ async function iniciarApp() {
   document.getElementById('btnTurnos').style.display = META.mis_permisos.acceso_turnos ? 'flex' : 'none';
   // Mark·Inc: Soporte técnico vive dentro de Logística (Entregas → 🛠️ Soporte técnico).
   document.getElementById('btnSoporte').style.display = (META.mis_permisos.acceso_soporte && !_soporteEnLogistica()) ? 'flex' : 'none';
+  // Dirección: firma los pendientes de Soporte (el número rojo es cuántos tiene).
+  document.getElementById('btnFirmasDireccion').style.display = META.firma_direccion_soporte ? 'flex' : 'none';
+  if (META.firma_direccion_soporte) _contarFirmasDireccion();
 
   // El menú principal es la primera pantalla tras iniciar sesión — desde ahí
   // se entra a cada módulo según los permisos que ya se acaban de calcular arriba.
@@ -23335,42 +23339,169 @@ function _datalist(id, valores) {
   return `<datalist id="${id}">${[...new Set((valores || []).filter(Boolean))].map(v => `<option value="${escapeHtml(v)}">`).join('')}</datalist>`;
 }
 
-function abrirNuevoSoporte() {
+// ---- Listas con botón + (tipo de cliente, técnico, depósito, fallas) ----
+const SOP_LISTA_NOMBRE = { tipo_cliente: 'tipo de cliente', tecnico: 'técnico que instaló', deposito: 'depósito dental', falla: 'falla' };
+function _sopListas() { return (SOP.catalogos && SOP.catalogos.listas) || {}; }
+function _sopOpciones(tipo, valor) {
+  const lst = [...(_sopListas()[tipo] || [])];
+  if (valor && !lst.includes(valor)) lst.push(valor);
+  return `<option value="">— Elige —</option>` + lst.map(x => `<option ${x === valor ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('');
+}
+function _sopSelectMas(id, tipo, valor) {
+  return `<div style="display:flex; gap:6px;"><select id="${id}" style="flex:1;">${_sopOpciones(tipo, valor)}</select>
+    <button type="button" class="secondary" title="Agregar ${SOP_LISTA_NOMBRE[tipo]}" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="sopAgregarALista('${tipo}', '${id}')">+</button></div>`;
+}
+function _sopFallasHtml(sel) {
+  return (_sopListas().falla || []).map(f => `<label style="font-size:13px; display:inline-flex; gap:5px; align-items:center; margin:2px 12px 2px 0;">
+    <input type="checkbox" class="sn_falla" style="width:auto;" value="${escapeHtml(f)}" ${(sel || []).includes(f) ? 'checked' : ''} /> ${escapeHtml(f)}</label>`).join('');
+}
+// Ventana breve, sin salirte del reporte: agrega la opción a la lista y la deja elegida.
+function sopAgregarALista(tipo, destino) {
+  document.getElementById('sop_mini')?.remove();
+  const capa = document.createElement('div');
+  capa.id = 'sop_mini';
+  capa.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  capa.innerHTML = `<div class="cv-caja" style="background:var(--card, #1d1f21); max-width:380px; width:100%; padding:16px;">
+    <h3 style="margin:0 0 8px;">➕ Nuevo ${escapeHtml(SOP_LISTA_NOMBRE[tipo])}</h3>
+    <input id="sop_mini_txt" placeholder="Escribe el nombre" maxlength="150" />
+    <div id="sop_mini_err" class="error-msg"></div>
+    <div style="display:flex; gap:8px; margin-top:10px;"><button class="secondary" style="flex:1;" onclick="document.getElementById('sop_mini').remove()">Cancelar</button>
+      <button class="primary" style="flex:1;" id="sop_mini_ok">Agregar</button></div></div>`;
+  document.body.appendChild(capa);
+  const txt = document.getElementById('sop_mini_txt');
+  const guardar = async () => {
+    const nombre = txt.value.trim();
+    if (nombre.length < 2) { document.getElementById('sop_mini_err').textContent = 'Escribe el nombre.'; return; }
+    try {
+      const r = await api('/api/soporte/catalogos', { method: 'POST', body: JSON.stringify({ tipo, nombre }) });
+      SOP.catalogos = { ...(SOP.catalogos || {}), listas: r.listas };
+      if (tipo === 'falla') {
+        const marcadas = [...document.querySelectorAll('.sn_falla:checked')].map(x => x.value).concat([r.nombre]);
+        document.getElementById(destino).innerHTML = _sopFallasHtml(marcadas);
+      } else {
+        document.getElementById(destino).innerHTML = _sopOpciones(tipo, r.nombre);
+      }
+      capa.remove();
+    } catch (e) { document.getElementById('sop_mini_err').textContent = e.message; }
+  };
+  document.getElementById('sop_mini_ok').onclick = guardar;
+  txt.addEventListener('keydown', (e) => { if (e.key === 'Enter') guardar(); });
+  txt.focus();
+}
+
+let SOP_NUEVO = { fotoSerie: null };
+async function abrirNuevoSoporte() {
+  if (!SOP.catalogos || !SOP.catalogos.listas) { try { SOP.catalogos = await api('/api/soporte?estado=abiertos'); } catch (e) { SOP.catalogos = SOP.catalogos || {}; } }
   const c = SOP.catalogos || { sugerencias: {} };
   const sg = c.sugerencias || {};
+  const marcas = c.marcas || ['Peymar', 'Otros'];
+  SOP_NUEVO = { fotoSerie: null };
+  const et = (t) => `<label style="font-family:'JetBrains Mono',monospace; font-size:11px; text-transform:uppercase; display:block; margin-top:10px;">${t}</label>`;
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2>🛠️ Nuevo reporte de soporte</h2>
-    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; text-transform:uppercase;">1. Tipo de servicio *</label>
-    <div style="display:flex; gap:10px; margin:6px 0 14px;">
+    ${et('1. Número de serie *')}
+    <p style="font-size:12px; color:var(--muted); margin:4px 0;">Escríbelo o tómale foto a la etiqueta de la unidad y se lee solo.</p>
+    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+      <input id="sn_serie" style="text-transform:uppercase; flex:1; min-width:180px; font-size:16px; font-weight:700;" placeholder="Ej. PX-2026-0042" onchange="sopBuscarSerie()" />
+      <label class="secondary" style="display:inline-flex; gap:6px; cursor:pointer; padding:8px 12px; border:1px solid rgba(155,157,159,0.45); border-radius:var(--radius); font-size:13px;">
+        📷 Foto de la etiqueta<input type="file" accept="image/*" capture="environment" style="display:none;" onchange="sopLeerSerie(this)" /></label>
+    </div>
+    <label style="font-size:12px; display:inline-flex; gap:6px; align-items:center; margin-top:4px;"><input type="checkbox" id="sn_sinserie" style="width:auto;" onchange="document.getElementById('sn_serie').disabled = this.checked" /> No tiene / no se lee la serie</label>
+    <div id="sn_serie_info" style="font-size:12px; margin-top:4px;"></div>
+    ${et('2. Tipo de servicio *')}
+    <div style="display:flex; gap:10px; margin:6px 0 4px;">
       <label class="cv-caja" style="flex:1; cursor:pointer; display:flex; gap:8px; align-items:center;"><input style="width:auto;" type="radio" name="sn_tipo" value="mantenimiento" /> <b>🛠️ Mantenimiento</b></label>
       <label class="cv-caja" style="flex:1; cursor:pointer; display:flex; gap:8px; align-items:center;"><input style="width:auto;" type="radio" name="sn_tipo" value="garantia" /> <b>🛡️ Garantía</b></label>
     </div>
-    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; text-transform:uppercase;">2. Datos del cliente</label>
+    ${et('3. Datos del cliente')}
     <div class="row-2">
+      <div class="field"><label>Tipo de cliente</label>${_sopSelectMas('sn_ctipo', 'tipo_cliente', '')}</div>
       <div class="field"><label>Nombre / consultorio *</label><input id="sn_nombre" /></div>
+    </div>
+    <div class="row-2">
       <div class="field"><label>WhatsApp / teléfono</label><input id="sn_tel" inputmode="tel" placeholder="10 dígitos" /></div>
-    </div>
-    <div class="row-2">
       <div class="field"><label>Correo</label><input id="sn_email" type="email" /></div>
-      <div class="field"><label>Ciudad / estado</label><input id="sn_ciudad" list="sn_l_ciudad" />${_datalist('sn_l_ciudad', sg.cliente_ciudad)}</div>
     </div>
-    <div class="field"><label>Dirección (para el envío)</label><input id="sn_dir" /></div>
-    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; text-transform:uppercase;">3. Equipo</label>
     <div class="row-2">
-      <div class="field"><label>Tipo de unidad dental</label><input id="sn_unidad" list="sn_l_unidad" placeholder="ej. Unidad dental electromecánica" />${_datalist('sn_l_unidad', sg.tipo_unidad)}</div>
+      <div class="field"><label>Ciudad / estado</label><input id="sn_ciudad" list="sn_l_ciudad" />${_datalist('sn_l_ciudad', sg.cliente_ciudad)}</div>
+      <div class="field"><label>Dirección (para el envío)</label><input id="sn_dir" /></div>
+    </div>
+    ${et('4. Equipo')}
+    <div class="row-2">
+      <div class="field"><label>Marca</label><select id="sn_unidad"><option value="">— Elige —</option>${marcas.map(m => `<option>${escapeHtml(m)}</option>`).join('')}</select></div>
       <div class="field"><label>Modelo</label><input id="sn_modelo" list="sn_l_modelo" />${_datalist('sn_l_modelo', sg.modelo)}</div>
     </div>
-    <div class="field"><label>Número de serie</label><input id="sn_serie" style="text-transform:uppercase;" /></div>
-    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; text-transform:uppercase;">4. ¿Cuál es el problema? *</label>
-    <div class="field"><textarea id="sn_problema" rows="4" placeholder="Lo que reporta el cliente, con el mayor detalle posible"></textarea></div>
-    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; text-transform:uppercase;">5. Evidencia (fotos, videos o audios del WhatsApp)</label>
+    <div class="row-2">
+      <div class="field"><label>Técnico que lo instaló</label>${_sopSelectMas('sn_tecnico', 'tecnico', '')}</div>
+      <div class="field"><label>Depósito dental que le vendió</label>${_sopSelectMas('sn_deposito', 'deposito', '')}</div>
+    </div>
+    <div class="field"><label>¿Cuándo fue el último servicio a su unidad?</label>
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;"><input type="date" id="sn_ultimo" style="max-width:200px;" />
+        <label style="font-size:12px; display:inline-flex; gap:6px; align-items:center;"><input type="checkbox" id="sn_ultimo_nunca" style="width:auto;" onchange="document.getElementById('sn_ultimo').disabled = this.checked" /> Nunca / no sabe</label></div></div>
+    ${et('5. ¿Cuál es el problema? *')}
+    <label style="font-size:12px; font-weight:700;">Fallas</label>
+    <div style="display:flex; gap:6px; align-items:flex-start;"><div id="sn_fallas" style="flex:1;">${_sopFallasHtml([])}</div>
+      <button type="button" class="secondary" title="Agregar falla" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="sopAgregarALista('falla', 'sn_fallas')">+</button></div>
+    <div class="field" style="margin-top:6px;"><textarea id="sn_problema" rows="3" placeholder="Lo que reporta el cliente, con el mayor detalle posible"></textarea></div>
+    ${et('6. Evidencia (fotos, videos o audios del WhatsApp)')}
     <p style="font-size:12px; color:var(--muted); margin:4px 0;">En WhatsApp: mantén presionada la foto o video → Guardar / Compartir → y aquí elígelos. En WhatsApp Web: descárgalos y súbelos.</p>
     <div class="field"><input type="file" id="sn_archivos" multiple accept="image/*,video/*,audio/*,.pdf" /></div>
+    <p style="font-size:12px; color:#E6A014; margin:6px 0;">🔒 Revisa los datos: una vez creada la orden ya no se pueden cambiar.</p>
     <div id="sn_error" class="error-msg"></div>
     <div id="sn_progreso" style="font-size:12px;"></div>
     <button class="primary" style="width:100%; padding:12px;" onclick="crearSoporte(this)">📄 Crear orden de servicio</button>`;
   abrirModal();
+  setTimeout(() => document.getElementById('sn_serie')?.focus(), 50);
+}
+
+// Foto de la etiqueta → la IA lee la serie (y el modelo); la persona la revisa antes de crear.
+async function sopLeerSerie(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const info = document.getElementById('sn_serie_info');
+  info.innerHTML = '⏳ Leyendo el número de serie de la foto…';
+  try {
+    const foto = await _comprimirImagen(f, 2000);
+    SOP_NUEVO.fotoSerie = foto;
+    const fd = new FormData(); fd.append('archivo', foto, foto.name || 'etiqueta.jpg');
+    const r = await fetch(`${API}/api/soporte/leer-serie`, { method: 'POST', headers: headers(false), body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || 'No se pudo leer la foto');
+    if (!j.numero_serie) { info.innerHTML = '<span style="color:#E6A014;">No se alcanzó a leer la serie. Escríbela o toma otra foto más cerca y con luz.</span>'; return; }
+    document.getElementById('sn_serie').value = j.numero_serie;
+    document.getElementById('sn_sinserie').checked = false; document.getElementById('sn_serie').disabled = false;
+    if (j.modelo && !document.getElementById('sn_modelo').value) document.getElementById('sn_modelo').value = j.modelo;
+    if (j.marca && /peymar/i.test(j.marca)) document.getElementById('sn_unidad').value = 'Peymar';
+    info.innerHTML = `✅ Serie leída de la foto: <b>${escapeHtml(j.numero_serie)}</b>${j.modelo ? ` · modelo ${escapeHtml(j.modelo)}` : ''}${j.confianza === 'baja' ? ' <span style="color:#E6A014;">(revísala, la foto no se ve muy clara)</span>' : ''}. La foto se guarda como evidencia.`;
+    sopBuscarSerie(true);
+  } catch (e) { info.innerHTML = `<span style="color:#D8192F;">${escapeHtml(e.message)}</span>`; }
+}
+
+// Si la serie ya tiene reportes, ofrece copiar los datos del cliente del último.
+async function sopBuscarSerie(conservarInfo) {
+  const serie = document.getElementById('sn_serie').value.trim().toUpperCase();
+  const info = document.getElementById('sn_serie_info');
+  if (serie.length < 3) return;
+  try {
+    const r = await api(`/api/soporte/por-serie?serie=${encodeURIComponent(serie)}`);
+    if (!r.reportes_previos.length) return;
+    SOP_NUEVO.ultimo = r.ultimo;
+    const lst = r.reportes_previos.slice(0, 3).map(x => `${escapeHtml(x.folio_txt)} (${escapeHtml(x.cliente_nombre)}, ${escapeHtml((x.creado_en || '').slice(0, 10))})`).join(', ');
+    info.innerHTML = (conservarInfo ? info.innerHTML + '<br>' : '') + `📋 Esta serie ya tiene ${r.reportes_previos.length} reporte(s): ${lst}.
+      <button class="secondary" style="font-size:11px; padding:3px 8px;" onclick="sopUsarDatosSerie()">Usar los datos del cliente</button>`;
+  } catch (e) { /* sin aviso */ }
+}
+function sopUsarDatosSerie() {
+  const u = SOP_NUEVO.ultimo || {};
+  const pon = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = v; };
+  pon('sn_nombre', u.cliente_nombre); pon('sn_tel', u.cliente_telefono); pon('sn_email', u.cliente_email); pon('sn_ciudad', u.cliente_ciudad);
+  pon('sn_dir', u.cliente_direccion); pon('sn_modelo', u.modelo);
+  if (u.tipo_unidad && ['Peymar', 'Otros'].includes(u.tipo_unidad)) pon('sn_unidad', u.tipo_unidad);
+  [['sn_ctipo', 'tipo_cliente', u.cliente_tipo], ['sn_tecnico', 'tecnico', u.tecnico_instalo], ['sn_deposito', 'deposito', u.deposito_venta]]
+    .forEach(([id, t, v]) => { if (v) document.getElementById(id).innerHTML = _sopOpciones(t, v); });
+  if (u.ultimo_servicio) pon('sn_ultimo', u.ultimo_servicio);
+  mostrarExito('Datos del cliente copiados del último reporte; revísalos.');
 }
 
 async function _comprimirImagen(file, max = 1600) {
@@ -23405,20 +23536,146 @@ async function crearSoporte(btn) {
   const v = (id) => document.getElementById(id).value.trim();
   const tipo = (document.querySelector('input[name="sn_tipo"]:checked') || {}).value;
   const err = document.getElementById('sn_error'); err.textContent = '';
+  const sinSerie = document.getElementById('sn_sinserie').checked;
+  const serie = sinSerie ? 'SIN SERIE' : v('sn_serie').toUpperCase();
+  const fallas = [...document.querySelectorAll('.sn_falla:checked')].map(x => x.value);
+  if (!serie) { err.textContent = 'Primero el número de serie: escríbelo o tómale foto a la etiqueta.'; document.getElementById('sn_serie').focus(); return; }
   if (!tipo) { err.textContent = 'Elige el tipo de servicio: mantenimiento o garantía.'; return; }
   if (!v('sn_nombre')) { err.textContent = 'Falta el nombre del cliente.'; return; }
-  if (!v('sn_problema')) { err.textContent = 'Describe el problema.'; return; }
+  if (!v('sn_problema') && !fallas.length) { err.textContent = 'Elige las fallas o describe el problema.'; return; }
   const archivos = [...document.getElementById('sn_archivos').files];
+  const ultimo = document.getElementById('sn_ultimo_nunca').checked ? 'Nunca / no sabe' : v('sn_ultimo');
   await conBloqueoDeBoton(btn, async () => {
     try {
       const r = await api('/api/soporte', { method: 'POST', body: JSON.stringify({
         tipo_servicio: tipo, cliente_nombre: v('sn_nombre'), cliente_telefono: v('sn_tel') || null, cliente_email: v('sn_email') || null,
         cliente_ciudad: v('sn_ciudad') || null, cliente_direccion: v('sn_dir') || null, tipo_unidad: v('sn_unidad') || null,
-        modelo: v('sn_modelo') || null, numero_serie: v('sn_serie').toUpperCase() || null, problema: v('sn_problema') }) });
+        modelo: v('sn_modelo') || null, numero_serie: serie, problema: v('sn_problema') || null,
+        cliente_tipo: v('sn_ctipo') || null, tecnico_instalo: v('sn_tecnico') || null, deposito_venta: v('sn_deposito') || null,
+        ultimo_servicio: ultimo || null, fallas }) });
+      if (SOP_NUEVO.fotoSerie) await subirEvidenciasSoporte(r.id, [SOP_NUEVO.fotoSerie], 'reporte', document.getElementById('sn_progreso'));
       if (archivos.length) await subirEvidenciasSoporte(r.id, archivos, 'reporte', document.getElementById('sn_progreso'));
       mostrarExito(`Orden ${r.folio_txt} creada. Ahora mándasela al cliente para que la firme.`);
       cargarSoporte();
       await abrirReporteSoporte(r.id);
+    } catch (e) { err.textContent = e.message; }
+  });
+}
+
+// ---- ✍️ Firmas de Dirección: los pendientes de Soporte que Dirección revisa y firma ----
+let FD = { lista: null, actual: null, firma: { ctx: null, vacia: true, pintando: false } };
+async function _contarFirmasDireccion() {
+  try {
+    const r = await api('/api/soporte/direccion/pendientes');
+    const b = document.getElementById('badgeFirmasDireccion');
+    b.textContent = r.pendientes.length; b.style.display = r.pendientes.length ? 'inline-block' : 'none';
+  } catch (e) { /* sin permiso o sin red */ }
+}
+async function abrirFirmasDireccion() {
+  document.getElementById('modalContent').innerHTML = '<button class="close-btn" onclick="cerrarModal()">cerrar</button><h2>✍️ Firmas de Dirección</h2><p style="color:var(--muted);">Cargando…</p>';
+  abrirModal();
+  try { FD.lista = await api('/api/soporte/direccion/pendientes'); } catch (e) { document.getElementById('modalContent').innerHTML += `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  pintarFirmasDireccion();
+}
+function _fdVer(v) {
+  const x = SOP_VEREDICTOS.find(z => z[0] === v);
+  return x ? `<span style="display:inline-block; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:700; color:#fff; background:${x[2]};">${x[1]}</span>` : '';
+}
+function pintarFirmasDireccion() {
+  const { pendientes, recientes } = FD.lista;
+  const f = (iso) => escapeHtml(String(iso || '').replace('T', ' ').slice(0, 16));
+  const tarjeta = (x, pend) => `<div class="cv-caja" style="margin-bottom:8px; cursor:pointer;" onclick="verFirmaDireccion(${x.id})">
+    <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
+      <b>${escapeHtml(x.folio_txt)} · ${escapeHtml(x.cliente_nombre)}</b>${_fdVer(x.veredicto)}</div>
+    <div style="font-size:12px; color:var(--muted);">${escapeHtml(x.tipo_servicio)} · ${escapeHtml([x.marca, x.modelo].filter(Boolean).join(' ') || '—')} · Serie ${escapeHtml(x.numero_serie || '—')}${x.fallas.length ? ' · ' + escapeHtml(x.fallas.join(', ')) : ''}</div>
+    <div style="font-size:12px;">${pend ? `⏳ Se mandó ${f(x.aprob_enviada_en)}${x.creado_por_nombre ? ' · Soporte: ' + escapeHtml(x.creado_por_nombre) : ''}` : (x.aprob_estado === 'aprobada' ? '<span style="color:#2E9E6B;">✔ Aprobado</span>' : '<span style="color:#D8192F;">✖ No aprobado</span>')}</div>
+  </div>`;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal(); _contarFirmasDireccion();">cerrar</button>
+    <h2>✍️ Firmas de Dirección</h2>
+    <p style="font-size:12px; color:var(--muted);">Reportes de Soporte que esperan tu firma. Ábrelos, revisa el diagnóstico y las refacciones, y firma o di por qué no.</p>
+    <h3 style="margin:10px 0 6px;">Pendientes (${pendientes.length})</h3>
+    ${pendientes.map(x => tarjeta(x, true)).join('') || '<p style="font-size:13px; color:var(--muted);">✅ No tienes pendientes por firmar.</p>'}
+    ${recientes.length ? `<h3 style="margin:16px 0 6px;">Ya contestados</h3>${recientes.map(x => tarjeta(x, false)).join('')}` : ''}`;
+}
+async function verFirmaDireccion(id) {
+  let r;
+  try { r = FD.actual = await api(`/api/soporte/direccion/${id}`); } catch (e) { alert(e.message); return; }
+  const pend = r.aprob_estado === 'pendiente';
+  const fila = (k, v) => v ? `<tr><td style="width:36%; color:var(--muted);">${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>` : '';
+  const refac = (r.refacciones || []).filter(x => x.descripcion);
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="pintarFirmasDireccion()">regresar</button>
+    <h2 style="margin-bottom:4px;">${escapeHtml(r.folio_txt)} · ${escapeHtml(r.cliente_nombre)}</h2>
+    <div style="margin-bottom:10px;">${_fdVer(r.veredicto)}</div>
+    <table class="users" style="font-size:13px;">
+      ${fila('Servicio', r.tipo_servicio)}${fila('Tipo de cliente', r.cliente_tipo)}${fila('Ciudad', r.cliente_ciudad)}
+      ${fila('Marca / modelo', [r.marca, r.modelo].filter(Boolean).join(' · '))}${fila('Número de serie', r.numero_serie)}
+      ${fila('Depósito que vendió', r.deposito_venta)}${fila('Técnico que instaló', r.tecnico_instalo)}${fila('Último servicio', r.ultimo_servicio)}
+      ${fila('Fallas', (r.fallas || []).join(', '))}${fila('Problema', r.problema)}
+    </table>
+    <h3 style="margin:12px 0 4px;">Diagnóstico</h3><p style="font-size:13px; white-space:pre-wrap; margin:0;">${escapeHtml(r.diagnostico || '—')}</p>
+    ${refac.length ? `<h3 style="margin:12px 0 4px;">Refacciones</h3><table class="users" style="font-size:13px;"><tr><th>Cant.</th><th>Descripción</th><th>No. de parte</th></tr>
+      ${refac.map(x => `<tr><td>${escapeHtml(x.cantidad)}</td><td>${escapeHtml(x.descripcion)}</td><td>${escapeHtml(x.numero_parte || '—')}</td></tr>`).join('')}</table>` : '<p style="font-size:13px; color:var(--muted);">Sin refacciones (ajuste sencillo).</p>'}
+    ${r.resolucion ? `<h3 style="margin:12px 0 4px;">Qué se va a hacer</h3><p style="font-size:13px; white-space:pre-wrap; margin:0;">${escapeHtml(r.resolucion)}</p>` : ''}
+    <p style="font-size:12px; color:var(--muted);">Atención: ${escapeHtml(r.atencion || '—')}</p>
+    ${r.evidencias.length ? `<h3 style="margin:12px 0 4px;">Fotos y videos</h3><div style="display:flex; gap:6px; flex-wrap:wrap;">${r.evidencias.map(e => `
+      <div class="fd-thumb" data-id="${e.id}" data-tipo="${escapeHtml(e.tipo || '')}" style="width:96px; height:72px; border-radius:6px; background:rgba(155,157,159,0.15); display:flex; align-items:center; justify-content:center; cursor:pointer; overflow:hidden;" onclick="verEvidenciaDireccion(${e.id})">
+        ${(e.tipo || '').startsWith('image') ? '🖼️' : (e.tipo || '').startsWith('video') ? '🎬' : '📄'}</div>`).join('')}</div>` : ''}
+    ${pend ? `
+      <h3 style="margin:16px 0 4px;">Tu firma</h3>
+      <canvas id="fd_canvas" width="600" height="180" style="width:100%; max-width:600px; background:#fff; border:2px dashed #999; border-radius:6px; touch-action:none;"></canvas>
+      <div style="margin:4px 0;"><button class="secondary" style="font-size:12px;" onclick="_fdLimpiar()">Borrar firma</button></div>
+      <div class="field"><label>Comentario (obligatorio si no apruebas)</label><textarea id="fd_coment" rows="2"></textarea></div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="primary" style="flex:1; background:#2E9E6B; border-color:#2E9E6B; padding:12px;" onclick="firmarDireccion('aprobada', this)">✅ Aprobar y firmar</button>
+        <button class="danger" style="flex:1; padding:12px;" onclick="firmarDireccion('rechazada', this)">✖ No aprobar</button>
+      </div>
+      <div id="fd_err" class="error-msg"></div>`
+    : `<div class="cv-caja" style="margin-top:12px;">${r.aprob_estado === 'aprobada' ? `✔ Aprobado por ${escapeHtml(r.aprob_nombre || '')} el ${escapeHtml((r.aprob_en || '').replace('T', ' ').slice(0, 16))}` : `✖ No aprobado: ${escapeHtml(r.aprob_comentario || '')}`}
+        ${r.aprob_firma_base64 ? `<div><img src="${r.aprob_firma_base64}" style="height:60px; background:#fff; border-radius:4px; margin-top:6px;" /></div>` : ''}</div>`}`;
+  for (const el of document.querySelectorAll('.fd-thumb')) {
+    if (!el.dataset.tipo.startsWith('image')) continue;
+    api(`/api/soporte/direccion/${r.id}/evidencias/${el.dataset.id}`).then(e => { if (e.data) el.innerHTML = `<img src="${e.data}" style="width:100%; height:100%; object-fit:cover;" />`; }).catch(() => {});
+  }
+  if (pend) {
+    const cv = document.getElementById('fd_canvas');
+    FD.firma.ctx = cv.getContext('2d'); _fdLimpiar();
+    const pos = (e) => { const b = cv.getBoundingClientRect(); const t = e.touches ? e.touches[0] : e; return { x: (t.clientX - b.left) * cv.width / b.width, y: (t.clientY - b.top) * cv.height / b.height }; };
+    const ini = (e) => { e.preventDefault(); FD.firma.pintando = true; const p = pos(e); FD.firma.ctx.beginPath(); FD.firma.ctx.moveTo(p.x, p.y); };
+    const mov = (e) => { if (!FD.firma.pintando) return; e.preventDefault(); FD.firma.vacia = false; const p = pos(e); FD.firma.ctx.lineTo(p.x, p.y); FD.firma.ctx.stroke(); };
+    const fin = () => { FD.firma.pintando = false; };
+    cv.addEventListener('mousedown', ini); cv.addEventListener('mousemove', mov); window.addEventListener('mouseup', fin);
+    cv.addEventListener('touchstart', ini, { passive: false }); cv.addEventListener('touchmove', mov, { passive: false }); cv.addEventListener('touchend', fin);
+  }
+}
+function _fdLimpiar() {
+  const cv = document.getElementById('fd_canvas'), c = FD.firma.ctx;
+  c.fillStyle = '#fff'; c.fillRect(0, 0, cv.width, cv.height);
+  c.strokeStyle = '#111'; c.lineWidth = 2.6; c.lineCap = 'round'; c.lineJoin = 'round';
+  FD.firma.vacia = true;
+}
+async function verEvidenciaDireccion(eid) {
+  try {
+    const e = await api(`/api/soporte/direccion/${FD.actual.id}/evidencias/${eid}`);
+    const src = e.data || e.url;
+    if (!src) return;
+    const w = window.open('', '_blank');
+    if (w) w.document.write((e.tipo || '').startsWith('video') ? `<video src="${src}" controls autoplay style="max-width:100%;"></video>` : (e.tipo || '').startsWith('image') ? `<img src="${src}" style="max-width:100%;">` : `<iframe src="${src}" style="width:100%; height:100vh; border:0;"></iframe>`);
+  } catch (err) { alert(err.message); }
+}
+async function firmarDireccion(decision, btn) {
+  const err = document.getElementById('fd_err'); err.textContent = '';
+  const comentario = document.getElementById('fd_coment').value.trim();
+  if (decision === 'aprobada' && FD.firma.vacia) { err.textContent = 'Firma en el recuadro para aprobar.'; return; }
+  if (decision === 'rechazada' && !comentario) { err.textContent = 'Escribe por qué no se aprueba, para que Soporte lo corrija.'; document.getElementById('fd_coment').focus(); return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api(`/api/soporte/direccion/${FD.actual.id}/firmar`, { method: 'POST', body: JSON.stringify({
+        decision, comentario: comentario || null, firma_base64: decision === 'aprobada' ? document.getElementById('fd_canvas').toDataURL('image/png') : null }) });
+      mostrarExito(decision === 'aprobada' ? 'Aprobado y firmado. Soporte ya recibió el aviso.' : 'Se le avisó a Soporte que no se aprobó.');
+      FD.lista = await api('/api/soporte/direccion/pendientes');
+      pintarFirmasDireccion(); _contarFirmasDireccion();
     } catch (e) { err.textContent = e.message; }
   });
 }
@@ -23518,30 +23775,21 @@ function pintarReporteSoporte() {
            <div>✔ Firmó <b>${escapeHtml(r.firma_nombre || '')}</b> el ${escapeHtml((r.firma_en || '').replace('T', ' ').slice(0, 16))} (${r.firma_origen === 'presencial' ? 'en persona' : r.firma_origen === 'importado' ? 'reporte importado del Excel, sin firma digital' : 'desde el link'}).</div></div>`}
     ${r.importado ? seccionColapsable('sop_excel', '📥 Datos del Excel histórico', _sopImportadoHtml(r.importado)) : ''}
 
-    ${seccionColapsable('sop_datos', '👤 Cliente y equipo', `
-      <div class="row-2">
-        <div class="field"><label>Tipo de servicio</label><select id="sd_tipo">${Object.entries(cat.tipos || { mantenimiento: 'Mantenimiento', garantia: 'Garantía' }).map(([k, t]) => `<option value="${k}" ${r.tipo_servicio === k ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select></div>
-        <div class="field"><label>Cliente</label><input id="sd_nombre" value="${escapeHtml(r.cliente_nombre || '')}" /></div>
-      </div>
-      <div class="row-2">
-        <div class="field"><label>WhatsApp / teléfono</label><input id="sd_tel" value="${escapeHtml(r.cliente_telefono || '')}" /></div>
-        <div class="field"><label>Correo</label><input id="sd_email" value="${escapeHtml(r.cliente_email || '')}" /></div>
-      </div>
-      <div class="row-2">
-        <div class="field"><label>Ciudad</label><input id="sd_ciudad" value="${escapeHtml(r.cliente_ciudad || '')}" /></div>
-        <div class="field"><label>Dirección</label><input id="sd_dir" value="${escapeHtml(r.cliente_direccion || '')}" /></div>
-      </div>
-      <div class="row-2">
-        <div class="field"><label>Tipo de unidad dental</label><input id="sd_unidad" list="sd_l_unidad" value="${escapeHtml(r.tipo_unidad || '')}" />${_datalist('sd_l_unidad', sug.tipo_unidad)}</div>
-        <div class="field"><label>Modelo</label><input id="sd_modelo" list="sd_l_modelo" value="${escapeHtml(r.modelo || '')}" />${_datalist('sd_l_modelo', sug.modelo)}</div>
-      </div>
-      <div class="field"><label>Número de serie</label><input id="sd_serie" value="${escapeHtml(r.numero_serie || '')}" /></div>
-      <div class="field"><label>Problema reportado</label><textarea id="sd_problema" rows="3">${escapeHtml(r.problema || '')}</textarea></div>
-      ${firmado ? '<p style="font-size:11px; color:#E6A014;">La orden ya está firmada: si cambias estos datos, el PDF de la orden cambia también.</p>' : ''}
-      ${cerrado ? '' : '<button class="secondary" onclick="guardarDatosSoporte(this)">Guardar datos</button>'}
+    ${seccionColapsable('sop_datos', '👤 Orden de servicio: cliente y equipo', `
+      <p style="font-size:12px; color:var(--muted); margin-top:0;">🔒 Los datos de la orden no se pueden cambiar una vez creada.</p>
+      <table class="users" style="font-size:13px;">
+        ${[['Número de serie', r.numero_serie], ['Tipo de servicio', (cat.tipos || {})[r.tipo_servicio] || r.tipo_servicio],
+           ['Tipo de cliente', r.cliente_tipo], ['Cliente', r.cliente_nombre], ['WhatsApp / teléfono', r.cliente_telefono], ['Correo', r.cliente_email],
+           ['Ciudad', r.cliente_ciudad], ['Dirección', r.cliente_direccion], ['Marca', r.tipo_unidad], ['Modelo', r.modelo],
+           ['Técnico que lo instaló', r.tecnico_instalo], ['Depósito dental que le vendió', r.deposito_venta], ['Último servicio', r.ultimo_servicio],
+           ['Fallas', (r.fallas || []).join(', ')], ['Problema reportado', r.problema]]
+          .map(([k, v]) => `<tr><td style="width:38%; color:var(--muted);">${escapeHtml(k)}</td><td><b>${escapeHtml(v || '—')}</b></td></tr>`).join('')}
+      </table>
       <h4 style="margin:14px 0 4px;">📎 Evidencia del cliente</h4>${listaEvid('reporte')}`, !firmado)}
 
-    ${seccionColapsable('sop_diag', '🔎 Diagnóstico y resolución (lo ve el cliente)', firmado ? `
+    ${seccionColapsable('sop_diag', '🔎 Veredicto, diagnóstico y resolución (lo ve el cliente)', firmado ? `
+      ${_htmlVeredictoSoporte(r, cerrado)}
+      ${!r.veredicto ? '<p style="font-size:13px; color:var(--muted);">Elige el veredicto de las pruebas para pasar al diagnóstico.</p>' : `
       <div class="field"><label>Diagnóstico (sin costos)</label><textarea id="sd_diag" rows="4" placeholder="Qué se encontró y cuál es la causa técnica">${escapeHtml(r.diagnostico || '')}</textarea></div>
       <label style="font-size:12px; font-weight:700;">Refacciones</label>
       <table class="users" style="font-size:12px;"><thead><tr><th style="width:70px;">Cant.</th><th>Descripción</th><th style="width:150px;">No. de parte</th><th></th></tr></thead>
@@ -23550,9 +23798,17 @@ function pintarReporteSoporte() {
           <td><input class="rf_desc" value="${escapeHtml(x.descripcion || '')}" /></td>
           <td><input class="rf_parte" value="${escapeHtml(x.numero_parte || '')}" /></td>
           <td><button class="secondary" style="padding:2px 6px;" onclick="this.closest('tr').remove()">✕</button></td></tr>`).join('')}</tbody></table>
-      ${cerrado ? '' : `<button class="secondary" style="font-size:12px; margin:4px 0 10px;" onclick="agregarFilaSoporte('sd_refac')">+ Refacción</button>`}
+      ${cerrado ? '' : `<button class="secondary" style="font-size:12px; margin:4px 0 10px;" onclick="agregarFilaSoporte('sd_refac')">+ Refacción</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin:4px 0 10px;">
+        <button class="secondary" onclick="guardarDiagnosticoSoporte(this)">💾 Guardar</button>
+        ${r.aprob_estado !== 'aprobada' ? `<button class="primary" onclick="sopMandarDireccion(this)">🏢 ${r.aprob_estado === 'pendiente' || r.aprob_estado === 'rechazada' ? 'Volver a mandar' : 'Mandar'} a Dirección</button>` : ''}
+        <button class="primary" style="background:#2E9E6B; border-color:#2E9E6B;" onclick="sopEnviarDoctor(this)">📲 ${r.resolucion_enviada_en ? 'Reenviar' : 'Enviar'} diagnóstico al doctor</button>
+      </div>`}
       <div id="sop_aprob_box">${_htmlAprobacionSoporte(r)}</div>
-      <h4 style="margin:8px 0 4px;">📎 Evidencia del diagnóstico</h4>${listaEvid('diagnostico')}
+      <h4 style="margin:8px 0 2px;">🧰 Material de apoyo (opcional)</h4>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 4px;">Video o imagen para que el doctor o el técnico pueda hacer el cambio de la pieza. Le aparece al doctor en su link.</p>
+      ${listaEvid('guia').replace(/accept="[^"]*"/, 'accept="image/*,video/*"').replace('📎 Agregar fotos / videos', '🎬 Subir video o imagen')}
+      ${evid('diagnostico').length ? `<h4 style="margin:8px 0 4px;">📎 Evidencia del diagnóstico (anterior)</h4>${listaEvid('diagnostico')}` : ''}
       <div class="field" style="margin-top:10px;"><label>Qué se le va a hacer (resolución)</label><textarea id="sd_resol" rows="3">${escapeHtml(r.resolucion || '')}</textarea></div>
       <label style="font-size:12px; font-weight:700;">¿Cómo se va a atender?</label>
       <div style="display:flex; gap:8px; flex-wrap:wrap; margin:6px 0 10px;">
@@ -23587,10 +23843,10 @@ function pintarReporteSoporte() {
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <button class="secondary" onclick="guardarDiagnosticoSoporte(this)">💾 Guardar diagnóstico</button>
         <button class="primary" onclick="enviarResolucionSoporte(this)">📤 ${r.resolucion_enviada_en ? 'Guardar y reenviar' : 'Enviar resolución al cliente'}</button></div>`}
-    ` : '<p style="font-size:13px; color:var(--muted);">Se habilita cuando el cliente firme la orden de servicio.</p>', firmado && !r.resolucion_enviada_en)}
+    `}` : '<p style="font-size:13px; color:var(--muted);">Se habilita cuando el cliente firme la orden de servicio.</p>', firmado && !r.resolucion_enviada_en)}
 
-    ${r.resolucion_enviada_en ? seccionColapsable('sop_inst', '🧰 Instalación: guía para el doctor o el técnico', `
-      <p style="font-size:12px; color:var(--muted); margin-top:0;">Sube aquí la guía de instalación de la pieza (PDF, video o fotos) o pega un link de YouTube. Le aparece al cliente en su link y se la puedes mandar por WhatsApp a él o al técnico.</p>
+    ${r.resolucion_enviada_en ? seccionColapsable('sop_inst', '🧰 Material de apoyo e instalación (doctor o técnico)', `
+      <p style="font-size:12px; color:var(--muted); margin-top:0;">El material de apoyo (video, imágenes o PDF) o un link de YouTube. Le aparece al doctor en su link y se lo puedes mandar por WhatsApp a él o al técnico.</p>
       ${listaEvid('guia')}
       <div class="field" style="margin-top:8px;"><label>Link de video / guía (opcional)</label><input id="sg_link" value="${escapeHtml(sg.guia_link || '')}" placeholder="https://youtu.be/…" /></div>
       <div class="field"><label>Indicaciones (opcional)</label><textarea id="sg_notas" rows="2">${escapeHtml(sg.guia_notas || '')}</textarea></div>
@@ -23934,22 +24190,102 @@ function _htmlSeguimientoSoporte(r) {
 }
 
 // ---- Aprobación de Dirección y solicitud de material a almacén ----
+const SOP_VEREDICTOS = [['ajuste_sencillo', '🔧 Ajuste sencillo', '#5B9BD5'], ['aplica_garantia', '🛡️ Aplica garantía', '#2E9E6B'], ['no_aplica_garantia', '🚫 No aplica garantía', '#D8192F']];
+function _htmlVeredictoSoporte(r, cerrado) {
+  return `<div class="cv-caja" style="margin:0 0 12px; border-color:${r.veredicto ? (SOP_VEREDICTOS.find(v => v[0] === r.veredicto) || [])[2] : '#E6A014'};">
+    <b>⚖️ Veredicto de las pruebas</b>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+      ${SOP_VEREDICTOS.map(([k, t, col]) => `<button class="${r.veredicto === k ? 'primary' : 'secondary'}" ${cerrado ? 'disabled' : ''}
+        style="flex:1; min-width:150px; padding:10px; ${r.veredicto === k ? `background:${col}; border-color:${col};` : ''}" onclick="sopVeredicto('${k}', this)">${t}</button>`).join('')}
+    </div>
+    ${r.veredicto && r.veredicto_en ? `<div style="font-size:11px; color:var(--muted); margin-top:6px;">Elegido el ${escapeHtml(r.veredicto_en.replace('T', ' ').slice(0, 16))}.${r.aprob_estado ? ' Si lo cambias, la firma de Dirección se pide otra vez.' : ''}</div>` : ''}
+  </div>`;
+}
+
+async function sopVeredicto(v, btn) {
+  const r = SOP.actual;
+  if (r.veredicto === v) return;
+  if (r.veredicto && !confirm(`¿Cambiar el veredicto a "${(SOP_VEREDICTOS.find(x => x[0] === v) || [])[1]}"?${r.aprob_estado ? ' La firma de Dirección se tendrá que pedir otra vez.' : ''}`)) return;
+  if (!(await sopFlush())) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      SOP.actual = await api(`/api/soporte/${r.id}/veredicto`, { method: 'POST', body: JSON.stringify({ veredicto: v }) });
+      pintarReporteSoporte();
+      mostrarExito(`Veredicto: ${SOP.actual.veredicto_nombre}. Ahora el diagnóstico.`);
+      setTimeout(() => document.getElementById('sd_diag')?.focus(), 50);
+    } catch (e) { alert(e.message); }
+  });
+}
+
+// Mandar a Dirección: le llega un aviso y lo firma en la app (✍️ Firmas de Dirección).
+async function sopMandarDireccion(btn) {
+  if (!(await _guardarSoporte(btn, {}))) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      SOP.actual = await api(`/api/soporte/${SOP.actual.id}/aprobacion/enviar`, { method: 'POST' });
+      pintarReporteSoporte();
+      mostrarExito('Se mandó a Dirección: le llega el aviso para firmarlo en la app');
+    } catch (e) { document.getElementById('sd_error').textContent = e.message; }
+  });
+}
+
+// Enviar al doctor en cuanto se termina el diagnóstico (no hace falta esperar a Dirección).
+async function sopEnviarDoctor(btn) {
+  const c = _cuerpoDiagnostico();
+  const err = document.getElementById('sd_error');
+  if (!c.diagnostico) { err.textContent = 'Captura el diagnóstico antes de enviárselo al doctor.'; document.getElementById('sd_diag').focus(); return; }
+  if (!(await _guardarSoporte(btn, c))) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      SOP.actual = await api(`/api/soporte/${SOP.actual.id}/enviar-resolucion`, { method: 'POST' });
+      pintarReporteSoporte();
+      whatsappSoporte('resolucion');
+    } catch (e) { err.textContent = e.message; }
+  });
+}
+
+// Quién firma como Dirección (admin).
+async function sopQuienFirma() {
+  let us;
+  try { us = (await api('/api/soporte/direccion/usuarios')).usuarios; } catch (e) { alert(e.message); return; }
+  document.getElementById('sop_mini')?.remove();
+  const capa = document.createElement('div');
+  capa.id = 'sop_mini';
+  capa.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  capa.innerHTML = `<div class="cv-caja" style="background:var(--card, #1d1f21); max-width:440px; width:100%; padding:16px; max-height:85vh; overflow:auto;">
+    <h3 style="margin:0 0 6px;">✍️ ¿Quién firma como Dirección?</h3>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Al entrar con su usuario les aparece "✍️ Firmas de Dirección" con los pendientes para firmar.</p>
+    ${us.map(u => `<label style="display:flex; gap:8px; align-items:center; font-size:13px; padding:4px 0;"><input type="checkbox" class="sqf" value="${u.id}" style="width:auto;" ${u.firma_direccion_soporte ? 'checked' : ''} />
+      ${escapeHtml(u.nombre_completo || u.username)} <span style="color:var(--muted); font-size:11px;">${escapeHtml(u.puesto || '')}</span></label>`).join('')}
+    <div id="sqf_err" class="error-msg"></div>
+    <div style="display:flex; gap:8px; margin-top:10px;"><button class="secondary" style="flex:1;" onclick="document.getElementById('sop_mini').remove()">Cancelar</button>
+      <button class="primary" style="flex:1;" id="sqf_ok">Guardar</button></div></div>`;
+  document.body.appendChild(capa);
+  document.getElementById('sqf_ok').onclick = async () => {
+    try {
+      await api('/api/soporte/direccion/usuarios', { method: 'PUT', body: JSON.stringify({ ids: [...document.querySelectorAll('.sqf:checked')].map(x => Number(x.value)) }) });
+      capa.remove(); mostrarExito('Listo: ya pueden firmar como Dirección');
+    } catch (e) { document.getElementById('sqf_err').textContent = e.message; }
+  };
+}
+
 function _htmlAprobacionSoporte(r) {
   const cfg = r.config_soporte || {};
   const cerrado = ['cerrado', 'cancelado'].includes(r.estado);
   const ap = r.aprob_estado;
   const f = (iso) => escapeHtml(String(iso || '').replace('T', ' ').slice(0, 16));
   let estado = '';
-  if (ap === 'aprobada') estado = `<div style="color:#2E9E6B; font-weight:700;">✔ Aprobado por ${escapeHtml(r.aprob_nombre || 'Dirección')} el ${f(r.aprob_en)} (${r.aprob_via === 'whatsapp' ? 'desde el WhatsApp' : 'PDF firmado en papel'}).</div>${r.aprob_comentario ? `<div style="font-size:12px;">${escapeHtml(r.aprob_comentario)}</div>` : ''}`;
-  else if (ap === 'pendiente') estado = `<div style="color:#B7791F; font-weight:700;">⏳ Esperando a Dirección (se mandó ${f(r.aprob_enviada_en)}).</div>`;
+  if (ap === 'aprobada') estado = `<div style="color:#2E9E6B; font-weight:700; display:flex; gap:10px; align-items:center;">${r.aprob_firma_base64 ? `<img src="${r.aprob_firma_base64}" style="height:40px; background:#fff; border-radius:4px;" />` : ''}<span>✔ Aprobado por ${escapeHtml(r.aprob_nombre || 'Dirección')} el ${f(r.aprob_en)} (${r.aprob_via === 'whatsapp' ? 'desde el WhatsApp' : r.aprob_via === 'app' ? 'firmado en la app' : 'PDF firmado en papel'}).</span></div>${r.aprob_comentario ? `<div style="font-size:12px;">${escapeHtml(r.aprob_comentario)}</div>` : ''}`;
+  else if (ap === 'pendiente') estado = `<div style="color:#B7791F; font-weight:700;">⏳ Esperando la firma de Dirección (se mandó ${f(r.aprob_enviada_en)}). Le aparece en "✍️ Firmas de Dirección".</div>`;
   else if (ap === 'rechazada') estado = `<div style="color:#D8192F; font-weight:700;">✖ Dirección no aprobó (${escapeHtml(r.aprob_nombre || '')}, ${f(r.aprob_en)}): ${escapeHtml(r.aprob_comentario || '')}</div><div style="font-size:12px;">Corrige las refacciones y vuelve a mandarlo.</div>`;
   else estado = `<div style="color:var(--muted);">Todavía no se le pide a Dirección.</div>`;
   const botones = cerrado ? '' : `
     <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
-      ${ap !== 'aprobada' ? `<button class="primary" style="font-size:12px;" onclick="sopAprobWhatsApp(this)">📲 ${ap === 'pendiente' || ap === 'rechazada' ? 'Volver a mandar' : 'Mandar'} a Dirección por WhatsApp</button>
+      ${ap !== 'aprobada' ? `<button class="secondary" style="font-size:12px;" onclick="sopAprobWhatsApp(this)">📲 También por WhatsApp</button>
         <button class="secondary" style="font-size:12px;" onclick="sopAprobManual(this)">✅ Dirección ya aprobó (PDF firmado)</button>` : ''}
       <button class="secondary" style="font-size:12px;" onclick="sopMaterialPdf(this)">🖨️ Solicitud de material para almacén (PDF)</button>
       <button class="secondary" style="font-size:12px;" onclick="sopConfigDireccion()">⚙️ WhatsApp de Dirección${cfg.whatsapp_direccion ? '' : ' (sin capturar)'}</button>
+      ${SESION && SESION.usuario && SESION.usuario.rol === 'admin' ? '<button class="secondary" style="font-size:12px;" onclick="sopQuienFirma()">✍️ ¿Quién firma como Dirección?</button>' : ''}
     </div>`;
   return `<div class="cv-caja" style="margin:4px 0 12px; font-size:13px; border-color:${ap === 'aprobada' ? '#2E9E6B' : ap === 'rechazada' ? '#D8192F' : ap === 'pendiente' ? '#E6A014' : 'var(--line)'};">
     <b>🏢 Aprobación de Dirección y material de almacén</b>${estado}${botones}</div>`;
@@ -23977,7 +24313,7 @@ async function sopAprobWhatsApp(btn) {
   const ventana = window.open('', '_blank');
   await conBloqueoDeBoton(btn, async () => {
     try {
-      SOP.actual = await api(`/api/soporte/${SOP.actual.id}/aprobacion/enviar`, { method: 'POST' });
+      SOP.actual = await api(`/api/soporte/${SOP.actual.id}/aprobacion/enviar?whatsapp=true`, { method: 'POST' });
       const r = SOP.actual;
       const refac = (r.refacciones || []).map(x => `• ${x.cantidad} × ${x.descripcion}${x.numero_parte ? ` (${x.numero_parte})` : ''}`).join('\n');
       const at = { envio: 'envío de refacción', visita: 'visita a domicilio', ambos: 'envío de refacción y visita' }[(r.seguimiento || {}).atencion || 'envio'];
