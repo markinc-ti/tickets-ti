@@ -1293,6 +1293,18 @@ def init_db():
         ALTER TABLE sucursales_reparacion ADD COLUMN IF NOT EXISTS es_recogida_default_estudiantes BOOLEAN NOT NULL DEFAULT FALSE;
         -- Almacén de Microsip de la sucursal (para 'Mi pedido' del encargado). Vacío = se busca por nombre.
         ALTER TABLE sucursales_reparacion ADD COLUMN IF NOT EXISTS microsip_almacen_id INTEGER;
+        -- Sugerencia de compras: qué caja y qué pieza suelta son el mismo producto (ej. lidocaína C/50 y su cartucho).
+        CREATE TABLE IF NOT EXISTS surtido_cajas_piezas (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            caja_id INTEGER NOT NULL,
+            pieza_id INTEGER NOT NULL,
+            piezas INTEGER NOT NULL DEFAULT 0,
+            activo BOOLEAN NOT NULL DEFAULT TRUE,
+            actualizado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            actualizado_en TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_surtido_cajas_piezas ON surtido_cajas_piezas (empresa_id, caja_id);
 
         ALTER TABLE vehiculos_entrega ADD COLUMN IF NOT EXISTS numero_serie TEXT;
         ALTER TABLE vehiculos_entrega ADD COLUMN IF NOT EXISTS marca TEXT;
@@ -7166,6 +7178,38 @@ def cambiar_estado_sucursal_reparacion(empresa_id, sucursal_id, activo):
     cur = conn.cursor()
     cur.execute("UPDATE sucursales_reparacion SET activo = %s WHERE id = %s AND empresa_id = %s",
                 (activo, sucursal_id, empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def listar_cajas_piezas(empresa_id):
+    """Parejas caja / pieza que el admin confirmó (activo) o quitó (no activo) para la Sugerencia de compras."""
+    if not empresa_id:
+        return []
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT caja_id, pieza_id, piezas, activo FROM surtido_cajas_piezas WHERE empresa_id = %s", (empresa_id,))
+    filas = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return filas
+
+
+def guardar_caja_pieza(empresa_id, caja_id, pieza_id, piezas, activo, usuario_id=None):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO surtido_cajas_piezas (empresa_id, caja_id, pieza_id, piezas, activo, actualizado_por_id, actualizado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                   ON CONFLICT (empresa_id, caja_id) DO UPDATE SET pieza_id = EXCLUDED.pieza_id, piezas = EXCLUDED.piezas,
+                       activo = EXCLUDED.activo, actualizado_por_id = EXCLUDED.actualizado_por_id, actualizado_en = NOW()""",
+                (empresa_id, caja_id, pieza_id, piezas, activo, usuario_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def borrar_caja_pieza(empresa_id, caja_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM surtido_cajas_piezas WHERE empresa_id = %s AND caja_id = %s", (empresa_id, caja_id))
     conn.commit()
     cur.close(); conn.close()
 

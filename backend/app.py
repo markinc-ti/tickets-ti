@@ -1398,9 +1398,59 @@ def _surtido(usuario, dias, cobertura, tiendas, cedis, texto, lineas, diagnostic
         return microsip_surtido.reporte(config, dias or 365, cobertura, _ids_csv(tiendas) or None,
                                         int(cedis) if cedis and str(cedis).lstrip("-").isdigit() else None,
                                         (texto or "").strip() or None, _ids_csv(lineas) or None, diagnostico=diagnostico,
-                                        ignorar_atipicas=atipicas, semanas=semanas)
+                                        ignorar_atipicas=atipicas, semanas=semanas,
+                                        cajas=db.listar_cajas_piezas(usuario.get("empresa_id")))
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+
+
+# ---- Cajas y piezas: qué caja y qué pieza suelta son el mismo producto (la pieza se surte en cajas) ----
+@app.get("/api/microsip/surtido/cajas-piezas")
+def api_surtido_cajas_piezas(usuario: dict = Depends(requiere_surtido)):
+    config = _config_microsip_o_error(usuario)
+    try:
+        arts = microsip_surtido.articulos_para_cajas(config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+    return {"parejas": microsip_surtido.revisar_pares(arts, db.listar_cajas_piezas(usuario.get("empresa_id")))}
+
+
+class CajaPiezaIn(BaseModel):
+    caja_id: Optional[int] = None
+    pieza_id: Optional[int] = None
+    clave_caja: Optional[str] = None
+    clave_pieza: Optional[str] = None
+    piezas: Optional[int] = None
+    activo: bool = True
+    quitar_ajuste: bool = False   # regresar a lo automático
+
+
+@app.put("/api/microsip/surtido/cajas-piezas")
+def api_surtido_guardar_caja_pieza(payload: CajaPiezaIn, usuario: dict = Depends(requiere_surtido)):
+    if not usuario.get("empresa_id"):
+        raise HTTPException(status_code=400, detail="Elige una empresa")
+    config = _config_microsip_o_error(usuario)
+    try:
+        arts = microsip_surtido.articulos_para_cajas(config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+    por_clave = {(i["clave"] or "").strip().upper(): a for a, i in arts.items() if i["clave"]}
+    caja = payload.caja_id or por_clave.get((payload.clave_caja or "").strip().upper())
+    pieza = payload.pieza_id or por_clave.get((payload.clave_pieza or "").strip().upper())
+    if not caja or caja not in arts:
+        raise HTTPException(status_code=400, detail="No encontré la caja en Microsip (revisa la clave)")
+    if payload.quitar_ajuste:
+        db.borrar_caja_pieza(usuario["empresa_id"], caja)
+        return {"ok": True}
+    if not pieza or pieza not in arts:
+        raise HTTPException(status_code=400, detail="No encontré la pieza en Microsip (revisa la clave)")
+    if pieza == caja:
+        raise HTTPException(status_code=400, detail="La caja y la pieza no pueden ser el mismo artículo")
+    n = payload.piezas or microsip_surtido.contenido_caja(arts[caja]["nombre"]) or 0
+    if payload.activo and n < 2:
+        raise HTTPException(status_code=400, detail="¿Cuántas piezas trae la caja? (2 o más)")
+    db.guardar_caja_pieza(usuario["empresa_id"], caja, pieza, n, payload.activo, usuario["id"])
+    return {"ok": True}
 
 
 @app.get("/api/microsip/imagenes")
@@ -1641,13 +1691,14 @@ def api_mi_pedido_info(sucursal_id: Optional[int] = None, usuario: dict = Depend
 def api_mi_pedido_excel(sucursal_id: Optional[int] = None, usuario: dict = Depends(requiere_encargado_sucursal)):
     config, suc, alm, _ = _mi_almacen(usuario, sucursal_id)
     try:
-        r = microsip_surtido.reporte(config, dias=30, semanas=1)
+        cajas = db.listar_cajas_piezas(usuario["empresa_id"])
+        r = microsip_surtido.reporte(config, dias=30, semanas=1, cajas=cajas)
         if alm["id"] not in {t["id"] for t in r["tiendas"]}:
             # Su almacén no salió entre las sucursales (p. ej. sin ventas): se agrega para que tenga su pedido.
             ids = [t["id"] for t in r["tiendas"]] + [alm["id"]]
             del r
             microsip_surtido.liberar_memoria()
-            r = microsip_surtido.reporte(config, dias=30, semanas=1, tiendas=ids)
+            r = microsip_surtido.reporte(config, dias=30, semanas=1, tiendas=ids, cajas=cajas)
         nombre = next((t["nombre"] for t in r["tiendas"] if t["id"] == alm["id"]), microsip_surtido.nombre_corto(alm["nombre"]))
         empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
         contenido = microsip_surtido.mi_pedido_excel(r, empresa, nombre)

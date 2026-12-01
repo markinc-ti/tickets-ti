@@ -3330,6 +3330,7 @@ async function abrirSurtido(contenedor) {
       <button class="secondary" onclick="descargarSurtido('excel', this)">⬇️ Excel</button>
       <button class="secondary" onclick="descargarSurtido('pdf', this)">⬇️ PDF</button>
       <button class="secondary" onclick="descargarSurtido('reparto-excel', this)" title="Breve: cuánto hay en CEDIS, cuánto va a cada sucursal y cuánto se queda">⬇️ Reparto (Excel)</button>
+      <button class="secondary" onclick="abrirCajasPiezas()" title="Productos que están como caja y como pieza suelta: se piden en cajas completas">📦 Cajas y piezas</button>
       <button class="secondary" onclick="abrirLigarAlmacenes()" title="Para el botón 'Mi pedido' de los encargados: qué almacén de Microsip es el de cada sucursal">🔗 Almacén de cada sucursal</button>
     </div>
     <div style="margin-top:8px; font-size:12px;"><b>Sucursales:</b> <span id="sur_tiendas" style="color:var(--muted);">cargando almacenes de Microsip…</span></div>
@@ -3385,6 +3386,57 @@ function _surOrdenes(r) {
         <button class="secondary" style="font-size:11px; padding:3px 8px;" onclick='descargarSurtido("ordenes-excel", this, ${JSON.stringify(o.marca).replace(/'/g, "&#39;")})'>Excel</button></td></tr>`).join('')}</tbody></table></div>`
       : '<p style="font-size:13px; color:var(--muted);">— Nada que comprar —</p>'}`;
 }
+// Unidad (Caja / Pieza / Caja de 50 pzas) y desglose caja + piezas sueltas (la pieza suelta se surte en cajas)
+function _surArt(x) {
+  const u = x.unidad || '';
+  const color = /^caja/i.test(u) ? '#2563EB' : /^pieza/i.test(u) ? 'var(--muted)' : '#7c3aed';
+  return `<b>${escapeHtml(x.articulo)}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave || '')}
+    ${u ? `<span style="display:inline-block; margin-left:4px; padding:0 6px; border-radius:8px; border:1px solid ${color}; color:${color}; font-weight:700;">${escapeHtml(u)}</span>` : ''}</div>
+    ${x.desglose ? `<div style="font-size:11px; color:#2563EB; margin-top:2px;">📦 ${escapeHtml(x.desglose)}</div>` : ''}`;
+}
+async function abrirCajasPiezas() {
+  let caja = document.getElementById('cp_caja');
+  if (!caja) { caja = document.createElement('div'); caja.id = 'cp_caja'; document.body.appendChild(caja); }
+  caja.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:6000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  caja.innerHTML = '<div class="modal" style="max-width:980px; width:100%; max-height:88vh; overflow:auto;"><p>Leyendo artículos de Microsip…</p></div>';
+  let d;
+  try { d = await api('/api/microsip/surtido/cajas-piezas'); } catch (e) { caja.remove(); alert(e.message); return; }
+  const est = { sugerencia: ['💡 Sugerencia', '#e8a33d'], confirmado: ['✔ Confirmado', '#2E9E6B'], automatico: ['✔ Automático', '#2E9E6B'], quitado: ['✖ No se juntan', 'var(--muted)'] };
+  const n = (k) => d.parejas.filter(x => x.estado === k).length;
+  caja.firstElementChild.innerHTML = `
+    <button class="close-btn" onclick="document.getElementById('cp_caja').remove()">cerrar</button>
+    <h2>📦 Cajas y piezas</h2>
+    <p style="font-size:12px; color:var(--muted);">Cuando un producto está en Microsip como caja y como pieza suelta (ej. <b>ANESTESICO LIDOCAINA FD C/50 PZAS ZEYCO</b> y
+      <b>CARTUCHO DE LIDOCAINA FD ZEYCO</b>), la sugerencia pasa las piezas a cajas y pide <b>cajas completas</b>: vendió 3 cajas + 25 pzas = 3.5 cajas → mandar 4 cajas.
+      Las que se llaman igual se juntan solas; las parecidas (💡) júntalas tú si sí son el mismo producto. Vuelve a consultar la sugerencia para ver el cambio.</p>
+    <p style="font-size:12px;">💡 ${n('sugerencia')} por revisar · ✔ ${n('automatico') + n('confirmado')} juntas · ✖ ${n('quitado')} no se juntan</p>
+    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:flex-end; margin-bottom:10px;">
+      <div class="field" style="margin:0;"><label>Clave de la caja</label><input id="cp_cc" style="width:140px;" /></div>
+      <div class="field" style="margin:0;"><label>Clave de la pieza</label><input id="cp_cp" style="width:140px;" /></div>
+      <div class="field" style="margin:0;"><label>Piezas por caja</label><input id="cp_n" type="number" min="2" style="width:90px;" placeholder="auto" /></div>
+      <button class="primary" onclick="guardarCajaPieza({clave_caja: cp_cc.value, clave_pieza: cp_cp.value, piezas: Number(cp_n.value) || null, activo: true}, this)">+ Juntar a mano</button>
+    </div>
+    <input placeholder="Buscar…" oninput="for (const tr of document.querySelectorAll('#cp_tabla tbody tr')) tr.style.display = tr.textContent.toLowerCase().includes(this.value.toLowerCase()) ? '' : 'none';" style="max-width:260px; margin-bottom:6px;" />
+    <div style="overflow-x:auto;"><table class="users" id="cp_tabla" style="font-size:12px;"><thead><tr><th>Caja</th><th>Pieza suelta</th><th>Pzas por caja</th><th>Estado</th><th></th></tr></thead><tbody>
+    ${d.parejas.map(x => `<tr>
+      <td><b>${escapeHtml(x.caja)}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave_caja || '')}</div></td>
+      <td>${escapeHtml(x.pieza)}<div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave_pieza || '')}${x.parecido != null && x.parecido < 1 ? ` · se parecen ${Math.round(x.parecido * 100)}%` : ''}</div></td>
+      <td><input type="number" min="2" value="${x.piezas || ''}" id="cp_n_${x.caja_id}" style="width:70px;" /></td>
+      <td style="color:${est[x.estado][1]}; white-space:nowrap;">${est[x.estado][0]}</td>
+      <td style="white-space:nowrap;">
+        ${x.junta ? '' : `<button class="primary" style="font-size:11px; padding:3px 8px;" onclick="guardarCajaPieza({caja_id: ${x.caja_id}, pieza_id: ${x.pieza_id}, piezas: Number(document.getElementById('cp_n_${x.caja_id}').value) || null, activo: true}, this)">Juntar</button>`}
+        ${x.junta ? `<button class="secondary" style="font-size:11px; padding:3px 8px;" onclick="guardarCajaPieza({caja_id: ${x.caja_id}, pieza_id: ${x.pieza_id}, piezas: Number(document.getElementById('cp_n_${x.caja_id}').value) || null, activo: true}, this)">Guardar pzas</button>
+          <button class="secondary" style="font-size:11px; padding:3px 8px;" onclick="guardarCajaPieza({caja_id: ${x.caja_id}, pieza_id: ${x.pieza_id}, activo: false}, this)">No son lo mismo</button>` : ''}
+        ${x.estado === 'confirmado' || x.estado === 'quitado' ? `<button class="secondary" style="font-size:11px; padding:3px 8px;" title="Regresar a lo automático" onclick="guardarCajaPieza({caja_id: ${x.caja_id}, quitar_ajuste: true}, this)">↺</button>` : ''}
+      </td></tr>`).join('') || '<tr><td colspan="5">No encontré cajas con su pieza suelta.</td></tr>'}
+    </tbody></table></div>`;
+}
+async function guardarCajaPieza(datos, btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try { await api('/api/microsip/surtido/cajas-piezas', { method: 'PUT', body: JSON.stringify(datos) }); await abrirCajasPiezas(); }
+    catch (e) { alert(e.message); }
+  });
+}
 function _surNum(v) { return typeof v === 'number' ? (Number.isInteger(v) ? v.toLocaleString('es-MX') : v.toLocaleString('es-MX', { maximumFractionDigits: 1 })) : escapeHtml(v ?? ''); }
 function pintarSurtido() {
   const r = SUR.r, s = r.resumen;
@@ -3397,14 +3449,14 @@ function pintarSurtido() {
   const f = SUR.filtro.toLowerCase();
   const filas = (r[sec[0]] || []).filter(x => (sec[0] !== 'pedidos' || x.sucursal === SUR.pedSuc) && (!f || JSON.stringify(x).toLowerCase().includes(f)));
   const col = {
-    entre_sucursales: [['Artículo', x => `<b>${escapeHtml(x.articulo)}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave || '')}</div>`], ['De → A', x => `${escapeHtml(x.origen)} → <b>${escapeHtml(x.destino)}</b>`], ['Pasar', x => `<b>${_surNum(x.cantidad)}</b>${x.caducidad ? `<div style="font-size:10px; color:#e8a33d; white-space:nowrap;">⏳ caduca ${escapeHtml(x.caducidad.split('-').reverse().join('/'))}</div>` : ''}`], ['Por qué', x => `${escapeHtml(x.motivo_origen)}<br>${escapeHtml(x.motivo_destino)}`]],
-    de_cedis: [['Sucursal', x => `<b>${escapeHtml(x.destino)}</b>`], ['Artículo', x => `<b>${escapeHtml(x.articulo)}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave || '')}</div>`], ['Mandar', x => `<b>${_surNum(x.cantidad)}</b>${x.completo ? '' : ' <span style="font-size:10px; color:#e8a33d;">(no alcanza para todo)</span>'}`], ['CEDIS tiene', x => _surNum(x.cedis_tiene)], ['Por qué', x => escapeHtml(x.motivo)]],
-    comprar: [['Artículo', x => `<b>${escapeHtml(x.articulo)}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave || '')}</div>`], ['Marca / proveedor', x => `<b>${escapeHtml(x.marca || '')}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.proveedor || '')}</div>`], ['Venta por semana', x => _surNum(x.vd_red)], ['Hay en total', x => _surNum(x.existencia_red)], ['Para sucursales', x => _surNum(x.para_sucursales)], ['Para CEDIS', x => _surNum(x.para_cedis)], ['Ya pedido (OC)', x => x.ya_pedido ? `<span title="${escapeHtml(x.oc_pendientes || '')}">${_surNum(x.ya_pedido)}</span>` : '—'], ['Comprar', x => `<b style="color:var(--copper);">${_surNum(x.comprar)}</b>`], ['Costo', x => x.costo == null ? '—' : _surDinero(x.costo)], ['Importe', x => x.importe == null ? '—' : _surDinero(x.importe)], ['Por qué', x => escapeHtml(x.motivo)]],
-    traspaso_frecuente: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => escapeHtml(x.articulo)], ['Traspasos', x => _surNum(x.traspasos)], ['Recibió', x => _surNum(x.recibido)], ['Vendió', x => _surNum(x.vendido)], ['Tiene', x => _surNum(x.existencia)], ['De dónde vino', x => escapeHtml(x.de_donde)], ['Recomendación', x => escapeHtml(x.recomendacion)]],
-    traspaso_no_vende: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => escapeHtml(x.articulo)], ['Traspasos', x => _surNum(x.traspasos)], ['Recibió', x => _surNum(x.recibido)], ['Vendió', x => `<b style="color:var(--copper);">${_surNum(x.vendido)}</b>`], ['Tiene', x => _surNum(x.existencia)], ['De dónde vino', x => escapeHtml(x.de_donde)], ['Recomendación', x => escapeHtml(x.recomendacion)]],
-    pedidos: [['Artículo', x => `<b>${escapeHtml(x.articulo)}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave || '')}</div>`], ['Vende por semana', x => _surNum(x.venta_semana)], ['Tiene', x => _surNum(x.existencia)], ['Le alcanza', x => x.alcanza == null ? '—' : `${_surNum(x.alcanza)} días`], ['Pedir', x => `<b style="color:var(--copper);">${_surNum(x.pedir)}</b>`], ['De CEDIS', x => x.de_cedis ? _surNum(x.de_cedis) : '—'], ['CEDIS tiene', x => `<span style="color:${(x.cedis_tiene || 0) > 0 ? 'var(--text)' : 'var(--muted)'};">${_surNum(x.cedis_tiene || 0)}</span>`], ['De otra sucursal', x => escapeHtml(x.de_sucursales || '—')], ['Por comprar', x => x.por_comprar ? _surNum(x.por_comprar) : '—'], ['Pidió prestado a', x => x.pide_a ? `${escapeHtml(x.pide_a)}<div style="font-size:10px; color:var(--muted);">${x.traspasos} traspaso(s)</div>` : '—'], ['Otras sucursales (cuánto se les puede pedir sin afectarlas)', x => x.otras ? x.otras.split(' · ').map(t => `<div style="margin-bottom:3px; ${/no pedirle/.test(t) ? 'color:var(--copper);' : ''}">${escapeHtml(t)}</div>`).join('') : '—'], ['Por qué', x => escapeHtml(x.motivo)]],
-    parado: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => escapeHtml(x.articulo)], ['Clave', x => escapeHtml(x.clave || '')], ['Existencia', x => _surNum(x.existencia)], ['Recomendación', x => escapeHtml(x.recomendacion)]],
-    atipicas: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => `${escapeHtml(x.articulo)}<div style="font-size:10px; color:var(--muted);">${escapeHtml(x.clave || '')}</div>`], ['Semana del', x => escapeHtml(x.fecha)], ['Piezas esa semana', x => `<b>${_surNum(x.piezas)}</b>`], ['Se tomaron', x => _surNum(x.se_tomaron)], ['Por qué', x => escapeHtml(x.motivo)]],
+    entre_sucursales: [['Artículo', x => _surArt(x)], ['De → A', x => `${escapeHtml(x.origen)} → <b>${escapeHtml(x.destino)}</b>`], ['Pasar', x => `<b>${_surNum(x.cantidad)}</b>${x.caducidad ? `<div style="font-size:10px; color:#e8a33d; white-space:nowrap;">⏳ caduca ${escapeHtml(x.caducidad.split('-').reverse().join('/'))}</div>` : ''}`], ['Por qué', x => `${escapeHtml(x.motivo_origen)}<br>${escapeHtml(x.motivo_destino)}`]],
+    de_cedis: [['Sucursal', x => `<b>${escapeHtml(x.destino)}</b>`], ['Artículo', x => _surArt(x)], ['Mandar', x => `<b>${_surNum(x.cantidad)}</b>${x.completo ? '' : ' <span style="font-size:10px; color:#e8a33d;">(no alcanza para todo)</span>'}`], ['CEDIS tiene', x => _surNum(x.cedis_tiene)], ['Por qué', x => escapeHtml(x.motivo)]],
+    comprar: [['Artículo', x => _surArt(x)], ['Marca / proveedor', x => `<b>${escapeHtml(x.marca || '')}</b><div style="font-size:10px; color:var(--muted);">${escapeHtml(x.proveedor || '')}</div>`], ['Venta por semana', x => _surNum(x.vd_red)], ['Hay en total', x => _surNum(x.existencia_red)], ['Para sucursales', x => _surNum(x.para_sucursales)], ['Para CEDIS', x => _surNum(x.para_cedis)], ['Ya pedido (OC)', x => x.ya_pedido ? `<span title="${escapeHtml(x.oc_pendientes || '')}">${_surNum(x.ya_pedido)}</span>` : '—'], ['Comprar', x => `<b style="color:var(--copper);">${_surNum(x.comprar)}</b>`], ['Costo', x => x.costo == null ? '—' : _surDinero(x.costo)], ['Importe', x => x.importe == null ? '—' : _surDinero(x.importe)], ['Por qué', x => escapeHtml(x.motivo)]],
+    traspaso_frecuente: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => _surArt(x)], ['Traspasos', x => _surNum(x.traspasos)], ['Recibió', x => _surNum(x.recibido)], ['Vendió', x => _surNum(x.vendido)], ['Tiene', x => _surNum(x.existencia)], ['De dónde vino', x => escapeHtml(x.de_donde)], ['Recomendación', x => escapeHtml(x.recomendacion)]],
+    traspaso_no_vende: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => _surArt(x)], ['Traspasos', x => _surNum(x.traspasos)], ['Recibió', x => _surNum(x.recibido)], ['Vendió', x => `<b style="color:var(--copper);">${_surNum(x.vendido)}</b>`], ['Tiene', x => _surNum(x.existencia)], ['De dónde vino', x => escapeHtml(x.de_donde)], ['Recomendación', x => escapeHtml(x.recomendacion)]],
+    pedidos: [['Artículo', x => _surArt(x)], ['Vende por semana', x => _surNum(x.venta_semana)], ['Tiene', x => _surNum(x.existencia)], ['Le alcanza', x => x.alcanza == null ? '—' : `${_surNum(x.alcanza)} días`], ['Pedir', x => `<b style="color:var(--copper);">${_surNum(x.pedir)}</b>`], ['De CEDIS', x => x.de_cedis ? _surNum(x.de_cedis) : '—'], ['CEDIS tiene', x => `<span style="color:${(x.cedis_tiene || 0) > 0 ? 'var(--text)' : 'var(--muted)'};">${_surNum(x.cedis_tiene || 0)}</span>`], ['De otra sucursal', x => escapeHtml(x.de_sucursales || '—')], ['Por comprar', x => x.por_comprar ? _surNum(x.por_comprar) : '—'], ['Pidió prestado a', x => x.pide_a ? `${escapeHtml(x.pide_a)}<div style="font-size:10px; color:var(--muted);">${x.traspasos} traspaso(s)</div>` : '—'], ['Otras sucursales (cuánto se les puede pedir sin afectarlas)', x => x.otras ? x.otras.split(' · ').map(t => `<div style="margin-bottom:3px; ${/no pedirle/.test(t) ? 'color:var(--copper);' : ''}">${escapeHtml(t)}</div>`).join('') : '—'], ['Por qué', x => escapeHtml(x.motivo)]],
+    parado: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => _surArt(x)], ['Clave', x => escapeHtml(x.clave || '')], ['Existencia', x => _surNum(x.existencia)], ['Recomendación', x => escapeHtml(x.recomendacion)]],
+    atipicas: [['Sucursal', x => `<b>${escapeHtml(x.sucursal)}</b>`], ['Artículo', x => _surArt(x)], ['Semana del', x => escapeHtml(x.fecha)], ['Piezas esa semana', x => `<b>${_surNum(x.piezas)}</b>`], ['Se tomaron', x => _surNum(x.se_tomaron)], ['Por qué', x => escapeHtml(x.motivo)]],
   }[sec[0]];
   const max = 300;
   document.getElementById('sur_cuerpo').innerHTML = `
@@ -3422,7 +3474,7 @@ function pintarSurtido() {
     ${sec[0] === 'pedidos' ? `<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
       <b style="font-size:12px;">Sucursal:</b>
       ${sucsPed.map(n => `<button class="${SUR.pedSuc === n ? 'primary' : 'secondary'}" style="font-size:12px;" onclick='SUR.pedSuc=${JSON.stringify(n).replace(/'/g, "&#39;")}; pintarSurtido()'>${escapeHtml(n)} (${(r.pedidos || []).filter(x => x.sucursal === n).length})</button>`).join('')}
-      ${SUR.pedSuc ? `<span style="font-size:12px; margin-left:8px;">${filas.reduce((a, x) => a + x.pedir, 0).toLocaleString('es-MX')} pzas a pedir</span>
+      ${SUR.pedSuc ? `<span style="font-size:12px; margin-left:8px;">${filas.reduce((a, x) => a + x.pedir, 0).toLocaleString('es-MX')} a pedir (piezas y cajas)</span>
       <button class="secondary" style="font-size:12px;" onclick="descargarSurtido('pedido-excel', this)">⬇️ Pedido (Excel)</button>
       <button class="secondary" style="font-size:12px;" onclick="descargarSurtido('pedido-pdf', this)">⬇️ Pedido (PDF)</button>` : ''}</div>` : ''}
     ${sec[0] === 'comprar' ? `<div style="display:flex; gap:6px; margin-bottom:8px;">
@@ -3471,7 +3523,7 @@ async function descargarMiPedido(btn) {
 async function abrirLigarAlmacenes() {
   let caja = document.getElementById('lig_alm');
   if (!caja) { caja = document.createElement('div'); caja.id = 'lig_alm'; document.body.appendChild(caja); }
-  caja.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:3000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  caja.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:6000; display:flex; align-items:center; justify-content:center; padding:16px;';
   caja.innerHTML = '<div class="modal" style="max-width:620px; width:100%; max-height:85vh; overflow:auto;"><p>Cargando…</p></div>';
   let d;
   try { d = await api('/api/mi-pedido/sucursales'); } catch (e) { caja.remove(); alert(e.message); return; }

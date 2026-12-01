@@ -371,10 +371,12 @@ def _articulos(cur, ids, lineas=None):
     cols = _cols(cur, "ARTICULOS")
     c_lin = "LINEA_ARTICULO_ID" if "LINEA_ARTICULO_ID" in cols else "NULL"
     c_est = "ESTATUS" if "ESTATUS" in cols else "NULL"
+    c_uv = "UNIDAD_VENTA" if "UNIDAD_VENTA" in cols else "NULL"
     for lote in _lotes(ids):
-        cur.execute(f"SELECT ARTICULO_ID, NOMBRE, {c_lin}, {c_est} FROM ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(lote))})", tuple(lote))
-        for aid, nom, lin, est in cur.fetchall():
-            info[aid] = {"nombre": _t(nom) or f"Artículo {aid}", "linea_id": lin, "estatus": _t(est), "clave": ""}
+        cur.execute(f"SELECT ARTICULO_ID, NOMBRE, {c_lin}, {c_est}, {c_uv} FROM ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(lote))})", tuple(lote))
+        for aid, nom, lin, est, uv in cur.fetchall():
+            info[aid] = {"nombre": _t(nom) or f"Artículo {aid}", "linea_id": lin, "estatus": _t(est), "clave": "",
+                         "unidad": (_t(uv) or "").strip().capitalize()}
         cur.execute(f"SELECT ARTICULO_ID, CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(lote))})", tuple(lote))
         for aid, clave in cur.fetchall():
             if aid in info and not info[aid]["clave"] and clave:
@@ -702,7 +704,8 @@ def calcular(ventas, existencias, traspasos, info, nombres_alm, tiendas, cedis, 
         faltas = []
         for t, f in filas.items():
             if f["vd"] > 0 and f["existencia"] < f["objetivo"] and (f["cobertura"] or 0) < f["cob_t"] / 2:
-                faltas.append([t, f["objetivo"] - _redondo(f["existencia"]) if f["existencia"] else f["objetivo"]])
+                # (con cajas que tienen piezas sueltas la existencia trae decimales: 0.2 caja no completa una caja)
+                faltas.append([t, _redondo(f["objetivo"] - f["existencia"])])
         # Sobrantes: sucursal que no lo vende (lo tiene parado) o que tiene más de 3 veces la cobertura
         sobra = {}
         for t, f in filas.items():
@@ -955,8 +958,245 @@ def _leer_microsip(config, desde, hasta, diagnostico):
     return datos
 
 
+# ---------------------------------------------------------------------------------------------
+# Cajas y piezas (decisión de David, 1 dic 2026)
+# En Microsip un mismo producto puede estar como DOS artículos: la caja (unidad "Caja", nombre con "C/50 PZAS")
+# y la pieza suelta (ej. "ANESTESICO LIDOCAINA FD C/50 PZAS ZEYCO" y "CARTUCHO DE LIDOCAINA FD ZEYCO"); la pieza se
+# saca de la caja con DESENSAMBLE / ENSAMBLE PARA PIEZA. Se compra y se manda por CAJA. Para surtir, la venta y la
+# existencia de la pieza se pasan a cajas (25 pzas = 0.5 caja) y se suman a la caja: vendió 3 cajas + 25 pzas = 3.5
+# cajas → se mandan 4 cajas. La pieza ya no sale aparte; su venta queda en el "desglose".
+# Se juntan solas las parejas cuyo nombre es igual (quitando CAJA, CARTUCHO, PZAS, C/50…); las parecidas quedan como
+# sugerencia y el admin las confirma (tabla surtido_cajas_piezas).
+# ---------------------------------------------------------------------------------------------
+_GEN_CP = set("ANESTESICO ANESTESICOS CARTUCHO CARTUCHOS CAJA CAJAS PIEZA PIEZAS PZA PZAS PZ PZS C CON DE DEL LA EL LOS LAS Y X "
+              "UNIDAD UNIDADES PAQUETE PAQUETES PQT BOLSA SOBRE SOBRES ENVASE PRESENTACION".split())
+_RX_CONTENIDO = re.compile(r"\b(?:C\s*/\s*|CON\s+|X\s*)(\d+)\b|\b(\d+)\s*(?:PZAS?|PIEZAS|PZS?|CARTUCHOS|UNIDADES|TABS|TABLETAS|SOBRES)\b")
+
+
+def _norm_cp(s):
+    import unicodedata
+    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().upper()
+
+
+def contenido_caja(nombre):
+    """Piezas que trae la caja según su nombre ("C/50 PZAS" → 50), o None."""
+    m = _RX_CONTENIDO.search(_norm_cp(nombre))
+    if not m:
+        return None
+    n = int(m.group(1) or m.group(2))
+    return n if n > 1 else None
+
+
+def _tokens_cp(nombre, quitar=None):
+    n = re.sub(r"C\s*/\s*\d+", " ", _norm_cp(nombre))
+    return frozenset(t for t in re.split(r"[^A-Z0-9%.:]+", n) if t and t not in _GEN_CP and t != quitar)
+
+
+def sugerir_pares(arts):
+    """arts = {id: {"nombre", "unidad"}} → [{"caja_id", "pieza_id", "piezas", "parecido"}] (parecido 1 = mismo nombre)."""
+    cajas, piezas = [], []
+    for a, i in arts.items():
+        uv = _norm_cp(i.get("unidad"))
+        n = contenido_caja(i.get("nombre"))
+        if n and (uv.startswith("CAJA") or uv.startswith("PAQUETE")):
+            cajas.append((a, n, _tokens_cp(i["nombre"], str(n))))
+        elif uv == "PIEZA" and not n:
+            piezas.append((a, _tokens_cp(i["nombre"])))
+    idx = {}
+    for k, (_, t) in enumerate(piezas):
+        for x in t:
+            idx.setdefault(x, []).append(k)
+    out = []
+    for a, n, t in cajas:
+        if not t:
+            continue
+        comunes = {}
+        for x in t:
+            for k in idx.get(x, ()):
+                comunes[k] = comunes.get(k, 0) + 1
+        res = sorted(((c / (len(t) + len(piezas[k][1]) - c), k) for k, c in comunes.items()), reverse=True)
+        if res and res[0][0] >= 0.75 and (len(res) == 1 or res[1][0] < res[0][0]):
+            out.append({"caja_id": a, "pieza_id": piezas[res[0][1]][0], "piezas": n, "parecido": round(res[0][0], 2)})
+    return out
+
+
+def pares_efectivos(arts, ajustes=None):
+    """{pieza_id: (caja_id, piezas_por_caja)}: las sugerencias con el mismo nombre + lo que el admin confirmó o quitó.
+    ajustes = [{"caja_id", "pieza_id", "piezas", "activo"}] (tabla surtido_cajas_piezas)."""
+    sug = [x for x in sugerir_pares(arts) if x["parecido"] >= 1]
+    usadas = {}
+    for x in sug:
+        usadas[x["pieza_id"]] = usadas.get(x["pieza_id"], 0) + 1
+    pares = {x["pieza_id"]: (x["caja_id"], x["piezas"]) for x in sug if usadas[x["pieza_id"]] == 1}
+    for aj in ajustes or []:
+        p, c = aj.get("pieza_id"), aj.get("caja_id")
+        if not aj.get("activo"):
+            if p in pares and pares[p][0] == c:
+                pares.pop(p)
+            continue
+        for k in [k for k, v in pares.items() if v[0] == c]:
+            pares.pop(k)   # una caja se junta con una sola pieza
+        if p and c and p != c and int(aj.get("piezas") or 0) > 1:
+            pares[p] = (c, int(aj["piezas"]))
+    return {p: v for p, v in pares.items() if p in arts and v[0] in arts}
+
+
+def _juntar_cajas(datos, pares):
+    """Copia de ventas / existencias / traspasos / lotes con la pieza pasada a cajas y sumada a su caja (no toca el caché).
+    Regresa también el desglose {(almacen, caja): {"vc", "vp", "ec", "ep"}} (vendió cajas/piezas, tiene cajas/piezas)."""
+    ventas, existencias = dict(datos["ventas"]), dict(datos["existencias"])
+    desg = {}
+    if not pares:
+        return ventas, existencias, datos["traspasos"], datos.get("lotes") or {}, desg
+    for (alm, a), v in list(ventas.items()):
+        if a not in pares:
+            continue
+        caja, n = pares[a]
+        pv = ventas.pop((alm, a))
+        cv = ventas.get((alm, caja))
+        sem = {}
+        if cv:
+            for i, u in zip(cv["sem"], cv["uds"]):
+                sem[i] = sem.get(i, 0.0) + u
+        for i, u in zip(pv["sem"], pv["uds"]):
+            sem[i] = sem.get(i, 0.0) + u / n
+        orden = sorted(sem)
+        ventas[(alm, caja)] = {"u": (cv["u"] if cv else 0.0) + pv["u"] / n, "u30": (cv["u30"] if cv else 0.0) + pv["u30"] / n,
+                               "n_dias": sum(1 for i in orden if sem[i] > 0),
+                               "sem": array("i", orden), "uds": array("d", [sem[i] for i in orden])}
+        d = desg.setdefault((alm, caja), {"vc": 0.0, "vp": 0.0, "ec": 0.0, "ep": 0.0, "n": n})
+        d["vp"] += pv["u"]
+        d["vc"] = cv["u"] if cv else 0.0
+    for (alm, a), e in list(existencias.items()):
+        if a not in pares:
+            continue
+        caja, n = pares[a]
+        existencias.pop((alm, a))
+        ec = existencias.get((alm, caja), 0.0)
+        existencias[(alm, caja)] = ec + e / n
+        d = desg.setdefault((alm, caja), {"vc": 0.0, "vp": 0.0, "ec": 0.0, "ep": 0.0, "n": n})
+        d["ep"] += e
+    for (alm, caja), d in desg.items():
+        d["ec"] = datos["existencias"].get((alm, caja), 0.0)
+        if not d["vc"]:
+            d["vc"] = max(0.0, (datos["ventas"].get((alm, caja)) or {}).get("u", 0.0))
+    traspasos = []
+    for t in datos["traspasos"]:
+        if t["articulo"] in pares:
+            caja, n = pares[t["articulo"]]
+            t = dict(t, articulo=caja, unidades=t["unidades"] / n)
+        traspasos.append(t)
+    lotes = dict(datos.get("lotes") or {})
+    for (alm, a), ls in list(lotes.items()):
+        if a in pares:
+            caja, n = pares[a]
+            lotes.pop((alm, a))
+            lotes[(alm, caja)] = sorted((lotes.get((alm, caja)) or []) + [(f, u / n) for f, u in ls])
+    return ventas, existencias, traspasos, lotes, desg
+
+
+_ARTS_CP = {}
+
+
+def articulos_para_cajas(config):
+    """Todos los artículos activos {id: {"nombre", "unidad", "clave"}} para revisar las parejas caja / pieza (20 min en caché)."""
+    import time
+    k = (config.get("microsip_host"), config.get("microsip_ruta_db"))
+    hit = _ARTS_CP.get(k)
+    if hit and time.time() - hit[0] < _CACHE_MIN * 60:
+        return hit[1]
+    con = _conectar(config)
+    try:
+        cur = con.cursor()
+        cur.execute("SELECT ARTICULO_ID, NOMBRE, UNIDAD_VENTA FROM ARTICULOS WHERE COALESCE(ESTATUS, 'A') <> 'B'")
+        arts = {a: {"nombre": _t(n) or f"Artículo {a}", "unidad": (_t(u) or "").strip().capitalize(), "clave": ""} for a, n, u in cur.fetchall()}
+        cur.execute("SELECT ARTICULO_ID, CLAVE_ARTICULO FROM CLAVES_ARTICULOS")
+        for a, c in cur.fetchall():
+            if a in arts and not arts[a]["clave"] and c:
+                arts[a]["clave"] = _t(c)
+    finally:
+        con.close()
+    _ARTS_CP[k] = (time.time(), arts)
+    return arts
+
+
+def revisar_pares(arts, ajustes):
+    """Lista para la pantalla del admin: sugerencias (mismo nombre o parecido) + lo que él juntó o quitó."""
+    aj = {x["caja_id"]: x for x in ajustes or []}
+    efectivos = pares_efectivos(arts, ajustes)
+    caja_de = {c: (p, n) for p, (c, n) in efectivos.items()}
+    filas, vistas = [], set()
+
+    def fila(c, p, n, parecido):
+        x = aj.get(c)
+        junta = caja_de.get(c, (None,))[0] == p
+        estado = ("confirmado" if x and x.get("activo") and x.get("pieza_id") == p else
+                  "quitado" if x and not x.get("activo") and x.get("pieza_id") == p else
+                  "automatico" if junta else "sugerencia")
+        filas.append({"caja_id": c, "caja": arts[c]["nombre"], "clave_caja": arts[c]["clave"], "pieza_id": p, "pieza": arts[p]["nombre"],
+                      "clave_pieza": arts[p]["clave"], "piezas": caja_de[c][1] if junta else n, "parecido": parecido, "junta": junta, "estado": estado})
+        vistas.add(c)
+
+    for x in sugerir_pares(arts):
+        y = aj.get(x["caja_id"])
+        if y and y.get("activo") and y.get("pieza_id") != x["pieza_id"]:
+            continue   # el admin la juntó con otra pieza
+        fila(x["caja_id"], x["pieza_id"], x["piezas"], x["parecido"])
+    for c, x in aj.items():
+        if c not in vistas and x.get("pieza_id") in arts and c in arts:
+            fila(c, x["pieza_id"], int(x.get("piezas") or 0), None)
+    orden = {"sugerencia": 0, "confirmado": 1, "automatico": 2, "quitado": 3}
+    filas.sort(key=lambda f: (orden[f["estado"]], f["caja"]))
+    return filas
+
+
+def _pzs(x):
+    x = round(x, 1)
+    return f"{x:,.0f}" if x == int(x) else f"{x:,.1f}"
+
+
+def texto_desglose(d):
+    """'Vendió 3 cajas + 25 pzas (3.5 cajas) · tiene 1 caja + 10 pzas'."""
+    n = d["n"]
+    cj = lambda c: f"{_pzs(c)} caja{'' if round(c, 1) == 1 else 's'}"
+    partes = []
+    if d["vc"] or d["vp"]:
+        partes.append(f"Vendió {cj(d['vc'])} + {_pzs(d['vp'])} pzas ({cj(d['vc'] + d['vp'] / n)})")
+    if d["ec"] or d["ep"]:
+        partes.append(f"tiene {cj(d['ec'])} + {_pzs(d['ep'])} pzas sueltas")
+    return " · ".join(partes)
+
+
+def _marcar_unidades(res, info, pares, desg, nombres):
+    """Unidad (Caja / Pieza / Caja de 50…) y desglose de caja + piezas en cada renglón."""
+    caja_n = {c: n for c, n in pares.values()}
+    pieza_de = {c: p for p, (c, n) in pares.items()}
+    por_nombre = {v: k for k, v in nombres.items()}
+
+    def unidad(a):
+        if a in caja_n:
+            return f"Caja de {caja_n[a]} pzas"
+        return (info.get(a) or {}).get("unidad") or "Pieza"
+
+    for clave in ("pedidos", "comprar", "de_cedis", "entre_sucursales", "traspaso_frecuente", "traspaso_no_vende", "parado", "atipicas", "detalle"):
+        for x in res.get(clave) or []:
+            a = x.get("articulo_id")
+            x["unidad"] = unidad(a)
+            if a not in caja_n:
+                continue
+            p = pieza_de[a]
+            x["pieza"] = {"articulo_id": p, "articulo": info[p]["nombre"], "clave": info[p]["clave"], "piezas_por_caja": caja_n[a]}
+            suc = x.get("sucursal") or x.get("destino")
+            alm = por_nombre.get(suc)
+            d = desg.get((alm, a)) if alm is not None else None
+            x["desglose"] = (texto_desglose(d) if d else "") or f"Solo cajas: aquí no hubo piezas sueltas ({info[p]['nombre']})"
+            for k in ("existencia", "venta_semana", "vd_red", "existencia_red", "cedis_tiene", "recibido", "vendido"):
+                if isinstance(x.get(k), float):
+                    x[k] = round(x[k], 1)
+
+
 def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=None, lineas=None, hasta=None, min_traspasos=3,
-            diagnostico=False, ignorar_atipicas=True, semanas=None):
+            diagnostico=False, ignorar_atipicas=True, semanas=None, cajas=None):
     """dias = días de venta a analizar (hasta 1 año). semanas = para cuántas semanas (de días hábiles) surtir;
     si no viene, se usa cobertura (días naturales) / 7."""
     dias = max(7, min(int(dias or 365), 366))
@@ -966,7 +1206,10 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
     hasta = hasta or date.today()
     desde = hasta - timedelta(days=dias - 1)
     datos = _leer_microsip(config, desde, hasta, diagnostico)
-    crudos, ventas, existencias, traspasos, info, diag = (datos[k] for k in ("crudos", "ventas", "existencias", "traspasos", "info", "diag"))
+    crudos, info, diag = datos["crudos"], datos["info"], datos["diag"]
+    # Cajas y piezas: la pieza suelta se pasa a cajas y se suma a su caja (cajas = ajustes del admin)
+    pares = pares_efectivos(info, cajas)
+    ventas, existencias, traspasos, lotes, desg = _juntar_cajas(datos, pares)
     nombres = {i: nombre_corto(n) for i, n in crudos.items()}
     if cedis is None:
         cedis = next((i for i, n in crudos.items() if ES_CEDIS.search(n)), None)
@@ -976,7 +1219,7 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
         con_venta = {alm for (alm, _), v in ventas.items() if v["u"] > 0}
         tiendas = sorted(a for a in con_venta if a != cedis and a != ALMACEN_TRANSITO_ID and not NO_TIENDA.search(crudos.get(a, "")))
     res = calcular(ventas, existencias, traspasos, info, nombres, tiendas, cedis, dias, semanas, 30, texto, lineas, min_traspasos,
-                   ignorar_atipicas, hasta, datos["abiertos"], datos.get("lotes"))
+                   ignorar_atipicas, hasta, datos["abiertos"], lotes)
     dc = datos.get("compra") or {"marca": {}, "prov_clasif": {}, "ultima": {}, "pedido": {}, "proveedores": {}, "errores": {}}
     agregar_datos_compra(res["comprar"], dc)
     res["_proveedores"] = dc["proveedores"]
@@ -1001,6 +1244,9 @@ def reporte(config, dias=365, cobertura=None, tiendas=None, cedis=None, texto=No
                     "traspaso_frecuente": len(res["traspaso_frecuente"]), "traspaso_no_vende": len(res["traspaso_no_vende"]),
                     "parado": len(res["parado"]), "atipicas": len(res["atipicas"]), "articulos": len(res["detalle"])},
     })
+    _marcar_unidades(res, info, pares, desg, nombres)
+    res["cajas_piezas"] = len(pares)
+    del ventas, existencias, traspasos, lotes
     ords = ordenes_por_marca(res)
     res["ordenes"] = [{k: o[k] for k in ("folio", "marca", "proveedor", "articulos", "piezas", "subtotal", "total", "sin_costo")} for o in ords]
     res["resumen"]["ordenes"] = len(ords)
@@ -1014,18 +1260,18 @@ SECCIONES = [
     ("entre_sucursales", "1. Pasar de una sucursal a otra",
      "Primero lo que otra sucursal tiene pronto a caducar (entre 6 y 12 meses), para que se venda donde sí sale. Si CEDIS no lo tiene, "
      "la sucursal que no lo vende (o le sobra mucho) se lo pasa a la que le falta. Nunca se piden lotes que caducan en menos de 6 meses.",
-     [("Artículo", "articulo", 0.25), ("Clave", "clave", 0.09), ("De", "origen", 0.09), ("A", "destino", 0.09), ("Cant.", "cantidad", 0.05),
-      ("Por qué", "_porque", 0.43)]),
+     [("Artículo", "articulo", 0.23), ("Clave", "clave", 0.08), ("Unidad", "unidad", 0.06), ("De", "origen", 0.08), ("A", "destino", 0.08),
+      ("Cant.", "cantidad", 0.05), ("Caja + piezas", "desglose", 0.12), ("Por qué", "_porque", 0.30)]),
     ("de_cedis", "2. Que CEDIS mande",
      "Lo que falta en cada sucursal se pide a CEDIS (Almacén general) por defecto.",
-     [("Sucursal", "destino", 0.09), ("Artículo", "articulo", 0.27), ("Clave", "clave", 0.09), ("Mandar", "cantidad", 0.06),
-      ("CEDIS tiene", "cedis_tiene", 0.07), ("Por qué", "motivo", 0.42)]),
+     [("Sucursal", "destino", 0.08), ("Artículo", "articulo", 0.24), ("Clave", "clave", 0.08), ("Unidad", "unidad", 0.06), ("Mandar", "cantidad", 0.06),
+      ("CEDIS tiene", "cedis_tiene", 0.06), ("Caja + piezas", "desglose", 0.13), ("Por qué", "motivo", 0.29)]),
     ("comprar", "3. Comprar",
      "Lo que ni CEDIS ni otra sucursal pueden cubrir, más lo necesario para que CEDIS quede con la cobertura de toda la red.",
-     [("Artículo", "articulo", 0.19), ("Clave", "clave", 0.07), ("Marca", "marca", 0.07), ("Venta por semana (todas)", "vd_red", 0.055),
+     [("Artículo", "articulo", 0.18), ("Clave", "clave", 0.07), ("Unidad", "unidad", 0.05), ("Marca", "marca", 0.07), ("Venta por semana (todas)", "vd_red", 0.055),
       ("Hay en total", "existencia_red", 0.05), ("Para sucursales", "para_sucursales", 0.055), ("Para CEDIS", "para_cedis", 0.05),
       ("Ya pedido (OC)", "ya_pedido", 0.05), ("Comprar", "comprar", 0.05), ("Costo", "costo", 0.055), ("Importe", "importe", 0.06),
-      ("Por qué", "motivo", 0.245)]),
+      ("Por qué", "motivo", 0.205)]),
     ("traspaso_frecuente", "4. Piden traspaso seguido y sí lo venden",
      "Traspasos entre sucursales (lo que manda CEDIS no cuenta). Conviene dejarles un mínimo fijo y que lo mande CEDIS en vez de otra sucursal.",
      [("Sucursal", "sucursal", 0.09), ("Artículo", "articulo", 0.25), ("Traspasos", "traspasos", 0.06), ("Recibió", "recibido", 0.06),
@@ -1528,7 +1774,8 @@ def reparto_excel(r, empresa_nombre=""):
 # ---------------------------------------------------------------------------------------------
 # Pedido de una sucursal (Excel / PDF)
 # ---------------------------------------------------------------------------------------------
-PEDIDO_COLS = [("Artículo", "articulo", 0.22), ("Clave", "clave", 0.08), ("Vende por semana", "venta_semana", 0.06), ("Tiene", "existencia", 0.05),
+PEDIDO_COLS = [("Artículo", "articulo", 0.2), ("Clave", "clave", 0.07), ("Unidad", "unidad", 0.06), ("Caja + piezas", "desglose", 0.12),
+               ("Vende por semana", "venta_semana", 0.06), ("Tiene", "existencia", 0.05),
                ("Le alcanza (días hábiles)", "alcanza", 0.06), ("Pedir", "pedir", 0.05), ("De CEDIS", "de_cedis", 0.05), ("CEDIS tiene", "cedis_tiene", 0.05),
                ("De otra sucursal", "de_sucursales", 0.09), ("Por comprar", "por_comprar", 0.05), ("Pidió prestado a", "pide_a", 0.1),
                ("Otras sucursales: cuánto se les puede pedir sin afectarlas", "otras", 0.2), ("Por qué", "motivo", 0.19)]
@@ -1569,14 +1816,15 @@ def pedido_excel(r, empresa_nombre="", sucursal=None):
     sucs = [sucursal] if sucursal else sorted({x["sucursal"] for x in todas})
     if not sucs:
         sucs = ["Sin pedido"]
-    anchos = [44, 16, 11, 9, 12, 9, 9, 10, 22, 10, 26, 55, 70]
+    anchos = [44, 14, 14, 34, 11, 9, 12, 9, 9, 10, 22, 10, 26, 55, 70]
+    num = lambda v: ENT if not isinstance(v, float) or v == int(v) else "#,##0.0"
     for s in sucs:
         filas = [x for x in todas if x["sucursal"] == s]
         ws = wb.create_sheet(_corto(s)[:31] or "Pedido")
         for i, w in enumerate(anchos, 1):
             ws.column_dimensions[L(i)].width = w
         ws.freeze_panes = "B5"
-        ws.auto_filter.ref = f"A4:M{4 + max(len(filas), 1)}"
+        ws.auto_filter.ref = f"A4:O{4 + max(len(filas), 1)}"
         ws.append([c(ws, f"Pedido sugerido de {_corto(s)}", F_T)])
         ws.append([c(ws, f"{empresa_nombre} · {_encabezado(r)}" if empresa_nombre else _encabezado(r), F_S)])
         ws.append([c(ws, "Según su venta por día hábil y lo que pide prestado a otras sucursales. 'Pedir' se surte así: 1) lo que otra sucursal tiene "
@@ -1585,15 +1833,16 @@ def pedido_excel(r, empresa_nombre="", sucursal=None):
         ws.append([c(ws, h, F_C, ROJO, AC) for h, _, _ in PEDIDO_COLS])
         n = 5
         for x in filas:
-            ws.append([c(ws, x["articulo"], F_B), c(ws, x["clave"]), c(ws, x["venta_semana"], fmt="0.0"), c(ws, x["existencia"], fmt=ENT),
+            ws.append([c(ws, x["articulo"], F_B), c(ws, x["clave"]), c(ws, x.get("unidad") or None), c(ws, x.get("desglose") or None, al=AW),
+                       c(ws, x["venta_semana"], fmt="0.0"), c(ws, x["existencia"], fmt=num(x["existencia"])),
                        c(ws, x["alcanza"], fmt="0.0"), c(ws, x["pedir"], F_B, AMAR, fmt=ENT), c(ws, x["de_cedis"] or None, fmt=ENT),
                        c(ws, x.get("cedis_tiene", 0), fmt="#,##0"), c(ws, x["de_sucursales"] or None), c(ws, x["por_comprar"] or None, fmt=ENT), c(ws, x["pide_a"] or None, al=AW),
                        c(ws, x.get("otras") or None, al=AW), c(ws, x["motivo"], al=AW)])
             n += 1
         if filas:
-            ws.append([c(ws, "TOTAL", F_B), c(ws, f"{len(filas)} artículos", F_B), c(ws, ""), c(ws, ""), c(ws, ""),
-                       c(ws, f"=SUM(F5:F{n - 1})", F_B, AMAR, fmt=ENT), c(ws, f"=SUM(G5:G{n - 1})", F_B, fmt=ENT), c(ws, ""), c(ws, ""),
-                       c(ws, f"=SUM(J5:J{n - 1})", F_B, fmt=ENT)])
+            ws.append([c(ws, "TOTAL", F_B), c(ws, f"{len(filas)} artículos", F_B), c(ws, ""), c(ws, ""), c(ws, ""), c(ws, ""), c(ws, ""),
+                       c(ws, f"=SUM(H5:H{n - 1})", F_B, AMAR, fmt=ENT), c(ws, f"=SUM(I5:I{n - 1})", F_B, fmt=ENT), c(ws, ""), c(ws, ""),
+                       c(ws, f"=SUM(L5:L{n - 1})", F_B, fmt=ENT)])
         else:
             ws.append([c(ws, "No necesita pedir nada con estos filtros.")])
     try:
@@ -1721,8 +1970,10 @@ def pedido_pdf(r, empresa_nombre="", sucursal=None):
                                    f"por comprar {sum(x['por_comprar'] for x in filas):,}"), sub), Spacer(1, 6)]
         datos = [[Paragraph(f"<font color='white'><b>{escape(h)}</b></font>", p) for h, _ in cols]]
         for x in filas:
-            datos.append([Paragraph(escape(x["articulo"]), p), Paragraph(escape(x["clave"] or ""), p), Paragraph(f"{x['venta_semana']:.1f}", pd),
-                          Paragraph(n0(x["existencia"]) or "0", pd), Paragraph("—" if x["alcanza"] is None else f"{x['alcanza']:.1f}", pd),
+            extra = " · ".join(v for v in (x.get("unidad") if x.get("desglose") or (x.get("unidad") or "Pieza") != "Pieza" else "", x.get("desglose")) if v)
+            datos.append([Paragraph(escape(x["articulo"]) + (f"<br/><font size='6' color='#595959'>{escape(extra)}</font>" if extra else ""), p),
+                          Paragraph(escape(x["clave"] or ""), p), Paragraph(f"{x['venta_semana']:.1f}", pd),
+                          Paragraph(_pzs(x["existencia"]) if x["existencia"] else "0", pd), Paragraph("—" if x["alcanza"] is None else f"{x['alcanza']:.1f}", pd),
                           Paragraph(f"<b>{x['pedir']:,}</b>", pd), Paragraph(n0(x["de_cedis"]), pd), Paragraph(f"{x.get('cedis_tiene', 0):,}", pd), Paragraph(escape(x["de_sucursales"]), p),
                           Paragraph(n0(x["por_comprar"]), pd), Paragraph(escape(x["pide_a"]), p), Paragraph(escape(x.get("otras") or ""), p)])
         if len(datos) == 1:
