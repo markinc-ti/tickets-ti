@@ -27129,7 +27129,17 @@ function ms_renderOtra() {
       <button class="primary" onclick="ms_consultarOtra(this)">Consultar</button>
       <button class="secondary" onclick="ms_excelOtra(this)">⬇️ Excel</button>
     </div>
-    <div id="ob_res"></div>`;
+    <div id="ob_res"></div>
+    <div class="cv-caja" style="margin-top:16px;">
+      <h3 style="margin:0 0 6px;">🎪 Eventos: qué se vendió, qué se repite y qué llevar al próximo</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Lee los almacenes de eventos (AMIC, ARIC, MARKINC, EXPO…) de las bases que escribas
+        (separadas por coma) y de la base actual, sin contar dos veces los días que estén en las dos. Saca cada edición del evento, los artículos
+        que se repiten, una sugerencia de qué y cuánto llevar, y lo que más se vende hoy y nunca se ha llevado.</p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+        <div class="field" style="margin:0;"><label>Bases anteriores</label><input id="ev_bases" value="MARK INC" style="width:220px;" /></div>
+        <button class="primary" onclick="ms_excelEventos(this)">⬇️ Excel de eventos</button>
+      </div>
+    </div>`;
 }
 function _obParams(extra = {}) {
   return new URLSearchParams({ base: ob_base.value.trim(), desde: ob_desde.value, hasta: ob_hasta.value, ...(ob_texto.value.trim() ? { texto: ob_texto.value.trim() } : {}), ...extra }).toString();
@@ -27160,6 +27170,21 @@ async function ms_consultarOtra(btn) {
         </tbody></table></div>`;
     } catch (e) { res.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
   });
+}
+async function ms_excelEventos(btn) {
+  const original = btn.textContent;
+  btn.textContent = '⏳ Leyendo bases… (puede tardar 1-2 min)';
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await fetch(`${API}/api/microsip/eventos/excel?` + new URLSearchParams({ bases: ev_bases.value.trim() }), { headers: { 'Authorization': `Bearer ${SESION.token}` } });
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.detail || `Error (${r.status})`); }
+      const nombre = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'eventos.xlsx';
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { alert(e.message); }
+  });
+  btn.textContent = original;
 }
 async function ms_excelOtra(btn) {
   await conBloqueoDeBoton(btn, async () => {

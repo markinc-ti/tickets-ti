@@ -1812,6 +1812,61 @@ def api_otra_base_ventas(base: str, desde: str, hasta: str, formato: str = "json
     return r
 
 
+@app.get("/api/microsip/eventos/excel")
+def api_eventos_excel(bases: str = "MARK INC", usuario: dict = Depends(requiere_admin_completo)):
+    """Eventos (AMIC, ARIC, MARKINC, EXPO…): artículos por edición en las bases que se pidan + la actual, los que se repiten y
+    la sugerencia para el próximo evento. bases = nombres separados por coma, de la misma carpeta que la base actual."""
+    import microsip_eventos, microsip_otra_base
+    from datetime import date, timedelta
+    config = db.obtener_config_microsip(usuario["empresa_id"], real=True)
+    if not config or not config.get("microsip_host"):
+        raise HTTPException(status_code=400, detail="Primero configura la conexión con Microsip")
+    actual = (config["microsip_ruta_db"].replace("/", "\\").rsplit("\\", 1)[-1]).rsplit(".", 1)[0]
+    nombres = []
+    # Primero la base actual: si otra base tiene los mismos días de un evento (bases que se enciman), no se cuentan dos veces.
+    for b in [actual] + [x.strip() for x in (bases or "").split(",") if x.strip()]:
+        if b.upper() not in [n.upper() for n in nombres]:
+            nombres.append(b)
+    filas, leidas, errores = [], [], []
+    for b in nombres:
+        try:
+            cfg = config if b.upper() == actual.upper() else _config_otra_base(usuario, b)
+            f, _ = microsip_eventos.leer_base(cfg, b)
+            ya = {(x["evento"], x["fecha"]) for x in filas}
+            nuevas = [x for x in f if (x["evento"], x["fecha"]) not in ya]
+            filas += nuevas
+            leidas.append(b + (f" ({len(f) - len(nuevas)} renglones ya estaban en otra base)" if len(nuevas) < len(f) else ""))
+        except HTTPException:
+            raise
+        except Exception as e:
+            errores.append(f"{b}: {str(e)[:120]}")
+    if not leidas:
+        raise HTTPException(status_code=400, detail="No pude abrir ninguna base. " + " · ".join(errores))
+    # Novedades: lo que más se vende hoy en sucursales (12 meses, base actual) y nunca fue a un evento
+    try:
+        hoy = date.today()
+        v = microsip_otra_base.ventas_por_articulo(config, hoy - timedelta(days=365), hoy)
+        nov = []
+        for x in v["articulos"]:
+            pzs = sum(u for k, u in x["por_almacen"].items() if not microsip_eventos.ES_EVENTO.search(k))
+            if pzs > 0:
+                nov.append({**x, "unidades": round(pzs, 2), "llave": microsip_eventos._llave(x["clave"], x["nombre"])})
+        nov.sort(key=lambda x: -x["importe"])
+        ex = microsip_eventos.existencias_cedis(config)
+        for x in nov:
+            x["existencia_cedis"] = ex.get(x["llave"])
+    except Exception as e:
+        nov, ex = [], {}
+        errores.append(f"novedades: {str(e)[:120]}")
+    r = microsip_eventos.analizar(filas, nov, ex)
+    if not r["todas"]:
+        raise HTTPException(status_code=400, detail="No encontré ventas en almacenes de eventos en: " + ", ".join(leidas))
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
+    contenido = microsip_eventos.excel(r, empresa + (f" · no se pudo leer: {'; '.join(errores)}" if errores else ""), leidas)
+    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="eventos_sugerencia_{date.today().isoformat()}.xlsx"'})
+
+
 # PDFs de Pedidos pendientes (Dirección)
 @app.get("/api/direccion/pdf/pedidos/{tipo}")
 def api_direccion_pdf_pedidos(tipo: str, request: Request, usuario: dict = Depends(requiere_dashboard)):
