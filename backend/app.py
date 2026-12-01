@@ -1760,6 +1760,58 @@ def api_mi_pedido_ligar(sucursal_id: int, payload: MiPedidoAlmacenIn, usuario: d
     return {"ok": True}
 
 
+# ==================== OTRA BASE DE MICROSIP (solo lectura) ====================
+# Ventas por artículo de otra base que está en la misma carpeta y servidor (ej. "MARK INC", la de años anteriores).
+def _config_otra_base(usuario, base):
+    import microsip_otra_base
+    config = db.obtener_config_microsip(usuario["empresa_id"], real=True)
+    if not config or not config.get("microsip_host"):
+        raise HTTPException(status_code=400, detail="Primero configura la conexión con Microsip")
+    try:
+        return microsip_otra_base.config_otra_base(config, base)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/microsip/otra-base/probar")
+def api_otra_base_probar(base: str, usuario: dict = Depends(requiere_admin_completo)):
+    import microsip_otra_base
+    cfg = _config_otra_base(usuario, base)
+    try:
+        return microsip_otra_base.probar(cfg)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No pude abrir {cfg['microsip_ruta_db']}: {e}")
+
+
+@app.get("/api/microsip/otra-base/ventas-articulo")
+def api_otra_base_ventas(base: str, desde: str, hasta: str, formato: str = "json", texto: Optional[str] = None,
+                         usuario: dict = Depends(requiere_admin_completo)):
+    import microsip_otra_base
+    from datetime import datetime
+    try:
+        d1, d2 = datetime.strptime(desde, "%Y-%m-%d").date(), datetime.strptime(hasta, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fechas inválidas, usa AAAA-MM-DD")
+    if d2 < d1:
+        raise HTTPException(status_code=400, detail="La fecha final es antes que la inicial")
+    cfg = _config_otra_base(usuario, base)
+    try:
+        r = microsip_otra_base.ventas_por_articulo(cfg, d1, d2)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando {cfg['microsip_ruta_db']}: {e}")
+    if texto:
+        t = texto.strip().upper()
+        r["articulos"] = [x for x in r["articulos"] if t in (x["nombre"] or "").upper() or t in (x["clave"] or "").upper()]
+    if formato == "excel":
+        empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
+        suf = re.sub(r"[^A-Za-z0-9]+", "_", base).strip("_")
+        return Response(content=microsip_otra_base.excel(r, empresa, base),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="ventas_{suf}_{desde}_{hasta}.xlsx"'})
+    r["articulos"] = r["articulos"][:300] if formato != "todo" else r["articulos"]
+    return r
+
+
 # PDFs de Pedidos pendientes (Dirección)
 @app.get("/api/direccion/pdf/pedidos/{tipo}")
 def api_direccion_pdf_pedidos(tipo: str, request: Request, usuario: dict = Depends(requiere_dashboard)):

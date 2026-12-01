@@ -25575,6 +25575,7 @@ async function renderAdmin() {
       ['ms_vac', '🏖️ Vacaciones (RH)', esAdmin],
       ['ms_usr', '👥 Usuarios y permisos', esAdmin],
       ['ms_lote', '📦 Lote / serie faltante', esAdmin],
+      ['ms_otra', '📅 Ventas de otra base', esAdmin],
       ['ms_pruebas', '🧪 Base de pruebas', esAdmin],
       ['ms_checador', '🏷️ Checador de precio', esAdmin],
       ['explorador_microsip', '🔍 Explorador de tablas', esAdmin],
@@ -25646,7 +25647,7 @@ async function renderAdmin() {
   } else if (ADMIN_TAB === 'terminologia' && esAdmin) {
     const datos = await api('/api/terminos/editables');
     renderTerminologiaAdmin(tabs, datos);
-  } else if (['microsip', 'ms_escritura', 'ms_lab', 'ms_vac', 'ms_usr', 'ms_lote', 'ms_pruebas', 'ms_checador'].includes(ADMIN_TAB) && esAdmin) {
+  } else if (['microsip', 'ms_escritura', 'ms_lab', 'ms_vac', 'ms_usr', 'ms_lote', 'ms_otra', 'ms_pruebas', 'ms_checador'].includes(ADMIN_TAB) && esAdmin) {
     const config = await api('/api/microsip/config');
     renderMicrosipAdmin(tabs, config, ADMIN_TAB);
   } else if (ADMIN_TAB === 'shopify' && esAdmin) {
@@ -26932,7 +26933,7 @@ function renderMicrosipAdmin(tabsHtml, config, seccion = 'microsip') {
     `;
     abrirModal(true);
     if (config.microsip_host) {
-      ({ ms_escritura: ms_cargarEscritura, ms_lab: ms_cargarLab, ms_vac: ms_cargarVac, ms_usr: ms_renderUsr, ms_lote: ms_renderLote, ms_pruebas: ms_cargarPruebas, ms_checador: ms_cargarChecador })[seccion]();
+      ({ ms_escritura: ms_cargarEscritura, ms_lab: ms_cargarLab, ms_vac: ms_cargarVac, ms_usr: ms_renderUsr, ms_lote: ms_renderLote, ms_otra: ms_renderOtra, ms_pruebas: ms_cargarPruebas, ms_checador: ms_cargarChecador })[seccion]();
     }
     return;
   }
@@ -27105,6 +27106,72 @@ function pintarAvisoMicrosipPruebas() {
     document.body.appendChild(el);
   }
   el.textContent = '🧪 MICROSIP DE PRUEBAS (solo tú): ' + mods.map(m => m.nombre.replace(/^\S+\s/, '').split(' (')[0]).join(' · ');
+}
+
+// ---- 📅 Ventas por artículo de OTRA base de Microsip (misma carpeta y servidor; solo lectura) ----
+function ms_renderOtra() {
+  const caja = document.getElementById('ms_otra');
+  if (!caja) return;
+  const hoy = new Date(), ini = new Date(hoy.getFullYear() - 1, 0, 1), fin = new Date(hoy.getFullYear() - 1, 11, 31);
+  const iso = (d) => d.toISOString().slice(0, 10);
+  caja.innerHTML = `
+    <h3 style="margin:0 0 6px;">📅 Ventas por artículo de otra base de Microsip</h3>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">Abre otra base que está en la <b>misma carpeta y servidor</b> que la configurada
+      (por ejemplo <b>MARK INC</b>, la de años anteriores). Solo lectura: no cambia nada. Punto de venta + facturas y remisiones; importe sin IVA.</p>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
+      <div class="field" style="margin:0;"><label>Base</label><input id="ob_base" value="MARK INC" style="width:170px;" /></div>
+      <div class="field" style="margin:0;"><label>Desde</label><input type="date" id="ob_desde" value="${iso(ini)}" /></div>
+      <div class="field" style="margin:0;"><label>Hasta</label><input type="date" id="ob_hasta" value="${iso(fin)}" /></div>
+      <div class="field" style="margin:0;"><label>Artículo (opcional)</label><input id="ob_texto" placeholder="ej. lidocaina" style="width:150px;" /></div>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+      <button class="secondary" onclick="ms_probarOtra(this)">🔌 Probar base</button>
+      <button class="primary" onclick="ms_consultarOtra(this)">Consultar</button>
+      <button class="secondary" onclick="ms_excelOtra(this)">⬇️ Excel</button>
+    </div>
+    <div id="ob_res"></div>`;
+}
+function _obParams(extra = {}) {
+  return new URLSearchParams({ base: ob_base.value.trim(), desde: ob_desde.value, hasta: ob_hasta.value, ...(ob_texto.value.trim() ? { texto: ob_texto.value.trim() } : {}), ...extra }).toString();
+}
+async function ms_probarOtra(btn) {
+  const res = document.getElementById('ob_res');
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api('/api/microsip/otra-base/probar?' + new URLSearchParams({ base: ob_base.value.trim() }));
+      const f = (x) => x ? `${x.documentos.toLocaleString('es-MX')} documentos, del ${x.desde} al ${x.hasta}` : 'no tiene';
+      res.innerHTML = `<div class="cv-caja" style="margin-top:10px; font-size:13px;">✅ Se abrió <b>${escapeHtml(r.ruta)}</b><br>Punto de venta: ${f(r.DOCTOS_PV)}<br>Ventas: ${f(r.DOCTOS_VE)}</div>`;
+    } catch (e) { res.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
+  });
+}
+async function ms_consultarOtra(btn) {
+  const res = document.getElementById('ob_res');
+  res.innerHTML = '<p style="font-size:12px; color:var(--muted);">⏳ Consultando…</p>';
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api('/api/microsip/otra-base/ventas-articulo?' + _obParams());
+      const m = (v) => '$' + Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      res.innerHTML = `<div class="cv-caja" style="margin-top:10px; font-size:13px;"><b>${r.totales.articulos.toLocaleString('es-MX')}</b> artículos ·
+          <b>${r.totales.unidades.toLocaleString('es-MX')}</b> piezas · <b>${m(r.totales.importe)}</b> sin IVA · ${escapeHtml(r.ruta)}</div>
+        <p style="font-size:11px; color:var(--muted);">Primeros ${r.articulos.length} por importe. El Excel trae todos y las piezas por almacén.</p>
+        <div style="overflow-x:auto;"><table class="users" style="font-size:12px;"><thead><tr><th>Artículo</th><th>Clave</th><th>Unidad</th><th>Piezas</th><th>Importe</th></tr></thead><tbody>
+        ${r.articulos.map(x => `<tr><td>${escapeHtml(x.nombre)}</td><td>${escapeHtml(x.clave || '')}</td><td>${escapeHtml(x.unidad || '')}</td>
+          <td style="text-align:right;">${x.unidades.toLocaleString('es-MX')}</td><td style="text-align:right;">${m(x.importe)}</td></tr>`).join('') || '<tr><td colspan="5">Sin ventas en ese periodo.</td></tr>'}
+        </tbody></table></div>`;
+    } catch (e) { res.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
+  });
+}
+async function ms_excelOtra(btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await fetch(`${API}/api/microsip/otra-base/ventas-articulo?` + _obParams({ formato: 'excel' }), { headers: { 'Authorization': `Bearer ${SESION.token}` } });
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.detail || `Error (${r.status})`); }
+      const nombre = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'ventas.xlsx';
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { alert(e.message); }
+  });
 }
 
 function ms_renderLote() {
