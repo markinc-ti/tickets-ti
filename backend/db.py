@@ -16458,7 +16458,12 @@ def _soporte_fila(r):
     return r
 
 
-def listar_soporte(empresa_id, estado=None, q=None, limite=500, con_importado=False, desde=None, hasta=None, tipo=None):
+def serie_normal(s):
+    """Serie para comparar: solo letras y números ("PEY2024-CF 2748" = "pey2024cf2748")."""
+    return re.sub(r"[^A-Z0-9]", "", str(s or "").upper())
+
+
+def listar_soporte(empresa_id, estado=None, q=None, limite=500, con_importado=False, desde=None, hasta=None, tipo=None, serie=None):
     """desde / hasta: 'AAAA-MM-DD' (incluidos) sobre la fecha de creación del reporte."""
     conn = get_connection()
     cur = conn.cursor()
@@ -16475,6 +16480,8 @@ def listar_soporte(empresa_id, estado=None, q=None, limite=500, con_importado=Fa
         filtros.append("SUBSTRING(r.creado_en, 1, 10) <= %s"); valores.append(str(hasta)[:10])
     if tipo:
         filtros.append("r.tipo_servicio = %s"); valores.append(tipo)
+    if serie:   # misma serie aunque se haya escrito con o sin guiones / espacios
+        filtros.append("REGEXP_REPLACE(UPPER(COALESCE(r.numero_serie, '')), '[^A-Z0-9]', '', 'g') = %s"); valores.append(serie_normal(serie))
     if q:
         filtros.append("""(r.cliente_nombre ILIKE %s OR r.numero_serie ILIKE %s OR r.cliente_telefono ILIKE %s
                          OR r.tipo_unidad ILIKE %s OR CAST(r.folio AS TEXT) = %s)""")

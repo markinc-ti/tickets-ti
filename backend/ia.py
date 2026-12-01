@@ -395,12 +395,19 @@ def leer_comprobante_transferencia_laboratorio(comprobante_base64: str, media_ty
 
 
 PROMPT_LECTURA_SERIE = """Esta es la foto de la etiqueta o placa de una unidad dental (o de un equipo dental). \
-Lee el NÚMERO DE SERIE tal cual aparece (suele venir junto a "S/N", "SN", "No. de serie", "Serial", "Serie" o en un código \
-de barras con su texto). Si se ve, lee también el MODELO y la MARCA.
+Lee el NÚMERO DE SERIE tal cual aparece (suele venir junto a "S/N", "SN", "No. de serie", "Número de serie", "Serial", \
+"Serie" o en un código de barras con su texto). Si se ve, lee también el MODELO y la MARCA.
+
+Etiqueta de PEYMAR (la más común): tabla con las casillas EQUIPAMIENTO, MODELO y NÚMERO DE SERIE. En la casilla \
+NÚMERO DE SERIE la serie viene en DOS partes: un prefijo impreso "PEY<año>-<letras del modelo>" (ej. "PEY2024-CF") y, \
+pegado a la derecha, el CONSECUTIVO en un recuadro negro con letras blancas (ej. "2748"). La serie completa es el prefijo \
+y el consecutivo juntos, sin espacio: "PEY2024-CF2748". Nunca regreses solo el prefijo: si el consecutivo no se lee, \
+regresa el prefijo y pon confianza "baja". Ahí mismo: MODELO = lo de la casilla MODELO (ej. "LUXOR CF") y MARCA = "PEYMAR".
 
 Reglas:
-- Copia la serie exactamente: letras, números y guiones, sin espacios extra. No inventes caracteres que no se lean.
-- Si hay varios números, la serie es la que está junto a S/N o Serie; no confundas con el modelo, el voltaje, la fecha o el lote.
+- Copia la serie exactamente: letras, números y guiones, sin espacios. No inventes caracteres que no se lean.
+- Si hay varios números, la serie es la que está junto a S/N o Número de serie; no confundas con el modelo, el voltaje, \
+la presión, el consumo, el código postal, el teléfono, la fecha, el lote ni el registro de certificación (ej. "Cert-11034").
 - Si de plano no se lee la serie, regresa null.
 
 Responde ÚNICAMENTE con JSON válido, con esta forma exacta:
@@ -424,7 +431,10 @@ def leer_serie_de_imagen(imagen_base64: str, media_type: str = "image/jpeg", emp
     if not isinstance(r, dict):
         r = {}
     limpio = lambda v: (" ".join(str(v).split())[:120] or None) if v not in (None, "", "null") else None
-    return {"numero_serie": limpio(r.get("numero_serie")), "modelo": limpio(r.get("modelo")), "marca": limpio(r.get("marca")),
+    serie = limpio(r.get("numero_serie"))
+    if serie:
+        serie = re.sub(r"\s+", "", serie).upper()   # "PEY2024-CF 2748" → "PEY2024-CF2748"
+    return {"numero_serie": serie, "modelo": limpio(r.get("modelo")), "marca": limpio(r.get("marca")),
             "confianza": r.get("confianza") if r.get("confianza") in ("alta", "media", "baja") else "media"}
 
 

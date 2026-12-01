@@ -17076,14 +17076,14 @@ async def api_soporte_leer_serie(archivo: UploadFile = File(...), usuario: dict 
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
     serie = (r.get("numero_serie") or "").strip().upper()
-    previos = db.listar_soporte(usuario["empresa_id"], q=serie, limite=5) if serie else []
+    previos = db.listar_soporte(usuario["empresa_id"], serie=serie, limite=5) if serie else []
     return {**r, "numero_serie": serie or None, "reportes_previos": _previos_serie(previos, serie)}
 
 
 def _previos_serie(reportes, serie):
     return [{"id": x["id"], "folio_txt": soporte_pdf.folio_txt(x), "cliente_nombre": x["cliente_nombre"], "creado_en": x["creado_en"],
              "estado_nombre": db.ESTADOS_SOPORTE.get(x["estado"], x["estado"])}
-            for x in reportes if (x.get("numero_serie") or "").upper() == serie]
+            for x in reportes if db.serie_normal(x.get("numero_serie")) == db.serie_normal(serie)]
 
 
 @app.get("/api/soporte/por-serie")
@@ -17092,7 +17092,7 @@ def api_soporte_por_serie(serie: str, usuario: dict = Depends(requiere_acceso_so
     serie = (serie or "").strip().upper()
     if len(serie) < 3:
         return {"reportes_previos": [], "ultimo": None}
-    previos = _previos_serie(db.listar_soporte(usuario["empresa_id"], q=serie, limite=20), serie)
+    previos = _previos_serie(db.listar_soporte(usuario["empresa_id"], serie=serie, limite=20), serie)
     ultimo = None
     if previos:
         u = db.obtener_soporte(usuario["empresa_id"], previos[0]["id"])
