@@ -1415,6 +1415,20 @@ def api_surtido_cajas_piezas(usuario: dict = Depends(requiere_surtido)):
     return {"parejas": microsip_surtido.revisar_pares(arts, db.listar_cajas_piezas(usuario.get("empresa_id")))}
 
 
+@app.get("/api/microsip/surtido/cajas-piezas/excel")
+def api_surtido_cajas_piezas_excel(usuario: dict = Depends(requiere_surtido)):
+    config = _config_microsip_o_error(usuario)
+    try:
+        arts = microsip_surtido.articulos_para_cajas(config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+    filas = microsip_surtido.revisar_pares(arts, db.listar_cajas_piezas(usuario.get("empresa_id")))
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "") if usuario.get("empresa_id") else ""
+    return Response(content=microsip_surtido.cajas_piezas_excel(filas, empresa),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="cajas_y_piezas_{db.ahora().strftime("%Y%m%d")}.xlsx"'})
+
+
 class CajaPiezaIn(BaseModel):
     caja_id: Optional[int] = None
     pieza_id: Optional[int] = None

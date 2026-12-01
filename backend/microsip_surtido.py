@@ -1120,6 +1120,44 @@ def articulos_para_cajas(config):
     return arts
 
 
+def cajas_piezas_excel(filas, empresa_nombre=""):
+    """Excel de la pantalla 📦 Cajas y piezas: qué caja se junta con qué pieza suelta y cuántas piezas trae."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    A = "Arial"
+    EST = {"sugerencia": ("💡 Sugerencia: revisar", "FFE699"), "confirmado": ("✔ Confirmado", "C6EFCE"),
+           "automatico": ("✔ Automático (mismo nombre)", "E2EFDA"), "quitado": ("✖ No se juntan", "EDEDED")}
+    wb = Workbook(); ws = wb.active; ws.title = "Cajas y piezas"
+    ws.append(["Cajas y piezas: la pieza suelta se surte en cajas completas"]); ws["A1"].font = Font(name=A, size=13, bold=True)
+    cnt = {k: sum(1 for f in filas if f["estado"] == k) for k in EST}
+    ws.append([f"{empresa_nombre} · {cnt['automatico'] + cnt['confirmado']} juntas · {cnt['sugerencia']} por revisar · {cnt['quitado']} no se juntan"])
+    ws["A2"].font = Font(name=A, size=9, color="595959")
+    ws.append(["Juntas = la venta y existencia de la pieza se pasan a cajas (25 pzas de una caja de 50 = 0.5 caja) y se piden cajas completas. "
+               "Lo cambias en Sugerencia de compras → 📦 Cajas y piezas."])
+    ws["A3"].font = Font(name=A, size=9, italic=True)
+    heads = ["Estado", "¿Se juntan?", "Caja", "Clave caja", "Pieza suelta", "Clave pieza", "Piezas por caja", "Parecido del nombre"]
+    ws.append(heads)
+    for i, w in enumerate([28, 11, 50, 16, 46, 16, 12, 12], 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+        x = ws.cell(row=4, column=i); x.font = Font(name=A, bold=True, color="FFFFFF"); x.fill = PatternFill("solid", fgColor="D8192F")
+        x.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    for f in filas:
+        nombre, color = EST.get(f["estado"], (f["estado"], "FFFFFF"))
+        ws.append([nombre, "Sí" if f["junta"] else "No", f["caja"], f["clave_caja"], f["pieza"], f["clave_pieza"], f["piezas"] or None,
+                   f["parecido"] if f["parecido"] is not None else None])
+        n = ws.max_row
+        for k in range(1, 9):
+            ws.cell(row=n, column=k).font = Font(name=A, size=9, bold=k in (3, 5))
+        ws.cell(row=n, column=1).fill = PatternFill("solid", fgColor=color)
+        ws.cell(row=n, column=8).number_format = "0%"
+    ws.freeze_panes = "A5"
+    ws.auto_filter.ref = f"A4:H{max(ws.max_row, 5)}"
+    out = BytesIO(); wb.save(out)
+    return out.getvalue()
+
+
 def revisar_pares(arts, ajustes):
     """Lista para la pantalla del admin: sugerencias (mismo nombre o parecido) + lo que él juntó o quitó."""
     aj = {x["caja_id"]: x for x in ajustes or []}

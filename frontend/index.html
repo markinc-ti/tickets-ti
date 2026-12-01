@@ -3410,7 +3410,8 @@ async function abrirCajasPiezas() {
     <p style="font-size:12px; color:var(--muted);">Cuando un producto está en Microsip como caja y como pieza suelta (ej. <b>ANESTESICO LIDOCAINA FD C/50 PZAS ZEYCO</b> y
       <b>CARTUCHO DE LIDOCAINA FD ZEYCO</b>), la sugerencia pasa las piezas a cajas y pide <b>cajas completas</b>: vendió 3 cajas + 25 pzas = 3.5 cajas → mandar 4 cajas.
       Las que se llaman igual se juntan solas; las parecidas (💡) júntalas tú si sí son el mismo producto. Vuelve a consultar la sugerencia para ver el cambio.</p>
-    <p style="font-size:12px;">💡 ${n('sugerencia')} por revisar · ✔ ${n('automatico') + n('confirmado')} juntas · ✖ ${n('quitado')} no se juntan</p>
+    <p style="font-size:12px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">💡 ${n('sugerencia')} por revisar · ✔ ${n('automatico') + n('confirmado')} juntas · ✖ ${n('quitado')} no se juntan
+      <button class="secondary" style="font-size:12px;" onclick="descargarCajasPiezas(this)">⬇️ Excel</button></p>
     <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:flex-end; margin-bottom:10px;">
       <div class="field" style="margin:0;"><label>Clave de la caja</label><input id="cp_cc" style="width:140px;" /></div>
       <div class="field" style="margin:0;"><label>Clave de la pieza</label><input id="cp_cp" style="width:140px;" /></div>
@@ -3431,6 +3432,18 @@ async function abrirCajasPiezas() {
         ${x.estado === 'confirmado' || x.estado === 'quitado' ? `<button class="secondary" style="font-size:11px; padding:3px 8px;" title="Regresar a lo automático" onclick="guardarCajaPieza({caja_id: ${x.caja_id}, quitar_ajuste: true}, this)">↺</button>` : ''}
       </td></tr>`).join('') || '<tr><td colspan="5">No encontré cajas con su pieza suelta.</td></tr>'}
     </tbody></table></div>`;
+}
+async function descargarCajasPiezas(btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await fetch(`${API}/api/microsip/surtido/cajas-piezas/excel`, { headers: { 'Authorization': `Bearer ${SESION.token}` } });
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.detail || `Error (${r.status})`); }
+      const nombre = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'cajas_y_piezas.xlsx';
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) { alert(e.message); }
+  });
 }
 async function guardarCajaPieza(datos, btn) {
   await conBloqueoDeBoton(btn, async () => {
