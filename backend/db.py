@@ -1291,6 +1291,8 @@ def init_db():
         -- el estudiante puede cambiarla por cualquier otra sucursal activa al
         -- crear su trabajo. Igual que es_laboratorio, a lo más una por empresa.
         ALTER TABLE sucursales_reparacion ADD COLUMN IF NOT EXISTS es_recogida_default_estudiantes BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Almacén de Microsip de la sucursal (para 'Mi pedido' del encargado). Vacío = se busca por nombre.
+        ALTER TABLE sucursales_reparacion ADD COLUMN IF NOT EXISTS microsip_almacen_id INTEGER;
 
         ALTER TABLE vehiculos_entrega ADD COLUMN IF NOT EXISTS numero_serie TEXT;
         ALTER TABLE vehiculos_entrega ADD COLUMN IF NOT EXISTS marca TEXT;
@@ -7164,6 +7166,16 @@ def cambiar_estado_sucursal_reparacion(empresa_id, sucursal_id, activo):
     cur = conn.cursor()
     cur.execute("UPDATE sucursales_reparacion SET activo = %s WHERE id = %s AND empresa_id = %s",
                 (activo, sucursal_id, empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def guardar_almacen_microsip_sucursal(empresa_id, sucursal_id, almacen_id):
+    """Liga una sucursal con su almacén de Microsip (None = buscarlo por nombre)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE sucursales_reparacion SET microsip_almacen_id = %s WHERE id = %s AND empresa_id = %s",
+                (almacen_id, sucursal_id, empresa_id))
     conn.commit()
     cur.close(); conn.close()
 

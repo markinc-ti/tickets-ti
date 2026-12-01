@@ -589,6 +589,7 @@
           <button class="menu-boton" id="btnChecadasLogistica" onclick="abrirChecadasLogistica()" style="display:none;"><span class="menu-icono">📱</span>Checadas de choferes</button>
           <button class="menu-boton" id="btnLaboratorio" onclick="abrirLaboratorio()" style="display:none;"><span class="menu-icono">🦷</span>Laboratorio</button>
           <button class="menu-boton" id="btnSoporte" onclick="abrirSoporte()" style="display:none;"><span class="menu-icono">🛠️</span>Soporte técnico</button>
+          <button class="menu-boton" id="btnMiPedido" onclick="descargarMiPedido(this)" style="display:none;" title="Excel con el pedido de tu sucursal: ventas del último mes, surtir 1 semana, CEDIS y traspasos entre sucursales"><span class="menu-icono">📦</span>Mi pedido (Excel)</button>
           <button class="menu-boton" id="btnFirmasDireccion" onclick="abrirFirmasDireccion()" style="display:none;"><span class="menu-icono">✍️</span>Firmas de Dirección <span id="badgeFirmasDireccion" style="margin-left:6px; background:#D8192F; color:#fff; border-radius:10px; padding:0 7px; font-size:12px; display:none;"></span></button>
         </div>
       </section>
@@ -1674,6 +1675,7 @@ async function iniciarApp() {
   document.getElementById('btnSoporte').style.display = (META.mis_permisos.acceso_soporte && !_soporteEnLogistica()) ? 'flex' : 'none';
   // Dirección: firma los pendientes de Soporte (el número rojo es cuántos tiene).
   document.getElementById('btnFirmasDireccion').style.display = META.firma_direccion_soporte ? 'flex' : 'none';
+  document.getElementById('btnMiPedido').style.display = META.mi_pedido ? 'flex' : 'none';
   if (META.firma_direccion_soporte) _contarFirmasDireccion();
 
   // El menú principal es la primera pantalla tras iniciar sesión — desde ahí
@@ -3328,6 +3330,7 @@ async function abrirSurtido(contenedor) {
       <button class="secondary" onclick="descargarSurtido('excel', this)">⬇️ Excel</button>
       <button class="secondary" onclick="descargarSurtido('pdf', this)">⬇️ PDF</button>
       <button class="secondary" onclick="descargarSurtido('reparto-excel', this)" title="Breve: cuánto hay en CEDIS, cuánto va a cada sucursal y cuánto se queda">⬇️ Reparto (Excel)</button>
+      <button class="secondary" onclick="abrirLigarAlmacenes()" title="Para el botón 'Mi pedido' de los encargados: qué almacén de Microsip es el de cada sucursal">🔗 Almacén de cada sucursal</button>
     </div>
     <div style="margin-top:8px; font-size:12px;"><b>Sucursales:</b> <span id="sur_tiendas" style="color:var(--muted);">cargando almacenes de Microsip…</span></div>
     <div id="sur_cuerpo" style="margin-top:14px;"></div>`;
@@ -3447,6 +3450,50 @@ async function descargarSurtido(formato, btn, marca) {
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     } catch (e) { alert(e.message); }
   });
+}
+
+// ---- 📦 Mi pedido: el encargado baja en un clic el pedido de SU sucursal (ventas 1 mes · surtir 1 semana · CEDIS · traspasos) ----
+async function descargarMiPedido(btn) {
+  const original = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="menu-icono">⏳</span>Preparando tu pedido…<div style="font-size:11px; color:var(--muted); font-weight:400;">puede tardar un minuto</div>';
+  try {
+    const r = await fetch(`${API}/api/mi-pedido/excel`, { headers: { 'Authorization': `Bearer ${SESION.token}` } });
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.detail || `Error (${r.status})`); }
+    const nombre = ((r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'mi_pedido.xlsx';
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement('a'); a.href = url; a.download = nombre;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) { alert(e.message); }
+  finally { btn.disabled = false; btn.innerHTML = original; }
+}
+async function abrirLigarAlmacenes() {
+  let caja = document.getElementById('lig_alm');
+  if (!caja) { caja = document.createElement('div'); caja.id = 'lig_alm'; document.body.appendChild(caja); }
+  caja.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:3000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  caja.innerHTML = '<div class="modal" style="max-width:620px; width:100%; max-height:85vh; overflow:auto;"><p>Cargando…</p></div>';
+  let d;
+  try { d = await api('/api/mi-pedido/sucursales'); } catch (e) { caja.remove(); alert(e.message); return; }
+  const opts = (sel) => `<option value="">— Buscar por nombre —</option>` + d.almacenes.map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${escapeHtml(a.nombre)}</option>`).join('');
+  caja.firstElementChild.innerHTML = `
+    <button class="close-btn" onclick="document.getElementById('lig_alm').remove()">cerrar</button>
+    <h2>🔗 Almacén de cada sucursal</h2>
+    <p style="font-size:12px; color:var(--muted);">El encargado de sucursal tiene en su menú <b>📦 Mi pedido (Excel)</b>: ventas del último mes, surtir 1 semana, CEDIS y traspasos, anclado a su sucursal.
+      Aquí se dice cuál almacén de Microsip es el de cada sucursal. Si lo dejas en "Buscar por nombre", se usa el que se llama igual.</p>
+    <table class="users" style="font-size:13px;"><thead><tr><th>Sucursal</th><th>Almacén de Microsip</th><th>Hoy usa</th></tr></thead><tbody>
+    ${d.sucursales.map(x => `<tr><td><b>${escapeHtml(x.nombre)}</b></td>
+      <td><select onchange="ligarAlmacen(${x.id}, this)">${opts(x.elegido)}</select></td>
+      <td id="lig_hoy_${x.id}" style="font-size:12px;">${x.almacen ? escapeHtml(x.almacen) + (x.automatico ? ' <span style="color:var(--muted);">(por nombre)</span>' : '') : '<span style="color:#D8192F;">⚠ Sin almacén</span>'}</td></tr>`).join('')}
+    </tbody></table>`;
+}
+async function ligarAlmacen(sid, sel) {
+  try {
+    await api(`/api/mi-pedido/sucursales/${sid}`, { method: 'PUT', body: JSON.stringify({ almacen_id: sel.value ? Number(sel.value) : null }) });
+    const d = await api('/api/mi-pedido/sucursales');
+    const x = d.sucursales.find(z => z.id === sid);
+    document.getElementById('lig_hoy_' + sid).innerHTML = x && x.almacen ? escapeHtml(x.almacen) + (x.automatico ? ' <span style="color:var(--muted);">(por nombre)</span>' : ' ✔') : '<span style="color:#D8192F;">⚠ Sin almacén</span>';
+  } catch (e) { alert(e.message); }
 }
 
 async function descargarUnidadesVendidas(formato) {

@@ -1605,6 +1605,89 @@ def pedido_excel(r, empresa_nombre="", sucursal=None):
     return out.getvalue()
 
 
+def _de_la_sucursal(r, clave, sucursal):
+    """Filas de una sección que tocan a la sucursal (como origen, destino o sucursal)."""
+    return [x for x in r.get(clave) or [] if sucursal in (x.get("sucursal"), x.get("destino"), x.get("origen"))]
+
+
+def mi_pedido_excel(r, empresa_nombre="", sucursal=""):
+    """Excel del encargado de sucursal: su pedido de la semana y todo lo de la sugerencia que toca a SU sucursal
+    (lo que le manda CEDIS, lo que le pasan o debe pasar a otras sucursales, traspasos, parado, atípicas y su detalle)."""
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    wb = load_workbook(BytesIO(pedido_excel(r, empresa_nombre, sucursal)))
+    ws0 = wb.worksheets[0]
+    ws0.title = "Mi pedido"
+    A = "Arial"
+    ROJO = PatternFill("solid", fgColor="D8192F")
+    F_T = Font(name=A, size=13, bold=True); F_S = Font(name=A, size=9, color="595959"); F_E = Font(name=A, size=9, italic=True)
+    F_C = Font(name=A, bold=True, color="FFFFFF"); F_N = Font(name=A, size=9)
+    AC = Alignment(horizontal="center", vertical="center", wrap_text=True); AW = Alignment(wrap_text=True, vertical="top")
+    corto = _corto(sucursal)
+
+    def hoja(nombre, titulo, explica, cols, filas):
+        ws = wb.create_sheet(nombre[:31])
+        for i, (_, _, ancho) in enumerate(cols, 1):
+            ws.column_dimensions[get_column_letter(i)].width = max(9, int(ancho * 170))
+        ws.append([titulo]); ws["A1"].font = F_T
+        ws.append([f"{empresa_nombre} · {_encabezado(r)}" if empresa_nombre else _encabezado(r)]); ws["A2"].font = F_S
+        ws.append([explica]); ws["A3"].font = F_E
+        ws.append([c for c, _, _ in cols])
+        for k in range(1, len(cols) + 1):
+            x = ws.cell(row=4, column=k); x.font = F_C; x.fill = ROJO; x.alignment = AC
+        ws.freeze_panes = "A5"
+        for f in filas:
+            fila = []
+            for _, k, _ in cols:
+                v = _porque(f) if k == "_porque" else f.get(k)
+                fila.append(round(v, 2) if isinstance(v, float) else v)
+            ws.append(fila)
+            for k in range(1, len(cols) + 1):
+                x = ws.cell(row=ws.max_row, column=k); x.font = F_N; x.alignment = AW
+        if not filas:
+            ws.append(["— Nada que sugerir para esta sucursal —"])
+        else:
+            ws.auto_filter.ref = f"A4:{get_column_letter(len(cols))}{ws.max_row}"
+        return ws
+
+    # Lo que la sugerencia dice de esta sucursal (la compra es de toda la red: su parte ya va en "Por comprar" de Mi pedido).
+    nombres = {"entre_sucursales": "Entre sucursales", "de_cedis": "Me manda CEDIS", "traspaso_frecuente": "Pido traspaso y sí vendo",
+               "traspaso_no_vende": "Pido traspaso y NO vendo", "parado": "Mercancía parada", "atipicas": "Ventas atípicas"}
+    for clave, titulo, explica, cols in SECCIONES:
+        if clave not in nombres:
+            continue
+        filas = _de_la_sucursal(r, clave, sucursal)
+        if clave == "entre_sucursales":
+            le_pasan = [x for x in filas if x.get("destino") == sucursal]
+            pasa = [x for x in filas if x.get("origen") == sucursal]
+            hoja("Me pasan otras sucursales", f"Me pasan otras sucursales · {corto}",
+                 "Lo que otra sucursal le manda a la tuya (no lo tiene CEDIS, o ella lo tiene pronto a caducar o de sobra).", cols, le_pasan)
+            hoja("Yo paso a otras sucursales", f"Yo paso a otras sucursales · {corto}",
+                 "Lo que tu sucursal debe mandar a otra: a ti no te hace falta (o caduca pronto) y allá sí se vende.", cols, pasa)
+            continue
+        hoja(nombres[clave], f"{titulo.split('. ', 1)[-1]} · {corto}", explica, cols, filas)
+    # Detalle de la sucursal (venta, existencia y traspasos de cada artículo)
+    cols = [("Artículo", "articulo", 0.24), ("Clave", "clave", 0.08), ("Vendió (sin atípicas)", "vendido", 0.07),
+            ("Venta por día hábil", "vd", 0.07), ("Semanas con venta", "dias_con_venta", 0.07), ("Últimos 30 días", "reciente", 0.07),
+            ("Existencia", "existencia", 0.07), ("Le alcanza (días hábiles)", "cobertura", 0.08), ("Objetivo", "objetivo", 0.06),
+            ("Traspasos recibidos", "traspasos", 0.07), ("Pzas recibidas", "recibido", 0.07), ("CEDIS tiene", "cedis", 0.07)]
+    filas = []
+    for d in r.get("detalle") or []:
+        f = (d.get("sucursales") or {}).get(sucursal)
+        if not f:
+            continue
+        filas.append({"articulo": d["articulo"], "clave": d["clave"], "vendido": f["vendido"], "vd": round(f["vd"], 2),
+                      "dias_con_venta": f["dias_con_venta"], "reciente": f["reciente"], "existencia": f["existencia"],
+                      "cobertura": None if f["cobertura"] is None else round(min(f["cobertura"], 999), 1), "objetivo": f["objetivo"],
+                      "traspasos": f["traspasos"], "recibido": f["recibido"], "cedis": d["cedis"]})
+    filas.sort(key=lambda x: x["articulo"] or "")
+    hoja("Mi detalle", f"Detalle de {corto}", "Cada artículo que vendió o recibió por traspaso: venta, existencia de hoy y traspasos.", cols, filas)
+    out = BytesIO(); wb.save(out)
+    return out.getvalue()
+
+
 def pedido_pdf(r, empresa_nombre="", sucursal=None):
     """Pedido sugerido de una sucursal en PDF horizontal (sin la columna larga del por qué)."""
     from io import BytesIO

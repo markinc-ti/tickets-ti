@@ -1142,6 +1142,8 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
         "modulo_soporte": bool(db.obtener_modulos_empresa(usuario["empresa_id"]).get("acceso_soporte")) if usuario.get("empresa_id") else False,
         # Firma como Dirección los pendientes de Soporte (botón "✍️ Firmas de Dirección").
         "firma_direccion_soporte": _puede_firmar_direccion(usuario),
+        # Encargado de sucursal: botón "Mi pedido (Excel)" anclado a su sucursal.
+        "mi_pedido": usuario["rol"] == "encargado_sucursal" and bool(usuario.get("empresa_id")),
     }
 
 
@@ -1565,6 +1567,127 @@ def _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, l
                         headers={"Content-Disposition": 'attachment; filename="sugerencia_compras_traspasos.xlsx"'})
     return Response(content=microsip_surtido.pdf(r, empresa), media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="sugerencia_compras_traspasos.pdf"'})
+
+
+# ==================== MI PEDIDO (encargado de sucursal) ====================
+# El encargado baja en un clic el Excel de la sugerencia anclado a SU sucursal: ventas del último mes, surtir 1 semana,
+# CEDIS = Almacén general y traspasos entre sucursales. Su sucursal (users.sucursal_id) se liga con un almacén de
+# Microsip: el que eligió el admin o, si no, el que se llama igual.
+_PALABRAS_SUC = {"ALMACEN", "SUCURSAL", "SUC", "TIENDA", "DE", "LA", "EL", "DEL"}
+
+
+def _tokens_suc(nombre):
+    import unicodedata
+    n = unicodedata.normalize("NFKD", str(nombre or "")).encode("ascii", "ignore").decode().upper()
+    return {t for t in re.split(r"[^A-Z0-9]+", n) if t and t not in _PALABRAS_SUC}
+
+
+def _almacen_de_sucursal(suc, almacenes):
+    """(almacén, automático?) de la sucursal, o (None, False) si no se encuentra."""
+    if not suc:
+        return None, False
+    if suc.get("microsip_almacen_id"):
+        a = next((x for x in almacenes if x["id"] == suc["microsip_almacen_id"]), None)
+        if a:
+            return a, False
+    ts = _tokens_suc(suc.get("nombre"))
+    if not ts:
+        return None, False
+    cands = [a for a in almacenes if not a.get("es_cedis") and not a.get("eventos") and _tokens_suc(a["nombre"])
+             and (_tokens_suc(a["nombre"]) <= ts or ts <= _tokens_suc(a["nombre"]))]
+    exactos = [a for a in cands if _tokens_suc(a["nombre"]) == ts]
+    if len(exactos) == 1:
+        return exactos[0], True
+    tiendas = [a for a in cands if a.get("tienda_sugerida")]
+    if len(tiendas) == 1:
+        return tiendas[0], True
+    return (cands[0], True) if len(cands) == 1 else (None, False)
+
+
+def requiere_encargado_sucursal(usuario: dict = Depends(requiere_empresa)) -> dict:
+    if usuario["rol"] not in ("encargado_sucursal", "admin"):
+        raise HTTPException(status_code=403, detail="Mi pedido es solo para el encargado de la sucursal")
+    return usuario
+
+
+def _mi_almacen(usuario, sucursal_id=None):
+    """(config, sucursal, almacén). El admin puede elegir la sucursal (sucursal_id); el encargado siempre usa la suya."""
+    config = _config_microsip_o_error(usuario)
+    sid = sucursal_id if (usuario["rol"] == "admin" and sucursal_id) else db.obtener_sucursal_id_usuario(usuario["id"])
+    if not sid:
+        raise HTTPException(status_code=400, detail="Tu usuario no tiene sucursal asignada. Pide al administrador que te la ponga en Administrar → Usuarios.")
+    suc = db.obtener_sucursal_reparacion(usuario["empresa_id"], sid)
+    if not suc:
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    try:
+        almacenes = microsip_surtido.opciones(config)["almacenes"]
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+    alm, auto = _almacen_de_sucursal(suc, almacenes)
+    if not alm:
+        raise HTTPException(status_code=400, detail=f"La sucursal {suc['nombre']} no está ligada a un almacén de Microsip. "
+                                                    "Pide al administrador que la ligue en Compras → Sugerencia de compras → 🔗 Almacén de cada sucursal.")
+    return config, suc, alm, auto
+
+
+@app.get("/api/mi-pedido")
+def api_mi_pedido_info(sucursal_id: Optional[int] = None, usuario: dict = Depends(requiere_encargado_sucursal)):
+    _, suc, alm, auto = _mi_almacen(usuario, sucursal_id)
+    return {"sucursal": suc["nombre"], "almacen_id": alm["id"], "almacen": alm["nombre"], "automatico": auto,
+            "consulta": "Ventas del último mes · surtir 1 semana · CEDIS (Almacén general) · traspasos entre sucursales"}
+
+
+@app.get("/api/mi-pedido/excel")
+def api_mi_pedido_excel(sucursal_id: Optional[int] = None, usuario: dict = Depends(requiere_encargado_sucursal)):
+    config, suc, alm, _ = _mi_almacen(usuario, sucursal_id)
+    try:
+        r = microsip_surtido.reporte(config, dias=30, semanas=1)
+        if alm["id"] not in {t["id"] for t in r["tiendas"]}:
+            # Su almacén no salió entre las sucursales (p. ej. sin ventas): se agrega para que tenga su pedido.
+            ids = [t["id"] for t in r["tiendas"]] + [alm["id"]]
+            del r
+            microsip_surtido.liberar_memoria()
+            r = microsip_surtido.reporte(config, dias=30, semanas=1, tiendas=ids)
+        nombre = next((t["nombre"] for t in r["tiendas"] if t["id"] == alm["id"]), microsip_surtido.nombre_corto(alm["nombre"]))
+        empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
+        contenido = microsip_surtido.mi_pedido_excel(r, empresa, nombre)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+    finally:
+        microsip_surtido.liberar_memoria()
+    suf = re.sub(r"[^A-Za-z0-9]+", "_", microsip_surtido.nombre_corto(alm["nombre"])).strip("_") or "sucursal"
+    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="mi_pedido_{suf}_{db.ahora().strftime("%Y%m%d")}.xlsx"'})
+
+
+@app.get("/api/mi-pedido/sucursales")
+def api_mi_pedido_sucursales(usuario: dict = Depends(requiere_surtido)):
+    """Admin: cada sucursal con el almacén de Microsip que le toca (elegido o encontrado por nombre)."""
+    config = _config_microsip_o_error(usuario)
+    try:
+        almacenes = microsip_surtido.opciones(config)["almacenes"]
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+    out = []
+    for s in db.listar_sucursales_reparacion(usuario.get("empresa_id")):
+        alm, auto = _almacen_de_sucursal(s, almacenes)
+        out.append({"id": s["id"], "nombre": s["nombre"], "elegido": s.get("microsip_almacen_id"),
+                    "almacen_id": alm["id"] if alm else None, "almacen": alm["nombre"] if alm else None, "automatico": auto})
+    return {"sucursales": out, "almacenes": [{"id": a["id"], "nombre": a["nombre"]} for a in almacenes]}
+
+
+class MiPedidoAlmacenIn(BaseModel):
+    almacen_id: Optional[int] = None
+
+
+@app.put("/api/mi-pedido/sucursales/{sucursal_id}")
+def api_mi_pedido_ligar(sucursal_id: int, payload: MiPedidoAlmacenIn, usuario: dict = Depends(requiere_surtido)):
+    if not db.obtener_sucursal_reparacion(usuario.get("empresa_id"), sucursal_id):
+        raise HTTPException(status_code=404, detail="Sucursal no encontrada")
+    db.guardar_almacen_microsip_sucursal(usuario["empresa_id"], sucursal_id, payload.almacen_id)
+    return {"ok": True}
 
 
 # PDFs de Pedidos pendientes (Dirección)
