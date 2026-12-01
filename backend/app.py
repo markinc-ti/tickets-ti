@@ -1578,7 +1578,7 @@ def api_surtido_archivo(formato: str, dias: int = 365, cobertura: Optional[int] 
                         cedis: Optional[str] = None, texto: Optional[str] = None, lineas: Optional[str] = None, atipicas: bool = True,
                         semanas: Optional[float] = None, marca: Optional[str] = None, sucursal: Optional[str] = None,
                         usuario: dict = Depends(requiere_surtido)):
-    if formato not in ("excel", "pdf", "ordenes-pdf", "ordenes-excel", "reparto-excel", "pedido-excel", "pedido-pdf"):
+    if formato not in ("excel", "pdf", "ordenes-pdf", "ordenes-excel", "reparto-excel", "pedido-excel", "pedido-pdf", "niveles-excel"):
         raise HTTPException(status_code=404, detail="Formato desconocido")
     try:
         return _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, lineas, atipicas, semanas, marca, sucursal)
@@ -1607,6 +1607,11 @@ def _surtido_archivo(formato, usuario, dias, cobertura, tiendas, cedis, texto, l
         return Response(content=microsip_surtido.pedido_excel(r, empresa, sucursal),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="pedido_{suf}.xlsx"'})
+    if formato == "niveles-excel":
+        # Máximos, mínimos y reorden: Microsip (NIVELES_ARTICULOS) contra lo sugerido por venta y traspasos
+        return Response(content=microsip_surtido.niveles_excel(_config_microsip_o_error(usuario), r, empresa),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="maximos_minimos_{db.ahora().strftime("%Y%m%d")}.xlsx"'})
     if formato == "reparto-excel":
         return Response(content=microsip_surtido.reparto_excel(r, empresa),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

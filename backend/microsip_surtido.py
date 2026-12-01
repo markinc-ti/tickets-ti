@@ -1987,3 +1987,256 @@ def pedido_pdf(r, empresa_nombre="", sucursal=None):
             story.append(PageBreak())
     doc.build(story)
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------
+# Máximos, mínimos y punto de reorden (pedido de David, 1 dic 2026): comparar lo que tiene Microsip en cada sucursal
+# (NIVELES_ARTICULOS) contra lo que debería tener según su venta por día hábil y los traspasos que pide. Solo lee.
+# ---------------------------------------------------------------------------------------------
+NIV_SUC = (0.5, 1.0, 2.0)          # sucursal: mínimo = ½ semana de venta, reorden = 1 semana, máximo = 2 semanas
+NIV_SUC_TRASPASO = (1.0, 1.5, 2.5)  # si pide traspasos seguido y sí lo vende: un poco más, para que ya no pida prestado
+NIV_CEDIS = (1.0, 2.0, 4.0)        # CEDIS: semanas de venta de TODA la red (surte a todas y se le compra a proveedores)
+MIN_SEMANAS_NIV = 3                # vendió en menos semanas que esto: venta esporádica
+
+
+def _niveles_microsip(config, almacenes):
+    """{(almacen, articulo): (min, reorden, max, ubicacion, vpd)} + nombres y existencias de esos artículos."""
+    con = _conectar(config)
+    try:
+        cur = con.cursor()
+        ph = ",".join("?" * len(almacenes))
+        cur.execute(f"""SELECT ALMACEN_ID, ARTICULO_ID, INVENTARIO_MINIMO, PUNTO_REORDEN, INVENTARIO_MAXIMO, LOCALIZACION, ULTIMA_VPD
+                        FROM NIVELES_ARTICULOS WHERE ALMACEN_ID IN ({ph})""", tuple(almacenes))
+        niv = {}
+        for alm, art, mn, ro, mx, loc, vpd in cur.fetchall():
+            mn, ro, mx = float(mn or 0), float(ro or 0), float(mx or 0)
+            loc = (_t(loc) or "").strip()
+            if mn or ro or mx or loc:
+                niv[(alm, art)] = (mn, ro, mx, loc, float(vpd or 0))
+        cur.execute(f"""SELECT ALMACEN_ID, ARTICULO_ID, SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) FROM SALDOS_IN
+                        WHERE ALMACEN_ID IN ({ph}) GROUP BY ALMACEN_ID, ARTICULO_ID""", tuple(almacenes))
+        exis = {(a, b): max(0.0, float(e or 0)) for a, b, e in cur.fetchall() if e}
+        ids = {a for _, a in niv}
+        info = _articulos(cur, ids) if ids else {}
+        cur.execute("SELECT ARTICULO_ID, ESTATUS FROM ARTICULOS WHERE COALESCE(ESTATUS, 'A') = 'B'")
+        baja = {a for a, _ in cur.fetchall()}
+    finally:
+        con.close()
+    return niv, exis, info, baja
+
+
+def _sugerir_niveles(semana, factores):
+    mn, ro, mx = (_redondo(semana * f) for f in factores)
+    mn = max(1, mn)
+    ro = max(ro, mn)
+    mx = max(mx, ro + 1)
+    return mn, ro, mx
+
+
+def niveles(config, r):
+    """Renglones del comparativo, por sucursal y para CEDIS."""
+    tiendas = {t["nombre"]: t["id"] for t in r.get("tiendas") or []}
+    cedis = (r.get("cedis") or {}).get("id")
+    almacenes = list(tiendas.values()) + ([cedis] if cedis else [])
+    niv, exis, info_niv, baja = _niveles_microsip(config, almacenes)
+    semanas_periodo = max(1, round(r["dias"] / 7))
+    filas = {nom: [] for nom in list(tiendas) + (["CEDIS"] if cedis else [])}
+    vistos = set()
+    piezas_de = {}   # pieza_id → (caja, piezas por caja)
+
+    def estado(act, sug):
+        a_mn, a_ro, a_mx = act
+        s_mn, s_ro, s_mx = sug
+        if not (a_mn or a_ro or a_mx):
+            return ("Sin niveles en Microsip", 1) if s_mx else ("Bien (sin niveles, no se ocupan)", 9)
+        if not s_mx:
+            return ("Tiene niveles y no se vende: bajar a 0", 3)
+        if a_mx < s_mx * 0.67:
+            return ("BAJO: se queda sin producto", 0)
+        if a_mx > s_mx * 1.5:
+            return ("ALTO: inventario de más", 2)
+        return ("Bien", 8)
+
+    for d in r.get("detalle") or []:
+        a = d["articulo_id"]
+        unidad = d.get("unidad") or "Pieza"
+        if d.get("pieza"):
+            piezas_de[d["pieza"]["articulo_id"]] = (d, d["pieza"]["piezas_por_caja"])
+        red = 0.0
+        for suc, f in (d.get("sucursales") or {}).items():
+            alm = tiendas.get(suc)
+            if alm is None:
+                continue
+            vistos.add((alm, a))
+            semana = f["vd"] * f["abre"]
+            red += semana
+            act = niv.get((alm, a), (0, 0, 0, "", 0))
+            n_tr, rec = f.get("traspasos") or 0, f.get("recibido") or 0
+            vende_lo_que_pide = n_tr >= 2 and f["vendido_real"] >= 0.6 * rec
+            if semana <= 0 or f["vendido_real"] <= 0:
+                sug, porque = (0, 0, 0), ("No lo vendió en el periodo" + (f" (le llegaron {rec:,.0f} por traspaso)" if rec else "") + ": no surtirlo fijo.")
+            elif f["esporadica"] or f["dias_con_venta"] < MIN_SEMANAS_NIV:
+                sug = (0, 0, 1)
+                porque = (f"Venta esporádica: vendió en {f['dias_con_venta']} de {semanas_periodo} semanas ({f['vendido_real']:,.0f} en total). "
+                          "Tener 1 y pedir cuando se venda.")
+            elif n_tr >= 2 and not vende_lo_que_pide and rec >= 2:
+                sug = _sugerir_niveles(semana, NIV_SUC)
+                porque = (f"Vende {semana:.1f} por semana. Pidió {n_tr} traspasos ({rec:,.0f}) y vendió {f['vendido_real']:,.0f}: "
+                          "no subir más de lo que vende.")
+            else:
+                fac = NIV_SUC_TRASPASO if vende_lo_que_pide else NIV_SUC
+                sug = _sugerir_niveles(semana, fac)
+                porque = (f"Vende {semana:.1f} por semana ({f['vd']:.2f} por día hábil, abre {f['abre']:.1f} días) y vendió en "
+                          f"{f['dias_con_venta']} de {semanas_periodo} semanas. Mín {fac[0]:g}, reorden {fac[1]:g} y máx {fac[2]:g} semanas de venta.")
+                if vende_lo_que_pide:
+                    porque += f" Pidió {n_tr} traspasos a otras sucursales ({rec:,.0f}) y sí lo vende: se le deja más para que ya no pida prestado."
+            est, orden = estado(act[:3], sug)
+            if orden == 9:
+                continue   # no lo vende y no tiene niveles: nada que revisar
+            filas[suc].append({"articulo_id": a, "articulo": d["articulo"], "clave": d["clave"], "unidad": unidad, "ubicacion": act[3],
+                               "semana": round(semana, 2), "semanas_venta": f["dias_con_venta"], "traspasos": n_tr, "recibido": rec,
+                               "existencia": f["existencia"], "vpd_microsip": act[4], "act": act[:3], "sug": sug, "estado": est, "_o": orden,
+                               "porque": porque + (f" {d['desglose']}" if d.get("desglose") and "Solo cajas" not in d["desglose"] else "")})
+        if cedis:
+            vistos.add((cedis, a))
+            act = niv.get((cedis, a), (0, 0, 0, "", 0))
+            if red > 0:
+                sug = _sugerir_niveles(red, NIV_CEDIS)
+                porque = (f"Entre todas las sucursales venden {red:.1f} por semana. CEDIS: mín {NIV_CEDIS[0]:g}, reorden {NIV_CEDIS[1]:g} "
+                          f"y máx {NIV_CEDIS[2]:g} semanas de venta de toda la red.")
+            else:
+                sug, porque = (0, 0, 0), "Ninguna sucursal lo vendió en el periodo."
+            est, orden = estado(act[:3], sug)
+            if orden == 9:
+                continue
+            filas["CEDIS"].append({"articulo_id": a, "articulo": d["articulo"], "clave": d["clave"], "unidad": unidad, "ubicacion": act[3],
+                                   "semana": round(red, 2), "semanas_venta": None, "traspasos": None, "recibido": None,
+                                   "existencia": d.get("cedis") or 0, "vpd_microsip": act[4], "act": act[:3], "sug": sug, "estado": est,
+                                   "_o": orden, "porque": porque})
+    # Lo que tiene niveles en Microsip y no apareció en la venta ni en traspasos
+    nom_de = {v: k for k, v in tiendas.items()}
+    if cedis:
+        nom_de[cedis] = "CEDIS"
+    for (alm, a), act in niv.items():
+        if (alm, a) in vistos or alm not in nom_de:
+            continue
+        i = info_niv.get(a) or {"nombre": f"Artículo {a}", "clave": "", "unidad": ""}
+        if a in piezas_de:
+            caja, n = piezas_de[a]
+            sug, est, orden = (0, 0, n), "Pieza suelta: se surte en cajas", 5
+            porque = f"Se surte como caja ({caja['articulo']}, {n} pzas): sus niveles van en la caja. Aquí: máximo 1 caja abierta ({n} pzas)."
+        elif a in baja:
+            sug, est, orden = (0, 0, 0), "Artículo dado de baja: bajar a 0", 4
+            porque = "El artículo está dado de baja en Microsip."
+        else:
+            sug = (0, 0, 0)
+            est, orden = estado(act[:3], sug)
+            porque = f"No se vendió ni se traspasó en {r['dias']} días."
+        if not any(act[:3]) and not sug[2]:
+            continue   # solo tiene ubicación y nada que cambiar
+        filas[nom_de[alm]].append({"articulo_id": a, "articulo": i["nombre"], "clave": i["clave"], "unidad": i.get("unidad") or "",
+                                   "ubicacion": act[3], "semana": 0, "semanas_venta": 0, "traspasos": 0, "recibido": 0,
+                                   "existencia": exis.get((alm, a), 0.0), "vpd_microsip": act[4], "act": act[:3], "sug": sug,
+                                   "estado": est, "_o": orden, "porque": porque})
+    for v in filas.values():
+        v.sort(key=lambda x: (x["_o"], -x["semana"], x["articulo"]))
+    return filas
+
+
+def niveles_excel(config, r, empresa_nombre=""):
+    from io import BytesIO
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.comments import Comment
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter as L
+    filas = niveles(config, r)
+    wb = Workbook(write_only=True)
+    A = "Arial"
+    ROJO = PatternFill("solid", fgColor="D8192F"); GRIS = PatternFill("solid", fgColor="595959")
+    AMAR = PatternFill("solid", fgColor="FFF2CC"); AZUL_F = PatternFill("solid", fgColor="DDEBF7")
+    COL_EST = {0: "F8CBAD", 1: "FCE4D6", 2: "FFE699", 3: "E2EFDA", 4: "EDEDED", 5: "DDEBF7", 8: "C6EFCE", 9: "FFFFFF"}
+    F_T = Font(name=A, size=13, bold=True); F_S = Font(name=A, size=9, color="595959"); F_C = Font(name=A, bold=True, color="FFFFFF", size=9)
+    F_N = Font(name=A, size=9); F_B = Font(name=A, size=9, bold=True)
+    AC = Alignment(horizontal="center", vertical="center", wrap_text=True); AW = Alignment(wrap_text=True, vertical="top")
+    ENT = '#,##0;-#,##0;"0"'
+
+    def c(ws, v, f=F_N, fill=None, al=None, fmt=None):
+        x = WriteOnlyCell(ws, value=v)
+        x.font = f
+        if fill is not None:
+            x.fill = fill
+        if al is not None:
+            x.alignment = al
+        if fmt:
+            x.number_format = fmt
+        return x
+
+    # Resumen
+    ws = wb.create_sheet("Resumen")
+    for i, w in enumerate([22, 14, 14, 14, 16, 16, 14, 14, 12], 1):
+        ws.column_dimensions[L(i)].width = w
+    ws.append([c(ws, "Máximos, mínimos y punto de reorden: Microsip contra lo sugerido", F_T)])
+    ws.append([c(ws, f"{empresa_nombre} · Ventas del {r['desde']} al {r['hasta']} ({r['dias']} días, sin ventas atípicas) · traspasos entre sucursales · solo lectura: no cambia nada en Microsip", F_S)])
+    ws.append([c(ws, "Cada hoja es un almacén. Columnas en gris = lo que hoy tiene Microsip; en amarillo = lo sugerido. Ordenado: primero lo que está BAJO.", F_S)])
+    ws.append([])
+    est_cols = ["BAJO: se queda sin producto", "Sin niveles en Microsip", "ALTO: inventario de más", "Tiene niveles y no se vende: bajar a 0", "Bien"]
+    ws.append([c(ws, h, F_C, ROJO, AC) for h in ["Almacén", "Artículos"] + est_cols + ["Otros"]])
+    for nom, v in filas.items():
+        cnt = {}
+        for x in v:
+            cnt[x["estado"]] = cnt.get(x["estado"], 0) + 1
+        otros = len(v) - sum(cnt.get(e, 0) for e in est_cols)
+        ws.append([c(ws, nom, F_B), c(ws, len(v), fmt=ENT)] + [c(ws, cnt.get(e, 0), fmt=ENT) for e in est_cols] + [c(ws, otros, fmt=ENT)])
+    ws.append([])
+    ws.append([c(ws, "Cómo se calcula lo sugerido", F_B)])
+    for t in [
+        "Venta por semana = venta por día hábil (los días que abrió la sucursal) × días que abre por semana, sin ventas atípicas.",
+        f"Sucursal: mínimo = {NIV_SUC[0]:g} semana de venta, punto de reorden = {NIV_SUC[1]:g} semana, máximo = {NIV_SUC[2]:g} semanas (CEDIS la resurte cada semana).",
+        f"Si pide traspasos a otras sucursales seguido (2 o más) y sí lo vende: mínimo {NIV_SUC_TRASPASO[0]:g}, reorden {NIV_SUC_TRASPASO[1]:g} y máximo {NIV_SUC_TRASPASO[2]:g} semanas, para que ya no pida prestado.",
+        f"Venta esporádica (vendió en menos de {MIN_SEMANAS_NIV} semanas del periodo): mínimo 0, reorden 0, máximo 1.",
+        "No lo vendió en el periodo: 0 / 0 / 0 (no surtirlo fijo). Tampoco se sugiere si pide traspasos y no los vende.",
+        f"CEDIS: mínimo {NIV_CEDIS[0]:g}, reorden {NIV_CEDIS[1]:g} y máximo {NIV_CEDIS[2]:g} semanas de la venta de TODA la red (surte a todas y se compra a proveedores).",
+        "Siempre: mínimo al menos 1 si se vende, reorden ≥ mínimo y máximo > reorden. Se redondea hacia arriba.",
+        "Cajas y piezas: si el producto está como caja y como pieza suelta, la venta de piezas se pasa a cajas y los niveles van en la caja; la pieza queda con máximo = 1 caja abierta.",
+        "Estado: BAJO si el máximo de Microsip es menos de 2/3 del sugerido; ALTO si es más de 1.5 veces; si no, Bien.",
+        "Columna 'Pedir con lo sugerido': si la existencia de hoy está en el punto de reorden o abajo, cuánto pedir para llegar al máximo.",
+    ]:
+        ws.append([c(ws, "• " + t, F_N)])
+
+    heads = ["Artículo", "Clave", "Unidad", "Ubicación", "Vende por semana", "Semanas con venta", "Traspasos que pidió", "Pzas por traspaso",
+             "Existencia hoy", "VPD Microsip", "Mín (Microsip)", "Reorden (Microsip)", "Máx (Microsip)",
+             "Mín sugerido", "Reorden sugerido", "Máx sugerido", "Diferencia en máx", "Pedir con lo sugerido", "Estado", "Por qué"]
+    anchos = [42, 13, 11, 10, 9, 9, 9, 9, 9, 8, 9, 9, 9, 9, 9, 9, 10, 10, 26, 70]
+    for nom, v in filas.items():
+        ws = wb.create_sheet(_corto(nom)[:31] or "Almacén")
+        for i, w in enumerate(anchos, 1):
+            ws.column_dimensions[L(i)].width = w
+        ws.freeze_panes = "B5"
+        ws.auto_filter.ref = f"A4:{L(len(heads))}{4 + max(len(v), 1)}"
+        ws.append([c(ws, f"Máximos y mínimos · {nom}", F_T)])
+        ws.append([c(ws, f"{empresa_nombre} · Ventas del {r['desde']} al {r['hasta']} ({r['dias']} días) · {len(v)} artículos", F_S)])
+        ws.append([c(ws, "Gris = Microsip hoy · Amarillo = sugerido · 'Diferencia en máx' = sugerido − Microsip (positivo: subirlo).", F_S)])
+        ws.append([c(ws, h, F_C, GRIS if 10 <= k <= 12 else (ROJO if k < 10 or k > 15 else PatternFill("solid", fgColor="BF8F00")), AC)
+                   for k, h in enumerate(heads)])
+        n = 5
+        for x in v:
+            fe = PatternFill("solid", fgColor=COL_EST.get(x["_o"], "FFFFFF"))
+            ws.append([c(ws, x["articulo"], F_B), c(ws, x["clave"]), c(ws, x["unidad"]), c(ws, x["ubicacion"] or None),
+                       c(ws, x["semana"], fmt="0.0"), c(ws, x["semanas_venta"]), c(ws, x["traspasos"] or None), c(ws, x["recibido"] or None, fmt=ENT),
+                       c(ws, round(x["existencia"], 1), fmt="#,##0.#"), c(ws, round(x["vpd_microsip"], 3) or None, fmt="0.000"),
+                       c(ws, x["act"][0], fill=AZUL_F, fmt=ENT), c(ws, x["act"][1], fill=AZUL_F, fmt=ENT), c(ws, x["act"][2], fill=AZUL_F, fmt=ENT),
+                       c(ws, x["sug"][0], F_B, AMAR, fmt=ENT), c(ws, x["sug"][1], F_B, AMAR, fmt=ENT), c(ws, x["sug"][2], F_B, AMAR, fmt=ENT),
+                       c(ws, f"=P{n}-M{n}", fmt='+#,##0;-#,##0;"0"'),
+                       c(ws, f"=IF(AND(P{n}>0,I{n}<=O{n}),P{n}-ROUNDDOWN(I{n},0),0)", fmt=ENT),
+                       c(ws, x["estado"], F_B, fe, AW), c(ws, x["porque"], al=AW)])
+            n += 1
+        if not v:
+            ws.append([c(ws, "Sin artículos.")])
+    try:
+        from openpyxl.workbook.properties import CalcProperties
+        wb.calculation = CalcProperties(fullCalcOnLoad=True)
+    except Exception:
+        pass
+    out = BytesIO(); wb.save(out)
+    return out.getvalue()

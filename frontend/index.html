@@ -3330,6 +3330,7 @@ async function abrirSurtido(contenedor) {
       <button class="secondary" onclick="descargarSurtido('excel', this)">⬇️ Excel</button>
       <button class="secondary" onclick="descargarSurtido('pdf', this)">⬇️ PDF</button>
       <button class="secondary" onclick="descargarSurtido('reparto-excel', this)" title="Breve: cuánto hay en CEDIS, cuánto va a cada sucursal y cuánto se queda">⬇️ Reparto (Excel)</button>
+      <button class="secondary" onclick="descargarSurtido('niveles-excel', this)" title="Máximo, mínimo y reorden de Microsip en cada sucursal contra lo sugerido por su venta y traspasos (usa 'Ventas de' y las sucursales marcadas)">⬇️ Máx / mín (Excel)</button>
       <button class="secondary" onclick="abrirCajasPiezas()" title="Productos que están como caja y como pieza suelta: se piden en cajas completas">📦 Cajas y piezas</button>
       <button class="secondary" onclick="abrirLigarAlmacenes()" title="Para el botón 'Mi pedido' de los encargados: qué almacén de Microsip es el de cada sucursal">🔗 Almacén de cada sucursal</button>
     </div>
@@ -3496,7 +3497,7 @@ async function descargarSurtido(formato, btn, marca) {
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement('a');
       const ext = formato.endsWith('excel') ? 'xlsx' : 'pdf';
-      const nom = formato.startsWith('ordenes') ? `ordenes_compra_${(marca || 'por_marca').replace(/[^A-Za-z0-9]+/g, '_')}` : formato === 'reparto-excel' ? 'reparto_cedis_sucursales' : formato.startsWith('pedido') ? `pedido_${(SUR.pedSuc || 'todas').replace(/[^A-Za-z0-9]+/g, '_')}` : 'sugerencia_compras_traspasos';
+      const nom = formato.startsWith('ordenes') ? `ordenes_compra_${(marca || 'por_marca').replace(/[^A-Za-z0-9]+/g, '_')}` : formato === 'reparto-excel' ? 'reparto_cedis_sucursales' : formato === 'niveles-excel' ? 'maximos_minimos' : formato.startsWith('pedido') ? `pedido_${(SUR.pedSuc || 'todas').replace(/[^A-Za-z0-9]+/g, '_')}` : 'sugerencia_compras_traspasos';
       a.href = url; a.download = `${nom}.${ext}`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
