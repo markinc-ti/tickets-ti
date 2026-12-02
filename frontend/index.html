@@ -11150,7 +11150,7 @@ async function renderIncidenciasRH() {
             <td style="display:flex; gap:6px;">
               ${(i.estado === 'propuesta_empleado' && i.usuario_id === SESION.usuario.id) ? `<button class="primary" style="padding:5px 10px; font-size:11px;" onclick="abrirResponderPropuestaDiaSinGoce(${i.id}, ${i.horas})">Responder</button>` : ''}
               <button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirDetalleIncidenciaRH(${i.id})">Ver</button>
-              <button class="secondary" style="padding:5px 10px; font-size:11px;" title="Formato PDF media carta (sin motivo)" onclick="descargarFormatoSolicitud('/api/rh/incidencias/${i.id}/pdf', 'Permiso_PER-${i.id}', this)">📄</button>
+              ${['aprobada', 'pagada'].includes(i.estado) ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Formato PDF media carta (sin motivo)" onclick="descargarFormatoSolicitud('/api/rh/incidencias/${i.id}/pdf', 'Permiso_PER-${i.id}', this)">📄</button>` : ''}
             </td>
           </tr>
         `).join('') || '<tr><td colspan="8" class="empty-col">— sin incidencias —</td></tr>'}
@@ -11857,7 +11857,8 @@ async function crearIncidenciaRHUI(boton) {
       cerrarModal();
       await renderIncidenciasRH();
       mostrarExito('Incidencia registrada exitosamente');
-      if (nueva && nueva.id) avisoFormatoSolicitud(`/api/rh/incidencias/${nueva.id}/pdf`, `Permiso_PER-${nueva.id}`, 'Tu permiso se envió.');
+      // El formato PDF solo cuando ya está aprobada (RH la registra aprobada de inmediato).
+      if (nueva && nueva.id && nueva.aprobada_de_inmediato) avisoFormatoSolicitud(`/api/rh/incidencias/${nueva.id}/pdf`, `Permiso_PER-${nueva.id}`, 'Incidencia registrada y aprobada.');
     } catch (e) {
       document.getElementById('rhError').textContent = e.message;
     }
@@ -24945,13 +24946,16 @@ async function abrirMisVacaciones(nuevaId) {
     const sa = datos.saldo_ajustado;
     const s = sa || datos.saldo;
     const esPrueba = datos.tipo === 'prueba';
-    const pdfMio = r => `<button class="secondary" style="padding:3px 8px; font-size:11px;" title="Formato PDF media carta" onclick="descargarFormatoSolicitud('/api/mis-vacaciones/solicitudes/${r.id}/pdf', 'Vacaciones_${r.fecha_inicio}', this)">📄 PDF</button>`;
+    // El formato PDF solo cuando RH ya aprobó; cancelar: pendientes, o aprobadas que todavía no empiezan.
+    const pdfMio = r => r.estado === 'aprobada' ? `<button class="secondary" style="padding:3px 8px; font-size:11px;" title="Formato PDF media carta" onclick="descargarFormatoSolicitud('/api/mis-vacaciones/solicitudes/${r.id}/pdf', 'Vacaciones_${r.fecha_inicio}', this)">📄 PDF</button>` : '';
+    const hoyMv = new Date().toLocaleDateString('sv-SE');
+    const cancelarMio = r => (r.pedida_por_mi !== false && (r.estado === 'pendiente' || (r.estado === 'aprobada' && String(r.fecha_inicio).slice(0, 10) > hoyMv)))
+      ? `<button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="cancelarMiSolicitudVacacionesUI(${r.id}, this, '${r.estado}')">Cancelar</button>` : '';
     document.getElementById('modalContent').innerHTML = `
       <button class="close-btn" onclick="cerrarModal()">cerrar</button>
       <h2>🏖️ Mis vacaciones</h2>
-      ${nuevaId ? `<div class="card" style="background:rgba(26,127,55,0.1); margin:8px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-        <div style="flex:1; min-width:180px; font-size:13px;"><b>✅ Solicitud enviada.</b> Baja el formato en PDF para compartirlo (no lleva el motivo).</div>
-        <button class="primary" onclick="descargarFormatoSolicitud('/api/mis-vacaciones/solicitudes/${nuevaId}/pdf', 'Vacaciones_${nuevaId}', this)">📄 Descargar PDF</button></div>` : ''}
+      ${nuevaId ? `<div class="card" style="background:rgba(26,127,55,0.1); margin:8px 0; font-size:13px;">
+        <b>✅ Solicitud enviada.</b> Cuando RH la apruebe podrás bajar el formato en PDF para compartirlo.</div>` : ''}
       ${sa ? `<p style="font-size:11px; color:var(--muted);">${rhSinMicrosip() ? 'Calculadas por ley con tu fecha de ingreso.' : 'Tu antigüedad se corrigió en esta app — estos números ya son los correctos, no los de Microsip.'}</p>` : ''}
       <div style="display:flex; gap:16px; flex-wrap:wrap; margin:10px 0;">
         <div class="card" style="flex:1; min-width:120px; text-align:center;">
@@ -24980,7 +24984,7 @@ async function abrirMisVacaciones(nuevaId) {
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:16px;">Ya pedidas desde la app</label>
           <table class="users">
             <thead><tr><th>Fecha</th><th>Días</th><th>Nota</th><th>Estado</th><th></th></tr></thead>
-            <tbody>${sa.registros_app.map(r => `<tr><td>${r.fecha_inicio}</td><td>${r.dias}</td><td>${r.descripcion ? escapeHtml(r.descripcion) : '—'}</td><td>${{pendiente:'⏳ Pendiente', aprobada:'✅ Aprobada', rechazada:'❌ Rechazada'}[r.estado] || escapeHtml(r.estado)}</td><td>${pdfMio(r)}</td></tr>`).join('')}</tbody>
+            <tbody>${sa.registros_app.map(r => `<tr><td>${r.fecha_inicio}</td><td>${r.dias}</td><td>${r.descripcion ? escapeHtml(r.descripcion) : '—'}</td><td>${{pendiente:'⏳ Pendiente', aprobada:'✅ Aprobada', rechazada:'❌ Rechazada', cancelada:'Cancelada'}[r.estado] || escapeHtml(r.estado)}</td><td style="display:flex; gap:4px;">${cancelarMio(r)}${pdfMio(r)}</td></tr>`).join('')}</tbody>
           </table>
         ` : ''}
       ` : `
@@ -25004,7 +25008,7 @@ async function abrirMisVacaciones(nuevaId) {
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:16px;">Mis solicitudes</label>
           <table class="users">
             <thead><tr><th>Desde</th><th>Días</th><th>Nota</th><th>Estado</th><th></th></tr></thead>
-            <tbody>${datos.solicitudes.map(r => `<tr><td>${r.fecha_inicio}${r.fecha_regreso ? `<div style="font-size:10px; color:var(--muted);">al ${r.fecha_fin} · regresas ${r.fecha_regreso}</div>` : ''}</td><td>${r.dias}</td><td>${r.descripcion ? escapeHtml(r.descripcion) : '—'}${r.respuesta_admin ? `<div style="font-size:11px; color:var(--muted);">RH: ${escapeHtml(r.respuesta_admin)}</div>` : ''}</td><td>${{pendiente:'⏳ Pendiente', aprobada:'✅ Aprobada', rechazada:'❌ Rechazada', cancelada:'Cancelada'}[r.estado] || escapeHtml(r.estado)}</td><td style="display:flex; gap:4px;">${r.estado === 'pendiente' && r.pedida_por_mi !== false ? `<button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="cancelarMiSolicitudVacacionesUI(${r.id}, this)">Cancelar</button>` : ''}${r.estado !== 'cancelada' ? pdfMio(r) : ''}</td></tr>`).join('')}</tbody>
+            <tbody>${datos.solicitudes.map(r => `<tr><td>${r.fecha_inicio}${r.fecha_regreso ? `<div style="font-size:10px; color:var(--muted);">al ${r.fecha_fin} · regresas ${r.fecha_regreso}</div>` : ''}</td><td>${r.dias}</td><td>${r.descripcion ? escapeHtml(r.descripcion) : '—'}${r.respuesta_admin ? `<div style="font-size:11px; color:var(--muted);">RH: ${escapeHtml(r.respuesta_admin)}</div>` : ''}</td><td>${{pendiente:'⏳ Pendiente', aprobada:'✅ Aprobada', rechazada:'❌ Rechazada', cancelada:'Cancelada'}[r.estado] || escapeHtml(r.estado)}</td><td style="display:flex; gap:4px;">${cancelarMio(r)}${pdfMio(r)}</td></tr>`).join('')}</tbody>
           </table>` : ''}
       `}
     `;
@@ -25107,10 +25111,16 @@ function _mvPrevia() {
   }, 250);
 }
 
-async function cancelarMiSolicitudVacacionesUI(id, btn) {
-  if (!confirm('¿Cancelar esta solicitud de vacaciones?')) return;
+async function cancelarMiSolicitudVacacionesUI(id, btn, estado) {
+  let motivo = null;
+  if (estado === 'aprobada') {
+    motivo = prompt('Estas vacaciones ya están aprobadas. Al cancelarlas se quitan de Microsip, tus días regresan y se le avisa a RH.\n\nMotivo (opcional):', '');
+    if (motivo === null) return;
+  } else if (!confirm('¿Cancelar esta solicitud de vacaciones?')) return;
   await conBloqueoDeBoton(btn, async () => {
-    try { await api(`/api/mis-vacaciones/solicitudes/${id}/cancelar`, { method: 'POST' }); } catch (e) { alert(e.message); }
+    try {
+      await api(`/api/mis-vacaciones/solicitudes/${id}/cancelar`, { method: 'POST', body: JSON.stringify({ motivo: (motivo || '').trim() || null }) });
+    } catch (e) { alert(e.message); }
     await abrirMisVacaciones();
   });
 }

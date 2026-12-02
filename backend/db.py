@@ -12550,6 +12550,24 @@ def cancelar_vacacion_borrada_en_microsip(solicitud_id):
     return ok
 
 
+def cancelar_vacacion_por_persona(tabla, registro_id, usuario_id, motivo, estados=("pendiente",)):
+    """La persona cancela SUS vacaciones. tabla: 'microsip' | 'ajuste'. Queda quién y por qué,
+    igual que cuando cancela RH (estado_antes_cancelar, cancelada_por_id, motivo_cancelacion)."""
+    nombre = "vacaciones_microsip_solicitudes" if tabla == "microsip" else "vacaciones_ajuste_usuario"
+    texto = f"Cancelada por la persona{': ' + motivo if motivo else ''}"
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"""UPDATE {nombre} SET estado_antes_cancelar = estado, estado = 'cancelada', cancelada_por_id = %s,
+                           cancelada_en = %s, motivo_cancelacion = %s, respuesta_admin = %s
+                    WHERE id = %s AND usuario_id = %s AND estado IN ({','.join(['%s'] * len(estados))})""",
+                (usuario_id, ahora().isoformat(timespec="seconds"), motivo or "Cancelada por la persona", texto,
+                 registro_id, usuario_id, *estados))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
+
+
 def cancelar_solicitud_vacaciones_microsip(solicitud_id, usuario_id):
     conn = get_connection()
     cur = conn.cursor()

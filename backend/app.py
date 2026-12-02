@@ -6142,15 +6142,103 @@ def _solicitar_vacaciones_microsip(usuario, persona, payload):
     return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente", "tipo": "microsip"}
 
 
+class CancelarMiVacacionIn(BaseModel):
+    motivo: Optional[str] = Field(default=None, max_length=500)
+
+
+def _tipo_mis_vacaciones(empresa_id, usuario_id):
+    """Por qué vía van las vacaciones de esta persona: prueba, ajuste o microsip."""
+    if db.empleado_prueba_activo_de_usuario(empresa_id, usuario_id):
+        return "prueba"
+    persona = db.obtener_usuario_por_id(empresa_id, usuario_id) or {}
+    return "ajuste" if persona.get("fecha_ingreso_ajustada") else "microsip"
+
+
+def _config_escritura_de_base(empresa_id, base):
+    """Conexión de escritura a la base donde quedó la vacación (real o pruebas), sin
+    importar en qué base esté quien hace la petición."""
+    if base not in ("real", "pruebas"):
+        return _config_escritura_o_error(empresa_id)
+    tok = db.MICROSIP_CTX.set(None)
+    try:
+        cfg = _config_escritura_o_error(empresa_id)
+    finally:
+        db.MICROSIP_CTX.reset(tok)
+    if base == "pruebas":
+        p = db.config_microsip_pruebas(empresa_id, cfg)
+        if not p:
+            raise HTTPException(status_code=400, detail="Se registró en la base de pruebas, que ya no está configurada. Pídele a RH que la cancele.")
+        p["_pruebas"] = True
+        return p
+    return cfg
+
+
+def _avisar_rh_vacacion_cancelada_por_persona(usuario, fecha_inicio, dias, motivo, estaba):
+    try:
+        avisos.avisar_seguro(db.ids_usuarios_con_permiso(usuario["empresa_id"], "acceso_datos_empleado_rh", incluir_admin=False),
+                             "🏖️ Vacaciones canceladas",
+                             (f"{usuario.get('nombre', '')} canceló sus vacaciones {'ya aprobadas' if estaba == 'aprobada' else 'pendientes'}: "
+                              f"{float(dias or 0):g} día(s) desde el {str(fecha_inicio)[:10]}" + (f". Motivo: {motivo}" if motivo else ""))[:300],
+                             modulo="rh", extra={"pantalla": "vacaciones_rh"}, excluir=[usuario["id"]])
+    except Exception as e:
+        print(f"[avisos] vacación cancelada por la persona: {e}")
+
+
 @app.post("/api/mis-vacaciones/solicitudes/{solicitud_id}/cancelar")
-def api_cancelar_mi_solicitud_vacaciones(solicitud_id: int, usuario: dict = Depends(requiere_empresa)):
-    if db.empleado_prueba_activo_de_usuario(usuario["empresa_id"], usuario["id"]):
-        if not db.cancelar_vacacion_prueba_usuario(solicitud_id, usuario["id"]):
-            raise HTTPException(status_code=400, detail="Solo puedes cancelar tus solicitudes que siguen pendientes.")
-        return {"ok": True}
-    if not db.cancelar_solicitud_vacaciones_microsip(solicitud_id, usuario["id"]):
-        raise HTTPException(status_code=400, detail="Solo puedes cancelar tus solicitudes que siguen pendientes.")
-    return {"ok": True}
+def api_cancelar_mi_solicitud_vacaciones(solicitud_id: int, payload: Optional[CancelarMiVacacionIn] = None,
+                                        usuario: dict = Depends(requiere_empresa)):
+    """La persona cancela sus vacaciones: las pendientes siempre, y las aprobadas mientras no
+    hayan empezado (si estaban en Microsip, se borran de allá y los días regresan). Se avisa a RH."""
+    eid, yo = usuario["empresa_id"], usuario["id"]
+    motivo = ((payload.motivo if payload else None) or "").strip() or None
+    tipo = _tipo_mis_vacaciones(eid, yo)
+    hoy = db.ahora().date().isoformat()
+    if tipo == "prueba":
+        v = db.obtener_vacacion_prueba(eid, solicitud_id)
+        if not v or v.get("usuario_id") != yo:
+            raise HTTPException(status_code=404, detail="Solicitud no encontrada")
+        if v.get("solicitado_por_id") != yo:
+            raise HTTPException(status_code=400, detail="Esta la capturó RH: pídele a RH que la cancele.")
+    elif tipo == "ajuste":
+        v = db.obtener_vacacion_ajuste_usuario(solicitud_id)
+        if not v or v.get("usuario_id") != yo:
+            raise HTTPException(status_code=404, detail="Solicitud no encontrada")
+    else:
+        v = db.obtener_solicitud_vacaciones_microsip(eid, solicitud_id)
+        if not v or v.get("usuario_id") != yo:
+            raise HTTPException(status_code=404, detail="Solicitud no encontrada")
+    estado = v.get("estado")
+    if estado not in ("pendiente", "aprobada"):
+        raise HTTPException(status_code=400, detail="Solo puedes cancelar vacaciones pendientes o aprobadas.")
+    if estado == "aprobada" and str(v.get("fecha_inicio") or "")[:10] <= hoy:
+        raise HTTPException(status_code=400, detail="Estas vacaciones ya empezaron o ya pasaron: pídele a RH que las cancele.")
+
+    resultado = None
+    if tipo == "microsip" and estado == "aprobada" and v.get("microsip_vacacion_id"):
+        cfg = _config_escritura_de_base(eid, v.get("microsip_base"))
+        try:
+            resultado = microsip_vacaciones.cancelar_vacacion(cfg, numero_empleado=v.get("numero_empleado"),
+                                                              vacacion_id=v["microsip_vacacion_id"], dias=v["dias"] or 0,
+                                                              usuario=cfg.get("rh_vac_microsip_usuario"))
+        except microsip_escritura.ErrorMicrosip as e:
+            if "ya no existe en Microsip" in str(e):
+                resultado = {"ya_no_existia": True}
+            else:
+                raise HTTPException(status_code=400, detail=f"Microsip no dejó cancelarla — {e}")
+        except HTTPException:
+            raise
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"No se pudo conectar con Microsip: {e}")
+
+    if tipo == "prueba":
+        ok = db.resolver_vacacion_prueba(solicitud_id, yo, "cancelada",
+                                         f"Cancelada por la persona{': ' + motivo if motivo else ''}", estados_desde=(estado,))
+    else:
+        ok = db.cancelar_vacacion_por_persona(tipo, solicitud_id, yo, motivo, estados=(estado,))
+    if not ok:
+        raise HTTPException(status_code=409, detail="Esta solicitud ya cambió; recarga la pantalla.")
+    _avisar_rh_vacacion_cancelada_por_persona(usuario, v.get("fecha_inicio"), v.get("dias"), motivo, estado)
+    return {"ok": True, "estaba": estado, "microsip": resultado}
 
 
 class ResolverVacacionPruebaIn(BaseModel):
@@ -6303,16 +6391,12 @@ def _vacacion_para_pdf(empresa_id, tipo, vacacion_id):
 def api_pdf_mi_solicitud_vacaciones(solicitud_id: int, usuario: dict = Depends(requiere_empresa)):
     """El formato de MI solicitud: busca en la vía que me toca (prueba, ajuste o Microsip)."""
     eid = usuario["empresa_id"]
-    persona = db.obtener_usuario_por_id(eid, usuario["id"]) or {}
-    if db.empleado_prueba_activo_de_usuario(eid, usuario["id"]):
-        tipo = "prueba"
-    elif persona.get("fecha_ingreso_ajustada"):
-        tipo = "ajuste"
-    else:
-        tipo = "microsip"
+    tipo = _tipo_mis_vacaciones(eid, usuario["id"])
     v = _vacacion_para_pdf(eid, tipo, solicitud_id)
     if not v or v.get("usuario_id") != usuario["id"]:
         raise HTTPException(status_code=404, detail="Solicitud no encontrada")
+    if v.get("estado") != "aprobada":
+        raise HTTPException(status_code=400, detail="El formato se puede enviar hasta que RH apruebe tus vacaciones.")
     return _pdf_vacacion(eid, tipo, v)
 
 
@@ -6329,6 +6413,9 @@ def api_pdf_vacacion_rh(tipo: str, vacacion_id: int, usuario: dict = Depends(req
 @app.get("/api/rh/incidencias/{incidencia_id}/pdf")
 def api_pdf_incidencia_rh(incidencia_id: int, usuario: dict = Depends(requiere_empresa)):
     i = api_detalle_incidencia_rh(incidencia_id, usuario)  # mismos permisos que ver el detalle
+    if i.get("estado") not in ("aprobada", "pagada"):
+        # El formato es para mandarlo por WhatsApp ya autorizado; antes no.
+        raise HTTPException(status_code=400, detail="El formato se puede enviar hasta que la incidencia esté aprobada.")
     eid = usuario["empresa_id"]
     jefe = db.datos_formato_usuario(eid, i["firma_encargado_por_id"]) if i.get("firma_encargado_por_id") else {}
     return _pdf_solicitud(eid, "SOLICITUD DE PERMISO", f"PER-{int(i['id']):05d}", i.get("creado_en"),
