@@ -5957,9 +5957,87 @@ def api_mis_vacaciones(usuario: dict = Depends(requiere_empresa)):
 
 
 class SolicitudVacacionAjuste(BaseModel):
-    fecha_inicio: str
-    dias: float = Field(gt=0)
+    # Tres formas de pedir (2 dic 2026): primer día + días (como antes), un RANGO (fecha_inicio a fecha_fin)
+    # o días SUELTOS (fechas). Siempre días completos; domingos, festivos y asuetos no cuentan.
+    fecha_inicio: Optional[str] = None
+    dias: Optional[float] = Field(default=None, gt=0)
+    fecha_fin: Optional[str] = None
+    fechas: Optional[List[str]] = None
     descripcion: Optional[str] = None
+
+
+def _nombre_descanso(d):
+    return "domingo" if d.weekday() == 6 else f"día festivo ({calendario_laboral.festivos(d.year)[d]})"
+
+
+def _dias_de_vacaciones(payload):
+    """Días que se piden → (fechas laborables, tramos [(inicio, n_dias)]). Un tramo = días laborables seguidos.
+    Días completos: no hay medios días."""
+    hoy = db.ahora().date()
+
+    def f(x):
+        try:
+            return date.fromisoformat(str(x)[:10])
+        except ValueError:
+            raise HTTPException(status_code=400, detail=f"Fecha inválida: {x}")
+    if payload.fechas:
+        fechas = sorted({f(x) for x in payload.fechas})
+        for d in fechas:
+            if calendario_laboral.es_descanso(d):
+                raise HTTPException(status_code=400, detail=f"El {d.strftime('%d/%m/%Y')} es {_nombre_descanso(d)}: no se pide (no cuenta como vacaciones).")
+    elif payload.fecha_inicio and payload.fecha_fin:
+        ini, fin = f(payload.fecha_inicio), f(payload.fecha_fin)
+        if fin < ini:
+            raise HTTPException(status_code=400, detail="El último día es antes que el primero.")
+        if (fin - ini).days > 120:
+            raise HTTPException(status_code=400, detail="El rango es demasiado largo.")
+        fechas = [ini + timedelta(days=i) for i in range((fin - ini).days + 1)]
+        fechas = [d for d in fechas if not calendario_laboral.es_descanso(d)]
+        if not fechas:
+            raise HTTPException(status_code=400, detail="En ese rango no hay días laborables (solo domingos o festivos).")
+    elif payload.fecha_inicio and payload.dias:
+        if payload.dias != int(payload.dias):
+            raise HTTPException(status_code=400, detail="Las vacaciones son por días completos (sin medios días).")
+        ini = f(payload.fecha_inicio)
+        if calendario_laboral.es_descanso(ini):
+            raise HTTPException(status_code=400, detail=f"El {ini.strftime('%d/%m/%Y')} es {_nombre_descanso(ini)}: elige como inicio un día laborable.")
+        fechas = calendario_laboral.rango_laboral(ini, int(payload.dias))[0]
+    else:
+        raise HTTPException(status_code=400, detail="Elige el rango de fechas o los días que quieres.")
+    if fechas[0] < hoy:
+        raise HTTPException(status_code=400, detail=f"El {fechas[0].strftime('%d/%m/%Y')} ya pasó.")
+    if len(fechas) > 60:
+        raise HTTPException(status_code=400, detail="Son demasiados días en una sola solicitud.")
+    tramos = []
+    for d in fechas:
+        if tramos:
+            sig = tramos[-1][1] + timedelta(days=1)
+            while calendario_laboral.es_descanso(sig):
+                sig += timedelta(days=1)
+            if d == sig:      # sigue el tramo (aunque en medio haya un domingo o festivo)
+                tramos[-1][1] = d; tramos[-1][2] += 1
+                continue
+        tramos.append([d, d, 1])
+    return fechas, [(t[0], t[2]) for t in tramos]
+
+
+def _texto_tramo(descripcion, i, n, ini, dias):
+    if n == 1:
+        return descripcion
+    parte = f"Parte {i + 1} de {n} de la misma solicitud"
+    return f"{descripcion} - {parte}" if descripcion else parte
+
+
+@app.post("/api/mis-vacaciones/calcular")
+def api_calcular_mis_vacaciones(payload: SolicitudVacacionAjuste, usuario: dict = Depends(requiere_empresa)):
+    """Vista previa: cuántos días cuentan, qué se brinca (domingos, festivos) y cuándo regresas. No guarda nada."""
+    fechas, tramos = _dias_de_vacaciones(payload)
+    out = []
+    for ini, n in tramos:
+        _, fin, regreso, brincados = calendario_laboral.rango_laboral(ini, n)
+        out.append({"desde": ini.isoformat(), "hasta": fin.isoformat(), "dias": n, "regreso": regreso.isoformat(),
+                    "brincados": [{"fecha": d.isoformat(), "motivo": m} for d, m in brincados]})
+    return {"dias": len(fechas), "fechas": [d.isoformat() for d in fechas], "tramos": out}
 
 
 @app.post("/api/mis-vacaciones/solicitar")
@@ -5991,12 +6069,15 @@ def api_solicitar_vacacion_ajuste(payload: SolicitudVacacionAjuste, usuario: dic
                     dias_consumidos_microsip = sum(p["dias_consumidos"] for p in periodos)
             except Exception:
                 pass  # si Microsip no responde, seguimos con 0 de consumido ahí — mejor pecar de permisivo que bloquear la solicitud
+    fechas, tramos = _dias_de_vacaciones(payload)
+    total = float(len(fechas))
     saldo = _saldo_vacaciones_ajustado(persona, dias_consumidos_microsip)
-    if payload.dias > saldo["dias_disponibles"]:
-        raise HTTPException(status_code=400, detail=f"No tienes suficientes días disponibles (te quedan {saldo['dias_disponibles']:g}, pediste {payload.dias:g})")
-    nuevo_id = db.solicitar_vacacion_ajuste_usuario(usuario["id"], payload.fecha_inicio, payload.dias, payload.descripcion)
-    _avisar_vacaciones_rh(usuario, payload.fecha_inicio, payload.dias)
-    return {"id": nuevo_id, "estado": "pendiente"}
+    if total > saldo["dias_disponibles"]:
+        raise HTTPException(status_code=400, detail=f"No tienes suficientes días disponibles (te quedan {saldo['dias_disponibles']:g}, pediste {total:g})")
+    ids = [db.solicitar_vacacion_ajuste_usuario(usuario["id"], ini.isoformat(), float(n), _texto_tramo(payload.descripcion, i, len(tramos), ini, n))
+           for i, (ini, n) in enumerate(tramos)]
+    _avisar_vacaciones_rh(usuario, fechas[0].isoformat(), total)
+    return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente"}
 
 
 # ---- Vacaciones de Microsip pedidas desde la app ----
@@ -6035,14 +6116,8 @@ def _solicitar_vacaciones_microsip(usuario, persona, payload):
         raise HTTPException(status_code=403, detail="Pedir vacaciones desde la app todavía no está activado — pídelas con RH.")
     if not persona.get("numero_empleado"):
         raise HTTPException(status_code=400, detail="No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil.")
-    try:
-        inicio = date.fromisoformat(payload.fecha_inicio[:10])
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Fecha inválida")
-    if inicio < db.ahora().date():
-        raise HTTPException(status_code=400, detail="La fecha de inicio ya pasó.")
-    if payload.dias * 2 != int(payload.dias * 2):
-        raise HTTPException(status_code=400, detail="Los días van enteros o medios (ej. 1, 1.5, 2).")
+    fechas, tramos = _dias_de_vacaciones(payload)
+    inicio, total = fechas[0], float(len(fechas))
     config = db.obtener_config_microsip(usuario["empresa_id"])
     try:
         emp = microsip.obtener_empleado_por_numero(config, persona["numero_empleado"])
@@ -6055,12 +6130,14 @@ def _solicitar_vacaciones_microsip(usuario, persona, payload):
         raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
     disponibles = _dias_vigentes_microsip(periodos, max(inicio, db.ahora().date()))
     pendientes = sum(s["dias"] or 0 for s in db.listar_solicitudes_vacaciones_microsip(usuario["empresa_id"], usuario["id"], "pendiente"))
-    if payload.dias > disponibles - pendientes + 1e-6:
+    if total > disponibles - pendientes + 1e-6:
         raise HTTPException(status_code=400, detail=f"No tienes suficientes días: te quedan {max(disponibles - pendientes, 0):g}"
-                                                    f"{f' (y {pendientes:g} ya pedidos esperando a RH)' if pendientes else ''}, pediste {payload.dias:g}.")
-    nuevo = db.crear_solicitud_vacaciones_microsip(usuario["empresa_id"], usuario["id"], inicio, payload.dias, _limpio(payload.descripcion))
-    _avisar_vacaciones_rh(usuario, inicio, payload.dias)
-    return {"id": nuevo, "estado": "pendiente", "tipo": "microsip"}
+                                                    f"{f' (y {pendientes:g} ya pedidos esperando a RH)' if pendientes else ''}, pediste {total:g}.")
+    desc = _limpio(payload.descripcion)
+    ids = [db.crear_solicitud_vacaciones_microsip(usuario["empresa_id"], usuario["id"], ini, float(n), _texto_tramo(desc, i, len(tramos), ini, n))
+           for i, (ini, n) in enumerate(tramos)]
+    _avisar_vacaciones_rh(usuario, inicio, total)
+    return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente", "tipo": "microsip"}
 
 
 @app.post("/api/mis-vacaciones/solicitudes/{solicitud_id}/cancelar")
@@ -6122,26 +6199,19 @@ def _mis_vacaciones_prueba(usuario, prueba):
 
 
 def _solicitar_vacaciones_prueba(usuario, prueba, payload):
-    try:
-        inicio = date.fromisoformat(payload.fecha_inicio[:10])
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Fecha inválida")
-    if inicio < db.ahora().date():
-        raise HTTPException(status_code=400, detail="La fecha de inicio ya pasó.")
-    if payload.dias * 2 != int(payload.dias * 2):
-        raise HTTPException(status_code=400, detail="Los días van enteros o medios (ej. 1, 1.5, 2).")
-    if calendario_laboral.es_descanso(inicio):
-        motivo = "domingo" if inicio.weekday() == 6 else f"día festivo ({calendario_laboral.festivos(inicio.year)[inicio]})"
-        raise HTTPException(status_code=400, detail=f"El {inicio.strftime('%d/%m/%Y')} es {motivo}: elige como inicio un día laborable.")
+    fechas, tramos = _dias_de_vacaciones(payload)
+    inicio, total = fechas[0], float(len(fechas))
     emp = _con_saldo_lft(db.obtener_empleado_prueba(usuario["empresa_id"], prueba["id"]))
     s = emp["saldo_vacaciones_lft"]
-    if payload.dias > s["dias_disponibles"] + 1e-6:
+    if total > s["dias_disponibles"] + 1e-6:
         pend = s["dias_pendientes"]
         extra = f" (y {pend:g} ya pedidos esperando a RH)" if pend else ""
-        raise HTTPException(status_code=400, detail=f"No tienes suficientes días: te quedan {max(s['dias_disponibles'], 0):g}{extra}, pediste {payload.dias:g}.")
-    nuevo = db.solicitar_vacacion_empleado_prueba(prueba["id"], usuario["id"], inicio, payload.dias, _limpio(payload.descripcion))
-    _avisar_vacaciones_rh(usuario, inicio, payload.dias)
-    return {"id": nuevo, "estado": "pendiente", "tipo": "prueba"}
+        raise HTTPException(status_code=400, detail=f"No tienes suficientes días: te quedan {max(s['dias_disponibles'], 0):g}{extra}, pediste {total:g}.")
+    desc = _limpio(payload.descripcion)
+    ids = [db.solicitar_vacacion_empleado_prueba(prueba["id"], usuario["id"], ini, float(n), _texto_tramo(desc, i, len(tramos), ini, n))
+           for i, (ini, n) in enumerate(tramos)]
+    _avisar_vacaciones_rh(usuario, inicio, total)
+    return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente", "tipo": "prueba"}
 
 
 @app.get("/api/rh/vacaciones-prueba")

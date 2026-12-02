@@ -101,13 +101,19 @@ def _registrar(esq, empleado_id, fecha_inicio, dias, descripcion, estatus=None, 
                "DESCRIPCION": mse._txt(descripcion, 200)}
     if "ESTATUS" in cols:
         valores["ESTATUS"] = estatus or (plantilla.get("ESTATUS") or "").strip() or None
-    fin = _fecha_final(inicio, dias)
+    # Último día y regreso brincando domingos, festivos y asuetos (el mismo calendario con que se pidieron)
+    try:
+        import calendario_laboral
+        _, fin, regreso, _ = calendario_laboral.rango_laboral(inicio, dias)
+    except Exception:
+        fin = _fecha_final(inicio, dias)
+        regreso = _fecha_final(fin + timedelta(days=1), 1)
     for c in ("FECHA_FINAL", "FECHA_FIN"):
         if c in cols:
             valores[c] = fin
     for c in ("FECHA_REGRESO", "FECHA_REINGRESO"):
         if c in cols:
-            valores[c] = _fecha_final(fin + timedelta(days=1), 1)
+            valores[c] = regreso
     per_col = next((c for c in ("PERIODO_VAC_ID", "PERIODO_ID") if c in cols), None)
     if per_col and vigentes:
         valores[per_col] = vigentes[0][_id_periodo(vigentes[0])]

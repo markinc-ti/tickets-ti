@@ -24795,13 +24795,7 @@ async function abrirMisVacaciones(nuevaId) {
       ${sa ? `
         <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Pedir vacaciones desde aquí</label>
         <p style="font-size:11px; color:var(--muted); margin:4px 0 6px;">Tu solicitud queda pendiente hasta que Recursos Humanos la apruebe — no se descuenta todavía.</p>
-        <div class="row-2" style="margin-top:6px;">
-          <div class="field"><label>Fecha</label><input type="date" id="mv_fecha" /></div>
-          <div class="field"><label>Días</label><input type="number" id="mv_dias" value="1" min="0.5" step="0.5" /></div>
-        </div>
-        <div class="field"><label>Nota (opcional)</label><input id="mv_desc" placeholder="ej. Vacaciones de fin de año" /></div>
-        <button class="primary" style="width:100%;" onclick="solicitarMisVacacionesUI(this)">Solicitar</button>
-        <div id="mvError" class="error-msg"></div>
+        ${_mvFormHtml(s.dias_disponibles)}
         ${sa.registros_app.length ? `
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:16px;">Ya pedidas desde la app</label>
           <table class="users">
@@ -24825,13 +24819,7 @@ async function abrirMisVacaciones(nuevaId) {
         ${datos.puede_solicitar ? `
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:14px;">Pedir vacaciones (te quedan ${datos.dias_para_pedir})</label>
           <p style="font-size:11px; color:var(--muted); margin:4px 0 6px;">${esPrueba ? 'RH la revisa y la aprueba; hasta entonces no se descuenta. Solo cuentan días laborables: los domingos y los días festivos no se descuentan.' : 'RH la aprueba y en ese momento queda registrada en Microsip.'}</p>
-          <div class="row-2" style="margin-top:6px;">
-            <div class="field"><label>Primer día</label><input type="date" id="mv_fecha" /></div>
-            <div class="field"><label>Días</label><input type="number" id="mv_dias" value="1" min="0.5" step="0.5" /></div>
-          </div>
-          <div class="field"><label>Nota (opcional)</label><input id="mv_desc" placeholder="ej. Vacaciones de fin de año" /></div>
-          <button class="primary" style="width:100%;" onclick="solicitarMisVacacionesUI(this)">Solicitar</button>
-          <div id="mvError" class="error-msg"></div>` : ''}
+          ${_mvFormHtml(datos.dias_para_pedir)}` : ''}
         ${(datos.solicitudes || []).length ? `
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:16px;">Mis solicitudes</label>
           <table class="users">
@@ -24840,9 +24828,103 @@ async function abrirMisVacaciones(nuevaId) {
           </table>` : ''}
       `}
     `;
+    if (document.getElementById('mv_cal')) { _mvPintarCal(); _mvModo(MV.modo); }
   } catch (e) {
     document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button><h2>🏖️ Mis vacaciones</h2><p style="color:var(--copper);">${escapeHtml(e.message)}</p>`;
   }
+}
+
+// ---- Pedir vacaciones: por RANGO o eligiendo los DÍAS uno por uno; siempre días completos ----
+let MV = { modo: 'rango', fechas: new Set(), mes: null, max: 0, t: null };
+const _mvIso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function _mvFormHtml(paraPedir) {
+  MV = { modo: MV.modo || 'rango', fechas: new Set(), mes: null, max: Number(paraPedir) || 0, t: null };
+  const b = (m, t) => `<button type="button" id="mv_b_${m}" class="secondary" style="flex:1;" onclick="_mvModo('${m}')">${t}</button>`;
+  return `
+    <div style="display:flex; gap:6px; margin:8px 0;">${b('rango', '📅 Un rango de días')}${b('sueltos', '☑️ Elegir días uno por uno')}</div>
+    <div id="mv_rango" class="row-2">
+      <div class="field"><label>Primer día</label><input type="date" id="mv_desde" onchange="_mvPrevia()" /></div>
+      <div class="field"><label>Último día</label><input type="date" id="mv_hasta" onchange="_mvPrevia()" /></div>
+    </div>
+    <div id="mv_sueltos" style="display:none;">
+      <p style="font-size:11px; color:var(--muted); margin:0 0 4px;">Toca los días que quieres. Los domingos, los festivos (tachados) y los días que ya pasaron no se pueden elegir.</p>
+      <div id="mv_cal"></div>
+    </div>
+    <div id="mv_previa" style="font-size:12px; margin:6px 0;"></div>
+    <div class="field"><label>Nota (opcional)</label><input id="mv_desc" placeholder="ej. Vacaciones de fin de año" /></div>
+    <button class="primary" style="width:100%;" onclick="solicitarMisVacacionesUI(this)">Solicitar</button>
+    <div id="mvError" class="error-msg"></div>`;
+}
+function _mvModo(m) {
+  MV.modo = m;
+  const r = document.getElementById('mv_rango'), su = document.getElementById('mv_sueltos');
+  if (!r) return;
+  r.style.display = m === 'rango' ? '' : 'none'; su.style.display = m === 'sueltos' ? '' : 'none';
+  for (const k of ['rango', 'sueltos']) { const x = document.getElementById('mv_b_' + k); x.className = k === m ? 'primary' : 'secondary'; }
+  _mvPrevia();
+}
+function _mvPintarCal() {
+  const caja = document.getElementById('mv_cal'); if (!caja) return;
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  if (!MV.mes) MV.mes = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
+  const m = MV.mes, primero = new Date(m.getFullYear(), m.getMonth(), 1), dias = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate();
+  const vacios = (primero.getDay() + 6) % 7;   // semana empieza en lunes
+  const nombre = m.toLocaleDateString('es-MX', { month: 'long', year: 'numeric' });
+  let celdas = '';
+  for (let i = 0; i < vacios; i++) celdas += '<div></div>';
+  for (let d = 1; d <= dias; d++) {
+    const f = new Date(m.getFullYear(), m.getMonth(), d), iso = _mvIso(f);
+    const fest = _mvFestivo(f), no = f < hoy || f.getDay() === 0 || fest, sel = MV.fechas.has(iso);
+    celdas += `<button type="button" ${no ? 'disabled' : `onclick="_mvToggle('${iso}')"`} style="padding:8px 0; border-radius:6px; border:1px solid ${sel ? '#D8192F' : 'rgba(155,157,159,0.35)'};
+      background:${sel ? '#D8192F' : 'transparent'}; color:${sel ? '#fff' : no ? 'rgba(155,157,159,0.5)' : 'inherit'}; font-weight:${sel ? 700 : 400}; cursor:${no ? 'default' : 'pointer'};
+      ${fest && f >= hoy ? 'text-decoration:line-through;' : ''}" ${fest ? 'title="Festivo / asueto: no se descuenta"' : ''}>${d}</button>`;
+  }
+  caja.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+      <button type="button" class="secondary" style="padding:2px 10px;" onclick="_mvMes(-1)">‹</button>
+      <b style="text-transform:capitalize;">${nombre}</b>
+      <button type="button" class="secondary" style="padding:2px 10px;" onclick="_mvMes(1)">›</button></div>
+    <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:3px; text-align:center; font-size:11px; color:var(--muted);">
+      ${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(x => `<div>${x}</div>`).join('')}</div>
+    <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:3px; margin-top:2px;">${celdas}</div>
+    ${MV.fechas.size ? `<div style="font-size:11px; margin-top:4px;">${MV.fechas.size} día(s) elegido(s) · <a href="#" onclick="MV.fechas.clear(); _mvPintarCal(); _mvPrevia(); return false;">borrar</a></div>` : ''}`;
+}
+// Mismo calendario que el servidor (calendario_laboral.py): festivos de ley + asuetos 24 y 31 dic
+function _mvFestivo(f) {
+  const a = f.getFullYear(), m = f.getMonth() + 1, d = f.getDate();
+  const lunes = (mes, n) => { const x = new Date(a, mes - 1, 1); const off = (8 - x.getDay()) % 7; return 1 + off + (n - 1) * 7; };
+  if ((m === 1 && d === 1) || (m === 5 && d === 1) || (m === 9 && d === 16) || (m === 12 && [24, 25, 31].includes(d))) return true;
+  if ((m === 2 && d === lunes(2, 1)) || (m === 3 && d === lunes(3, 3)) || (m === 11 && d === lunes(11, 3))) return true;
+  return m === 10 && d === 1 && a >= 2024 && (a - 2024) % 6 === 0;
+}
+function _mvMes(n) { MV.mes = new Date(MV.mes.getFullYear(), MV.mes.getMonth() + n, 1); _mvPintarCal(); }
+function _mvToggle(iso) { MV.fechas.has(iso) ? MV.fechas.delete(iso) : MV.fechas.add(iso); _mvPintarCal(); _mvPrevia(); }
+function _mvPayload() {
+  const desc = (document.getElementById('mv_desc') || {}).value;
+  const base = { descripcion: (desc || '').trim() || null };
+  if (MV.modo === 'sueltos') return MV.fechas.size ? { ...base, fechas: [...MV.fechas].sort() } : null;
+  const a = document.getElementById('mv_desde').value, b = document.getElementById('mv_hasta').value || document.getElementById('mv_desde').value;
+  return a ? { ...base, fecha_inicio: a, fecha_fin: b } : null;
+}
+function _mvPrevia() {
+  clearTimeout(MV.t);
+  const caja = document.getElementById('mv_previa'); if (!caja) return;
+  const p = _mvPayload();
+  if (!p) { caja.innerHTML = ''; return; }
+  MV.t = setTimeout(async () => {
+    try {
+      const r = await api('/api/mis-vacaciones/calcular', { method: 'POST', body: JSON.stringify(p) });
+      const fc = (iso) => new Date(iso + 'T12:00:00').toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short' });
+      const brinc = r.tramos.flatMap(t => t.brincados);
+      const ult = r.tramos[r.tramos.length - 1];
+      caja.innerHTML = `<div class="cv-caja" style="background:${r.dias > MV.max ? 'rgba(216,25,47,0.1)' : 'rgba(26,127,55,0.08)'};">
+        <b>${r.dias} día(s) de vacaciones</b>${r.dias > MV.max ? ` · <span style="color:#D8192F;">solo tienes ${MV.max}</span>` : ` · te quedarían ${MV.max - r.dias}`}<br>
+        ${r.tramos.map(t => t.dias === 1 ? fc(t.desde) : `${fc(t.desde)} al ${fc(t.hasta)}`).join(' · ')}<br>
+        Regresas a trabajar el <b>${fc(ult.regreso)}</b>
+        ${brinc.length ? `<div style="font-size:11px; color:var(--muted);">No se descuentan: ${brinc.map(x => `${fc(x.fecha)} (${escapeHtml(x.motivo)})`).join(', ')}</div>` : ''}
+        ${r.tramos.length > 1 ? `<div style="font-size:11px; color:var(--muted);">Se manda en ${r.tramos.length} partes, una por cada grupo de días seguidos; RH aprueba cada parte.</div>` : ''}</div>`;
+    } catch (e) { caja.innerHTML = `<span class="error-msg">${escapeHtml(e.message)}</span>`; }
+  }, 250);
 }
 
 async function cancelarMiSolicitudVacacionesUI(id, btn) {
@@ -24854,13 +24936,9 @@ async function cancelarMiSolicitudVacacionesUI(id, btn) {
 }
 
 async function solicitarMisVacacionesUI(boton) {
-  const payload = {
-    fecha_inicio: document.getElementById('mv_fecha').value,
-    dias: parseFloat(document.getElementById('mv_dias').value),
-    descripcion: document.getElementById('mv_desc').value.trim() || null,
-  };
-  if (!payload.fecha_inicio || !payload.dias) {
-    document.getElementById('mvError').textContent = 'Falta la fecha o los días';
+  const payload = _mvPayload();
+  if (!payload) {
+    document.getElementById('mvError').textContent = MV.modo === 'sueltos' ? 'Elige al menos un día en el calendario.' : 'Elige el primer y el último día.';
     return;
   }
   await conBloqueoDeBoton(boton, async () => {
