@@ -1827,14 +1827,16 @@ def api_eventos_excel(bases: str = "MARK INC", usuario: dict = Depends(requiere_
     for b in [actual] + [x.strip() for x in (bases or "").split(",") if x.strip()]:
         if b.upper() not in [n.upper() for n in nombres]:
             nombres.append(b)
-    filas, leidas, errores = [], [], []
+    filas, leidas, errores, pedidos = [], [], [], []
     for b in nombres:
         try:
             cfg = config if b.upper() == actual.upper() else _config_otra_base(usuario, b)
-            f, _ = microsip_eventos.leer_base(cfg, b)
+            f, _, ped = microsip_eventos.leer_base(cfg, b)
             ya = {(x["evento"], x["fecha"]) for x in filas}
+            ya_ped = {(x["evento"], x["fecha"]) for x in pedidos}
             nuevas = [x for x in f if (x["evento"], x["fecha"]) not in ya]
             filas += nuevas
+            pedidos += [x for x in ped if (x["evento"], x["fecha"]) not in ya_ped]
             leidas.append(b + (f" ({len(f) - len(nuevas)} renglones ya estaban en otra base)" if len(nuevas) < len(f) else ""))
         except HTTPException:
             raise
@@ -1858,7 +1860,7 @@ def api_eventos_excel(bases: str = "MARK INC", usuario: dict = Depends(requiere_
     except Exception as e:
         nov, ex = [], {}
         errores.append(f"novedades: {str(e)[:120]}")
-    r = microsip_eventos.analizar(filas, nov, ex)
+    r = microsip_eventos.analizar(filas, nov, ex, pedidos)
     if not r["todas"]:
         raise HTTPException(status_code=400, detail="No encontré ventas en almacenes de eventos en: " + ", ".join(leidas))
     empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
