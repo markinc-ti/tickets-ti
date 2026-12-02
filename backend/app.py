@@ -5935,6 +5935,7 @@ def api_mis_vacaciones(usuario: dict = Depends(requiere_empresa)):
         periodos = microsip.obtener_periodos_vacacionales_empleado(config, empleado_ms["empleado_id"])
         dias_consumidos = sum(p["dias_consumidos"] for p in periodos)
         disponibles = _dias_vigentes_microsip(periodos)
+        _sincronizar_vacaciones_borradas_microsip(usuario["empresa_id"], usuario["id"])
         solicitudes = db.listar_solicitudes_vacaciones_microsip(usuario["empresa_id"], usuario["id"])
         pendientes = sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente")
         return {
@@ -6335,8 +6336,59 @@ def api_pdf_incidencia_rh(incidencia_id: int, usuario: dict = Depends(requiere_e
                           firma_jefe=i.get("firma_encargado_base64"), firma_jefe_nombre=jefe.get("nombre_completo"))
 
 
+_ULTIMA_REVISION_VAC_MS = {}   # (empresa_id, usuario_id) -> time.monotonic() de la última revisión
+
+
+def _sincronizar_vacaciones_borradas_microsip(empresa_id, usuario_id=None):
+    """Si alguien borró en Microsip una vacación que se aprobó desde la app, aquí también queda cancelada
+    (antes seguía diciendo "aprobada"). Solo revisa las aprobadas de los últimos 4 meses, cada minuto como
+    máximo. Si una vacación se aprobó antes de guardar en qué base quedó (real/pruebas), se cancela solo si
+    no está en NINGUNA de las dos. Si Microsip no responde, no se toca nada."""
+    import time
+    try:
+        clave = (empresa_id, usuario_id)
+        if time.monotonic() - _ULTIMA_REVISION_VAC_MS.get(clave, -1e9) < 60:
+            return 0
+        _ULTIMA_REVISION_VAC_MS[clave] = time.monotonic()
+        desde = (date.today() - timedelta(days=120)).isoformat()
+        sols = [s for s in db.listar_solicitudes_vacaciones_microsip(empresa_id, usuario_id, "aprobada")
+                if s.get("microsip_vacacion_id") and (s.get("fecha_inicio") or "") >= desde]
+        if not sols:
+            return 0
+        real = db.obtener_config_microsip(empresa_id, real=True)
+        if not real or not real.get("microsip_host"):
+            return 0
+        bases = {"real": real}
+        pruebas = db.config_microsip_pruebas(empresa_id, real)
+        if pruebas:
+            bases["pruebas"] = pruebas
+        ids = [s["microsip_vacacion_id"] for s in sols]
+        existen = {}
+        for nombre, cfg in bases.items():
+            try:
+                existen[nombre] = microsip.vacaciones_existentes(cfg, ids)
+            except Exception as e:
+                print(f"[vacaciones] no pude revisar la base {nombre} de Microsip: {e}")
+        canceladas = 0
+        for s in sols:
+            revisar = [s["microsip_base"]] if s.get("microsip_base") in ("real", "pruebas") else list(bases)
+            if any(b not in existen for b in revisar):
+                continue   # alguna base no respondió: mejor no tocarla
+            if any(int(s["microsip_vacacion_id"]) in existen[b] for b in revisar):
+                continue
+            if db.cancelar_vacacion_borrada_en_microsip(s["id"]):
+                canceladas += 1
+                _avisar_vacacion_cancelada(s["usuario_id"], s["fecha_inicio"], s["dias"], db.TEXTO_VAC_BORRADA_MICROSIP)
+        return canceladas
+    except Exception as e:
+        print(f"[vacaciones] revisión de borradas en Microsip: {e}")
+        return 0
+
+
 @app.get("/api/rh/vacaciones-microsip")
 def api_listar_vacaciones_microsip_rh(estado: Optional[str] = "pendiente", usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if estado != "pendiente":
+        _sincronizar_vacaciones_borradas_microsip(usuario["empresa_id"])
     return db.listar_solicitudes_vacaciones_microsip(usuario["empresa_id"], None, None if estado in (None, "", "todas") else estado)
 
 
@@ -6375,7 +6427,8 @@ def api_resolver_vacacion_microsip_rh(solicitud_id: int, payload: ResolverVacaci
     except Exception as e:
         db.marcar_error_solicitud_vacaciones_microsip(solicitud_id, str(e))
         raise HTTPException(status_code=400, detail=f"No se pudo conectar con Microsip: {e}")
-    db.resolver_solicitud_vacaciones_microsip(solicitud_id, usuario["id"], "aprobada", respuesta, r.get("vacacion_id"))
+    db.resolver_solicitud_vacaciones_microsip(solicitud_id, usuario["id"], "aprobada", respuesta, r.get("vacacion_id"),
+                                              "pruebas" if cfg.get("_pruebas") else "real")
     _avisar_vacaciones_resueltas(sol["usuario_id"], "aprobada", sol["fecha_inicio"], sol["dias"] or 0, respuesta)
     return {"ok": True, "estado": "aprobada", "microsip": r}
 
@@ -6406,12 +6459,20 @@ def api_cancelar_vacacion_microsip_rh(solicitud_id: int, payload: CancelarVacaci
     resultado = None
     if sol["estado"] == "aprobada" and sol.get("microsip_vacacion_id") and not payload.solo_en_app:
         cfg = _config_escritura_o_error(usuario["empresa_id"])
+        base_actual = "pruebas" if cfg.get("_pruebas") else "real"
+        if sol.get("microsip_base") in ("real", "pruebas") and sol["microsip_base"] != base_actual:
+            raise HTTPException(status_code=400, detail=(
+                f"Esta vacación se registró en la base {'de PRUEBAS' if sol['microsip_base'] == 'pruebas' else 'REAL'} de Microsip "
+                f"y tú estás usando la {'de PRUEBAS' if base_actual == 'pruebas' else 'REAL'}. Cámbiate de base para cancelarla."))
         try:
             resultado = microsip_vacaciones.cancelar_vacacion(cfg, numero_empleado=sol.get("numero_empleado"),
                                                               vacacion_id=sol["microsip_vacacion_id"], dias=sol["dias"] or 0,
                                                               usuario=cfg.get("rh_vac_microsip_usuario"))
         except microsip_escritura.ErrorMicrosip as e:
-            raise HTTPException(status_code=400, detail=f"Microsip no dejó cancelarla — {e}")
+            if "ya no existe en Microsip" in str(e) and sol.get("microsip_base") == base_actual:
+                resultado = {"ya_no_existia": True, "regresados_por_microsip": 0, "regresados_por_app": 0}
+            else:
+                raise HTTPException(status_code=400, detail=f"Microsip no dejó cancelarla — {e}")
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"No se pudo conectar con Microsip: {e}")
     if not db.cancelar_vacacion_por_rh("microsip", solicitud_id, usuario["id"], motivo):

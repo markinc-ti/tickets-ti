@@ -11362,7 +11362,7 @@ async function cancelarVacacionRHUI(tipo, id, btn) {
     try {
       const r = await api(`/api/rh/vacaciones-${tipo}/${id}/cancelar`, { method: 'POST', body: JSON.stringify({ motivo, solo_en_app: soloApp }) });
       cerrarModal();
-      mostrarExito(r.microsip ? `Vacaciones canceladas y borradas de Microsip (${(r.microsip.regresados_por_microsip || 0) + (r.microsip.regresados_por_app || 0)} día(s) regresados)` : 'Vacaciones canceladas');
+      mostrarExito(r.microsip && r.microsip.ya_no_existia ? 'Vacaciones canceladas (ya no estaban en Microsip)' : r.microsip ? `Vacaciones canceladas y borradas de Microsip (${(r.microsip.regresados_por_microsip || 0) + (r.microsip.regresados_por_app || 0)} día(s) regresados)` : 'Vacaciones canceladas');
       await renderVacacionesAjusteRH();
     } catch (e) {
       err.textContent = e.message;

@@ -1815,6 +1815,24 @@ def asignar_consumo_vacaciones(periodos, vacaciones):
     return per
 
 
+def vacaciones_existentes(config: dict, folios):
+    """De esos folios de VACACIONES, cuáles siguen existiendo en esta base (para saber cuáles borraron en Microsip)."""
+    ids = sorted({int(f) for f in folios if f})
+    if not ids:
+        return set()
+    con = _conectar(config)
+    try:
+        cur = con.cursor()
+        existen = set()
+        for i in range(0, len(ids), 200):
+            parte = ids[i:i + 200]
+            cur.execute(f"SELECT VACACIONES_ID FROM VACACIONES WHERE VACACIONES_ID IN ({', '.join('?' * len(parte))})", parte)
+            existen.update(int(r[0]) for r in cur.fetchall())
+        return existen
+    finally:
+        con.close()
+
+
 def obtener_periodos_vacacionales_empleado(config: dict, empleado_id):
     """Los periodos vacacionales REALES de Microsip: días otorgados (PERIODOS_VAC.DIAS), consumidos (las vacaciones
     registradas en VACACIONES, del periodo más viejo al más nuevo) y disponibles; más recientes primero.

@@ -2228,6 +2228,8 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS cancelada_en TEXT;
         ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS motivo_cancelacion TEXT;
         ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS estado_antes_cancelar TEXT;
+        -- En qué base de Microsip se registró al aprobarla ('real' | 'pruebas'); NULL = antes del 2 dic 2026.
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS microsip_base TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_por_id INTEGER REFERENCES users(id);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_en TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS motivo_cancelacion TEXT;
@@ -12492,13 +12494,15 @@ def obtener_solicitud_vacaciones_microsip(empresa_id, solicitud_id):
     return filas[0] if filas else None
 
 
-def resolver_solicitud_vacaciones_microsip(solicitud_id, admin_id, estado, respuesta_admin=None, microsip_vacacion_id=None):
+def resolver_solicitud_vacaciones_microsip(solicitud_id, admin_id, estado, respuesta_admin=None, microsip_vacacion_id=None,
+                                           microsip_base=None):
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("""UPDATE vacaciones_microsip_solicitudes SET estado = %s, respuesta_admin = %s, resuelto_por_id = %s,
-                          resuelto_en = %s, microsip_vacacion_id = %s, microsip_error = NULL
+                          resuelto_en = %s, microsip_vacacion_id = %s, microsip_base = %s, microsip_error = NULL
                    WHERE id = %s AND estado = 'pendiente'""",
-                (estado, respuesta_admin, admin_id, ahora().isoformat(timespec="seconds"), microsip_vacacion_id, solicitud_id))
+                (estado, respuesta_admin, admin_id, ahora().isoformat(timespec="seconds"), microsip_vacacion_id,
+                 microsip_base, solicitud_id))
     ok = cur.rowcount > 0
     conn.commit()
     cur.close(); conn.close()
@@ -12522,6 +12526,24 @@ def cancelar_vacacion_por_rh(tabla, registro_id, admin_id, motivo):
                            cancelada_en = %s, motivo_cancelacion = %s, respuesta_admin = %s
                     WHERE id = %s AND estado IN ('pendiente', 'aprobada')""",
                 (admin_id, ahora().isoformat(timespec="seconds"), motivo, f"Cancelada por RH: {motivo}", registro_id))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
+
+
+TEXTO_VAC_BORRADA_MICROSIP = "Se borró directamente en Microsip"
+
+
+def cancelar_vacacion_borrada_en_microsip(solicitud_id):
+    """Una vacación aprobada cuyo folio ya no existe en Microsip (la borraron allá): queda cancelada aquí también."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""UPDATE vacaciones_microsip_solicitudes SET estado_antes_cancelar = estado, estado = 'cancelada',
+                          cancelada_por_id = NULL, cancelada_en = %s, motivo_cancelacion = %s,
+                          respuesta_admin = 'Cancelada en Microsip'
+                   WHERE id = %s AND estado = 'aprobada'""",
+                (ahora().isoformat(timespec="seconds"), TEXTO_VAC_BORRADA_MICROSIP, solicitud_id))
     ok = cur.rowcount > 0
     conn.commit()
     cur.close(); conn.close()
