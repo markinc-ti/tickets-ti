@@ -222,19 +222,155 @@ _DEPARTAMENTOS_INICIALES = [
 _CATEGORIAS_INICIALES = ["hardware", "software", "red", "accesos", "otro"]
 
 
-def get_connection():
-    if not DATABASE_URL:
-        raise RuntimeError(
-            "Falta la variable de entorno DATABASE_URL (la cadena de conexión de tu base "
-            "Postgres en Neon/Supabase). La app no puede guardar nada sin ella."
-        )
+# ---- Pool de conexiones (2 dic 2026) ----
+# Antes cada consulta abría una conexión NUEVA a Neon (SSL + login: 200-400 ms cada una) y /api/meta, que hace
+# ~25 consultas, tardaba 8 segundos. Ahora las conexiones se reusan: conn.close() la regresa al pool (con rollback
+# de lo que no se confirmó, igual que antes al cerrar). Si el pool está lleno, se abre una conexión normal.
+# DB_POOL=0 en Render lo apaga (vuelve a lo de antes); DB_POOL_MAX cambia el tamaño.
+import threading as _threading
+import time as _time
+from psycopg2.extensions import TRANSACTION_STATUS_IDLE as _TX_IDLE
+
+_POOL = None
+_POOL_LOCK = _threading.Lock()
+_POOL_MAX = int(os.getenv("DB_POOL_MAX", "15") or 15)
+_POOL_REVISAR_SEG = 60          # si la conexión estuvo quieta más de esto, se prueba antes de usarla
+_ULTIMO_USO = {}
+
+
+def _conectar_directo():
     # connect_timeout: si la base de datos no responde (por ejemplo si Neon
     # está despertando de estar suspendida y tarda de más, o hay un
     # problema de red), esto falla con un error claro en unos segundos en
     # vez de dejar la conexión colgada indefinidamente -- eso era lo que
     # podía trabar TODO el arranque de la app (y el deploy en Render) sin
     # ningún mensaje de error en el log.
-    return psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor, connect_timeout=20)
+    return psycopg2.connect(DATABASE_URL, cursor_factory=psycopg2.extras.RealDictCursor, connect_timeout=20,
+                            keepalives=1, keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+
+
+class _Pool:
+    """Guarda hasta _POOL_MAX conexiones libres para reusarlas (el pool de psycopg2 cierra las que pasan del mínimo)."""
+    def __init__(self, maximo):
+        self.maximo = maximo
+        self.libres = []
+        self.prestadas = 0
+        self.lock = _threading.Lock()
+
+    def getconn(self):
+        with self.lock:
+            if self.libres:
+                self.prestadas += 1
+                return self.libres.pop()
+            if self.prestadas >= self.maximo:
+                return None        # lleno: el que llama abre una conexión normal
+            self.prestadas += 1
+        try:
+            return _conectar_directo()
+        except Exception:
+            with self.lock:
+                self.prestadas -= 1
+            raise
+
+    def putconn(self, c, close=False):
+        with self.lock:
+            self.prestadas = max(0, self.prestadas - 1)
+            if not close and not c.closed and len(self.libres) < self.maximo:
+                self.libres.append(c)
+                return
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def _el_pool():
+    global _POOL
+    if _POOL is None:
+        with _POOL_LOCK:
+            if _POOL is None:
+                _POOL = _Pool(_POOL_MAX)
+    return _POOL
+
+
+class _ConexionDelPool:
+    """Se usa igual que una conexión de psycopg2; close() la regresa al pool en vez de cerrarla."""
+    __slots__ = ("_c", "_p", "_cerrada")
+
+    def __init__(self, c, p):
+        object.__setattr__(self, "_c", c)
+        object.__setattr__(self, "_p", p)
+        object.__setattr__(self, "_cerrada", False)
+
+    def __getattr__(self, nombre):
+        return getattr(self._c, nombre)
+
+    def __setattr__(self, nombre, valor):
+        setattr(self._c, nombre, valor)
+
+    def __enter__(self):
+        self._c.__enter__()
+        return self
+
+    def __exit__(self, *a):
+        return self._c.__exit__(*a)
+
+    def close(self):
+        if self._cerrada:
+            return
+        object.__setattr__(self, "_cerrada", True)
+        c, p = self._c, self._p
+        try:
+            if c.closed:
+                p.putconn(c, close=True)
+                return
+            if c.get_transaction_status() != _TX_IDLE:
+                c.rollback()      # lo que no se confirmó se pierde, igual que al cerrar
+            if c.autocommit:
+                c.autocommit = False
+            _ULTIMO_USO[id(c)] = _time.monotonic()
+            p.putconn(c)
+        except Exception:
+            try:
+                p.putconn(c, close=True)
+            except Exception:
+                pass
+
+    def __del__(self):
+        try:
+            self.close()   # si alguien olvidó cerrarla, regresa al pool
+        except Exception:
+            pass
+
+
+def get_connection(directa=False):
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "Falta la variable de entorno DATABASE_URL (la cadena de conexión de tu base "
+            "Postgres en Neon/Supabase). La app no puede guardar nada sin ella."
+        )
+    if directa or os.getenv("DB_POOL", "1") == "0":
+        return _conectar_directo()
+    p = _el_pool()
+    for _ in range(3):
+        c = p.getconn()
+        if c is None:
+            return _conectar_directo()   # pool lleno: conexión normal (se cierra al terminar)
+        if c.closed:
+            p.putconn(c, close=True)
+            continue
+        if _time.monotonic() - _ULTIMO_USO.get(id(c), 0) > _POOL_REVISAR_SEG:
+            # Neon puede cortar conexiones quietas: se prueba antes de usarla
+            try:
+                cur = c.cursor(); cur.execute("SELECT 1"); cur.close(); c.rollback()
+            except Exception:
+                try:
+                    p.putconn(c, close=True)
+                except Exception:
+                    pass
+                continue
+        return _ConexionDelPool(c, p)
+    return _conectar_directo()
 
 
 def init_db():
@@ -15276,8 +15412,9 @@ def hist_estado(empresa_id):
 
 def hist_candado():
     """Candado de Postgres para que, si hay varios procesos del servidor, solo uno revise Microsip a la vez.
-    Regresa la conexión que lo sostiene (cerrarla lo suelta) o None si otro proceso ya lo tiene."""
-    conn = get_connection()
+    Regresa la conexión que lo sostiene (cerrarla lo suelta) o None si otro proceso ya lo tiene.
+    Conexión directa (fuera del pool): el candado vive mientras viva la conexión."""
+    conn = get_connection(directa=True)
     cur = conn.cursor()
     cur.execute("SELECT pg_try_advisory_lock(7740021) AS ok")
     ok = cur.fetchone()["ok"]
