@@ -6680,6 +6680,15 @@ def api_ausencias_excel_rh(desde: str, hasta: Optional[str] = None, por: Optiona
     hoja Detalle (un renglón por persona y día), Resumen por persona y Por día."""
     d, h = _rango_ausencias(desde, hasta, 186)
     eid = usuario["empresa_id"]
+    eventos, avisos = _eventos_reporte_ausencias(eid, d, h)
+    empresa = db.obtener_empresa(eid) or {}
+    contenido = rh_ausencias.excel(eventos, d, h, empresa.get("nombre") or "", por or "periodo", avisos)
+    nombre = f"faltas_incidencias_{d.isoformat()}" + ("" if d == h else f"_al_{h.isoformat()}") + ".xlsx"
+    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename={nombre}"})
+
+
+def _eventos_reporte_ausencias(eid, d, h):
     eventos = [e for e in _eventos_ausencias(eid) if rh_ausencias.dias_del_evento(e, d, h)]
     avisos = []
     try:
@@ -6688,10 +6697,19 @@ def api_ausencias_excel_rh(desde: str, hasta: Optional[str] = None, por: Optiona
     except Exception as e:
         print(f"[rh_ausencias] checador: {e}")
         avisos.append(f"No se pudieron calcular las faltas del checador: {e}")
-    empresa = db.obtener_empresa(eid) or {}
-    contenido = rh_ausencias.excel(eventos, d, h, empresa.get("nombre") or "", por or "periodo", avisos)
-    nombre = f"faltas_incidencias_{d.isoformat()}" + ("" if d == h else f"_al_{h.isoformat()}") + ".xlsx"
-    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    return eventos, avisos
+
+
+@app.get("/api/rh/ausencias/pdf")
+def api_ausencias_pdf_rh(desde: str, hasta: Optional[str] = None, por: Optional[str] = "periodo",
+                         usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """El mismo reporte del Excel en PDF (para mandarlo por WhatsApp desde la app)."""
+    d, h = _rango_ausencias(desde, hasta, 186)
+    eid = usuario["empresa_id"]
+    eventos, avisos = _eventos_reporte_ausencias(eid, d, h)
+    contenido = rh_ausencias.pdf(eventos, d, h, db.obtener_empresa(eid) or {}, por or "periodo", avisos)
+    nombre = f"faltas_incidencias_{d.isoformat()}" + ("" if d == h else f"_al_{h.isoformat()}") + ".pdf"
+    return Response(content=contenido, media_type="application/pdf",
                     headers={"Content-Disposition": f"attachment; filename={nombre}"})
 
 
@@ -7900,7 +7918,7 @@ def api_rh_por_autorizar(usuario: dict = Depends(requiere_empresa)):
     autorizar. Encargada: los de su sucursal. RH / administrador: todos."""
     tipo = _tipo_autorizador_rh(usuario)
     if not tipo:
-        return {"rol": None, "incidencias": [], "horas": [], "saldos": []}
+        return {"rol": None, "incidencias": [], "horas": [], "saldos": [], "vacaciones": [], "puede_vacaciones": False}
     yo = usuario["id"]
     if tipo == "rh":
         incidencias = [i for i in db.listar_incidencias_rh(usuario["empresa_id"])
@@ -7922,7 +7940,40 @@ def api_rh_por_autorizar(usuario: dict = Depends(requiere_empresa)):
             m["saldo_actual"] = db.saldo_horas_usuario(usuario["empresa_id"], m["usuario_id"])["saldo"]
         except Exception:
             m["saldo_actual"] = None
-    return {"rol": tipo, "incidencias": incidencias, "horas": horas, "saldos": saldos}
+    # Vacaciones por aprobar (solo quien tiene "Datos RH", como en la web): de Microsip, por ajuste y en prueba.
+    puede_vac = tipo == "rh" and bool(_con_permisos(usuario).get("acceso_datos_empleado_rh"))
+    vacaciones = _vacaciones_por_aprobar(usuario["empresa_id"], yo) if puede_vac else []
+    return {"rol": tipo, "incidencias": incidencias, "horas": horas, "saldos": saldos,
+            "vacaciones": vacaciones, "puede_vacaciones": puede_vac}
+
+
+def _vacaciones_por_aprobar(empresa_id, yo):
+    """Las tres listas de vacaciones pendientes con el mismo formato para la app.
+    tipo dice a qué endpoint se manda: /api/rh/vacaciones-{tipo}/{id}/resolver."""
+    usuarios = {u["id"]: u for u in db.listar_usuarios(empresa_id)}
+    r = []
+
+    def agregar(tipo, v, nombre=None):
+        uid = v.get("usuario_id")
+        if uid == yo:
+            return  # lo suyo lo aprueba otra persona de RH
+        u = usuarios.get(uid) or {}
+        per = _periodo_vacacion(v["fecha_inicio"], v.get("dias") or 1)
+        r.append({"tipo": tipo, "id": v["id"], "usuario_id": uid,
+                  "usuario_nombre": u.get("nombre_completo") or nombre or v.get("usuario_nombre") or v.get("nombre_completo"),
+                  "usuario_puesto": u.get("puesto"), "sucursal_nombre": u.get("sucursal_nombre"),
+                  "fecha_inicio": str(v["fecha_inicio"])[:10], "dias": float(v.get("dias") or 0),
+                  "fecha_fin": per.get("fecha_fin"), "fecha_regreso": per.get("fecha_regreso"),
+                  "descripcion": v.get("descripcion"), "error": v.get("microsip_error"), "creado_en": v.get("creado_en")})
+
+    for v in db.listar_solicitudes_vacaciones_microsip(empresa_id, None, "pendiente"):
+        agregar("microsip", v)
+    for v in db.listar_vacaciones_ajuste_empresa(empresa_id, "pendiente"):
+        agregar("ajuste", v)
+    for v in db.listar_vacaciones_prueba_empresa(empresa_id, "pendiente"):
+        agregar("prueba", v)
+    r.sort(key=lambda x: (x["fecha_inicio"] or "", x["id"]))
+    return r
 
 
 class FirmaAprobacionHoras(BaseModel):

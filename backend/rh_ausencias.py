@@ -218,3 +218,154 @@ def excel(eventos, desde: date, hasta: date, empresa: str, por: str = "periodo",
     salida = io.BytesIO()
     libro.save(salida)
     return salida.getvalue()
+
+
+def _resumen_por_persona(filas):
+    r = {}
+    for f in filas:
+        p = r.setdefault(f.get("persona") or "—", {"numero": f.get("numero_empleado") or "", "sucursal": f.get("sucursal") or "",
+                                                   "falta": 0, "retardo": 0, "min": 0, "sin_salida": 0, "vacaciones": 0,
+                                                   "incidencia": 0, "horas": 0.0})
+        cat = f["categoria"]
+        if cat in p:
+            p[cat] += 1
+        if cat == "retardo":
+            p["min"] += int(f.get("minutos") or 0)
+        if cat == "incidencia" and f.get("horas"):
+            p["horas"] += float(f.get("horas") or 0)
+    return r
+
+
+def pdf(eventos, desde: date, hasta: date, empresa: dict, por: str = "periodo", avisos=None) -> bytes:
+    """PDF para mandar por WhatsApp: totales, resumen por persona y el detalle día por día."""
+    import base64
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import landscape, letter
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    empresa = empresa or {}
+    acento = colors.HexColor("#D8192F")
+    try:
+        if (empresa.get("color_acento") or "").startswith("#") and len(empresa["color_acento"]) == 7:
+            acento = colors.HexColor(empresa["color_acento"])
+    except Exception:
+        pass
+    gris = colors.HexColor("#5A5C61")
+    fondo = {"falta": "#F8CBAD", "retardo": "#FFF2CC", "sin_salida": "#FCE4D6", "vacaciones": "#E2F0D9", "incidencia": "#DDEBF7"}
+    meses = ["", "enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    dias_c = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+
+    def fecha_larga(d):
+        return f"{DIAS_SEMANA[d.weekday()].lower()} {d.day} de {meses[d.month]} de {d.year}"
+
+    if desde == hasta:
+        rango = fecha_larga(desde)
+    elif por == "mes":
+        rango = f"{meses[desde.month]} {desde.year}"
+    else:
+        rango = f"del {desde.day} de {meses[desde.month]} {desde.year} al {hasta.day} de {meses[hasta.month]} {hasta.year}"
+
+    st = lambda tam=8, negrita=False, color=colors.black, al=0: ParagraphStyle(
+        "x", fontName="Helvetica-Bold" if negrita else "Helvetica", fontSize=tam, leading=tam + 2, textColor=color, alignment=al)
+    P = lambda t, **k: Paragraph(str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), st(**k))
+
+    filas = renglones(eventos, desde, hasta)
+    tot = {k: 0 for k in CATEGORIAS}
+    for f in filas:
+        tot[f["categoria"]] = tot.get(f["categoria"], 0) + 1
+
+    salida = io.BytesIO()
+    doc = SimpleDocTemplate(salida, pagesize=landscape(letter), leftMargin=1.2 * cm, rightMargin=1.2 * cm,
+                            topMargin=1.0 * cm, bottomMargin=1.0 * cm,
+                            title=f"Faltas e incidencias {rango}", author=empresa.get("nombre") or "")
+    h = []
+    logo = None
+    if empresa.get("logo_base64"):
+        try:
+            datos = empresa["logo_base64"].split(",", 1)[-1]
+            logo = Image(io.BytesIO(base64.b64decode(datos)))
+            esc = min(3.2 * cm / logo.imageWidth, 1.3 * cm / logo.imageHeight)
+            logo.drawWidth, logo.drawHeight = logo.imageWidth * esc, logo.imageHeight * esc
+        except Exception:
+            logo = None
+    titulo = [P("Faltas e incidencias", tam=16, negrita=True), P(rango.capitalize(), tam=11, color=gris),
+              P(empresa.get("nombre") or "", tam=8, color=gris)]
+    cab = Table([[logo or "", titulo]], colWidths=[3.6 * cm, None])
+    cab.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, 0), 2, acento),
+                             ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    h += [cab, Spacer(1, 8)]
+
+    # Totales
+    caja = [[P(f"{tot['falta']}", tam=16, negrita=True, al=1), P(f"{tot['retardo']}", tam=16, negrita=True, al=1),
+             P(f"{tot['sin_salida']}", tam=16, negrita=True, al=1), P(f"{tot['vacaciones']}", tam=16, negrita=True, al=1),
+             P(f"{tot['incidencia']}", tam=16, negrita=True, al=1)],
+            [P("Faltas", al=1), P("Retardos", al=1), P("Sin checada de salida", al=1), P("Días de vacaciones", al=1),
+             P("Días con incidencia", al=1)]]
+    t = Table(caja, colWidths=[5 * cm] * 5)
+    estilo = [("BOX", (i, 0), (i, 1), 0.5, colors.HexColor("#D0D0D0")) for i in range(5)]
+    for i, cat in enumerate(["falta", "retardo", "sin_salida", "vacaciones", "incidencia"]):
+        estilo.append(("BACKGROUND", (i, 0), (i, 1), colors.HexColor(fondo[cat])))
+    t.setStyle(TableStyle(estilo + [("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+    h += [t, Spacer(1, 10)]
+
+    enc = lambda cols: [P(c, negrita=True, color=colors.white) for c in cols]
+    base_estilo = [("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#3A3A3A")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                   ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#D9D9D9")),
+                   ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]
+
+    if not filas:
+        h.append(P("Sin faltas, retardos, vacaciones ni incidencias en este rango.", tam=11))
+    else:
+        # Resumen por persona
+        res = _resumen_por_persona(filas)
+        h.append(P("Resumen por persona", tam=11, negrita=True))
+        h.append(Spacer(1, 4))
+        datos = [enc(["Persona", "No.", "Sucursal", "Faltas", "Retardos", "Min. retardo", "Sin salida", "Vacaciones", "Incidencias", "Horas permiso"])]
+        for nombre in sorted(res, key=lambda x: (-res[x]["falta"], -res[x]["retardo"], x.lower())):
+            p = res[nombre]
+            datos.append([P(nombre, negrita=True), P(p["numero"]), P(p["sucursal"])] +
+                         [P(v if v else "–", al=1) for v in (p["falta"], p["retardo"], p["min"], p["sin_salida"], p["vacaciones"],
+                                                              p["incidencia"], round(p["horas"], 2))])
+        t = Table(datos, colWidths=[5.4 * cm, 1.3 * cm, 3.6 * cm] + [2.17 * cm] * 7, repeatRows=1)
+        est = list(base_estilo)
+        for i, nombre in enumerate(sorted(res, key=lambda x: (-res[x]["falta"], -res[x]["retardo"], x.lower())), 1):
+            if res[nombre]["falta"]:
+                est.append(("BACKGROUND", (3, i), (3, i), colors.HexColor(fondo["falta"])))
+        t.setStyle(TableStyle(est))
+        h += [t, Spacer(1, 12)]
+
+        # Detalle
+        h.append(P("Detalle día por día", tam=11, negrita=True))
+        h.append(Spacer(1, 4))
+        datos = [enc(["Fecha", "Persona", "Sucursal", "Qué", "Estado", "Detalle"])]
+        est = list(base_estilo)
+        for i, f in enumerate(filas, 1):
+            datos.append([P(f"{dias_c[f['fecha'].weekday()]} {f['fecha'].strftime('%d/%m/%Y')}"), P(f.get("persona") or "—", negrita=True),
+                          P(f.get("sucursal") or ""), P(f.get("tipo") or CATEGORIAS.get(f["categoria"], "")),
+                          P(NOMBRES_ESTADO.get(f.get("estado") or "", f.get("estado") or "")),
+                          # Va por WhatsApp: el motivo de una incidencia no se manda (lo conocen su jefe y RH).
+                          P(((f"{f['horas']} h" if f.get("horas") else "") if f["categoria"] == "incidencia"
+                             else (f.get("detalle") or ""))[:220])])
+            est.append(("BACKGROUND", (3, i), (3, i), colors.HexColor(fondo.get(f["categoria"], "#FFFFFF"))))
+        t = Table(datos, colWidths=[2.6 * cm, 5.4 * cm, 3.6 * cm, 4.2 * cm, 3 * cm, None], repeatRows=1)
+        t.setStyle(TableStyle(est))
+        h.append(t)
+
+    h.append(Spacer(1, 8))
+    nota = ("Faltas y retardos salen del checador (una falta cubierta por vacaciones o una incidencia aprobada no cuenta). "
+            "Sin incidencias rechazadas ni canceladas. El motivo de las incidencias no se incluye: lo conocen su jefe directo y RH.")
+    h.append(P(nota, tam=7, color=gris))
+    for a in avisos or []:
+        h.append(P(f"Aviso: {a}", tam=7, color=acento))
+
+    def pie(canvas, d):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7)
+        canvas.setFillColor(gris)
+        canvas.drawRightString(landscape(letter)[0] - 1.2 * cm, 0.6 * cm, f"Página {d.page}")
+        canvas.restoreState()
+
+    doc.build(h, onFirstPage=pie, onLaterPages=pie)
+    return salida.getvalue()
