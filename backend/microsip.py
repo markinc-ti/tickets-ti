@@ -13,6 +13,7 @@ puerto 3050 de Firebird desde la computadora donde vive Microsip.
 """
 import os
 import re
+from datetime import date
 
 import fdb
 
@@ -1788,11 +1789,37 @@ def obtener_vacaciones_multiples_empleados(config: dict, numeros_empleado):
     return resultado
 
 
+def asignar_consumo_vacaciones(periodos, vacaciones):
+    """Cómo cuenta Microsip (confirmado con la base real, 2 dic 2026): PERIODOS_VAC.DIAS son los DÍAS OTORGADOS
+    (DIAS_CALC lo calculado por ley); lo consumido NO se guarda en el periodo, sale de VACACIONES.
+    Cada vacación (por fecha) se toma del periodo más viejo que todavía tenga días y no haya caducado en esa fecha.
+    periodos: [{"fecha_inicial", "otorgados", "fecha_caducidad"}] (fechas date); vacaciones: [(fecha, dias)].
+    Regresa la lista de periodos con "consumidos" y "disponibles"."""
+    per = sorted(periodos, key=lambda p: p["fecha_inicial"] or date.min)
+    for p in per:
+        p["consumidos"] = 0.0
+    for f, d in sorted(vacaciones, key=lambda x: x[0] or date.min):
+        falta = float(d or 0)
+        vivos = [p for p in per if not p.get("fecha_caducidad") or not f or p["fecha_caducidad"] >= f]
+        for p in vivos:
+            if falta <= 1e-9:
+                break
+            usar = min(falta, max(p["otorgados"] - p["consumidos"], 0))
+            p["consumidos"] += usar
+            falta -= usar
+        if falta > 1e-9 and per:
+            (vivos or per)[-1]["consumidos"] += falta   # pidió más de lo que tenía: queda en negativo
+    for p in per:
+        p["disponibles"] = round(p["otorgados"] - p["consumidos"], 4)
+        p["consumidos"] = round(p["consumidos"], 4)
+    return per
+
+
 def obtener_periodos_vacacionales_empleado(config: dict, empleado_id):
-    """Los periodos vacacionales REALES tal como los calcula Microsip
-    (tabla PERIODOS_VAC) — DIAS_CALC es lo otorgado según antigüedad,
-    DIAS es lo que le queda disponible ahora mismo (ya restando lo que
-    haya consumido); más recientes primero."""
+    """Los periodos vacacionales REALES de Microsip: días otorgados (PERIODOS_VAC.DIAS), consumidos (las vacaciones
+    registradas en VACACIONES, del periodo más viejo al más nuevo) y disponibles; más recientes primero.
+    Ojo: la pantalla de Microsip solo cuenta como consumidas las vacaciones que ya entraron en una nómina calculada;
+    aquí se restan todas las registradas (también las que todavía no llegan)."""
     if not empleado_id:
         return []
     con = _conectar(config)
@@ -1804,18 +1831,24 @@ def obtener_periodos_vacacionales_empleado(config: dict, empleado_id):
         ORDER BY FECHA_INICIAL DESC
     """, (empleado_id,))
     filas = cur.fetchall()
+    cur.execute("SELECT FECHA_INICIAL, DIAS FROM VACACIONES WHERE EMPLEADO_ID = ?", (empleado_id,))
+    vacs = [(f, float(d or 0)) for f, d in cur.fetchall()]
     con.close()
+    periodos = []
+    for fecha_inicial, dias_calc, dias, fecha_caducidad, estatus in filas:
+        otorgados = float(dias) if dias is not None else (float(dias_calc) if dias_calc is not None else 0.0)
+        periodos.append({"fecha_inicial": fecha_inicial, "otorgados": otorgados, "fecha_caducidad": fecha_caducidad,
+                         "estatus": (estatus or "").strip(), "por_ley": float(dias_calc) if dias_calc is not None else None})
+    asignar_consumo_vacaciones(periodos, vacs)
     resultado = []
-    for fecha_inicial, dias_otorgados, dias_disponibles, fecha_caducidad, estatus in filas:
-        dias_otorgados = float(dias_otorgados) if dias_otorgados is not None else 0.0
-        dias_disponibles = float(dias_disponibles) if dias_disponibles is not None else 0.0
+    for p in sorted(periodos, key=lambda p: p["fecha_inicial"] or date.min, reverse=True):
         resultado.append({
-            "fecha_inicial": fecha_inicial.isoformat() if fecha_inicial else None,
-            "dias_otorgados": dias_otorgados,
-            "dias_disponibles": dias_disponibles,
-            "dias_consumidos": dias_otorgados - dias_disponibles,
-            "fecha_caducidad": fecha_caducidad.isoformat() if fecha_caducidad else None,
-            "estatus": (estatus or "").strip(),
+            "fecha_inicial": p["fecha_inicial"].isoformat() if p["fecha_inicial"] else None,
+            "dias_otorgados": p["otorgados"],
+            "dias_disponibles": p["disponibles"],
+            "dias_consumidos": p["consumidos"],
+            "fecha_caducidad": p["fecha_caducidad"].isoformat() if p["fecha_caducidad"] else None,
+            "estatus": p["estatus"],
         })
     return resultado
     """Historial de vacaciones registradas en Microsip para ese
