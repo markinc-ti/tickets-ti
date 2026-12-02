@@ -29,6 +29,7 @@ import pdfs_reparaciones
 import pdfs_laboratorio
 import pdfs_rh
 import rh_formato_pdf
+import rh_ausencias
 import calendario_laboral
 import pdfs_equipos
 import pdfs_cotizaciones
@@ -6532,91 +6533,166 @@ def api_diagnostico_vacaciones_microsip(payload: DiagnosticoVacacionesIn, usuari
         raise HTTPException(status_code=400, detail=f"El diagnóstico falló: {e}")
 
 
-@app.get("/api/rh/ausencias")
-def api_bitacora_ausencias_rh(usuario: dict = Depends(requiere_datos_empleado_rh)):
-    """Bitácora combinada de quién va a estar (o estuvo) ausente y
-    cuándo: vacaciones aprobadas en Microsip (se jala en vivo, así que
-    en cuanto RH la aprueba ahí, aparece aquí solo, sin sincronizar
-    nada a mano) + incidencias de RH de esta app (permisos, faltas,
-    etc.) — ordenado del más próximo/reciente al más viejo."""
-    usuarios = db.listar_usuarios(usuario["empresa_id"])
-    eventos = []
+def _eventos_ausencias(empresa_id):
+    """Bitácora combinada de quién va a estar (o estuvo) ausente y cuándo:
+    vacaciones de Microsip (en vivo), incidencias de RH de esta app, vacaciones de
+    empleados en prueba y por ajuste de antigüedad, y vacaciones pedidas por aprobar.
+    Cada evento trae categoria, persona, número de empleado, sucursal y, cuando se
+    conoce, dias_lista (solo los días que cuentan: sin domingos ni festivos)."""
+    usuarios = db.listar_usuarios(empresa_id)
+    por_id = {u["id"]: u for u in usuarios}
+    por_numero = {asistencia.normalizar_codigo(u["numero_empleado"]): u for u in usuarios if u.get("numero_empleado")}
 
-    numeros_empleado = [u["numero_empleado"] for u in usuarios if u.get("numero_empleado")]
-    if numeros_empleado:
-        config = db.obtener_config_microsip(usuario["empresa_id"])
+    def de_usuario(uid, nombre=None):
+        u = por_id.get(uid) or {}
+        return {"usuario_id": uid, "persona": u.get("nombre_completo") or nombre,
+                "numero_empleado": u.get("numero_empleado"), "sucursal": u.get("sucursal_nombre")}
+
+    eventos = []
+    if por_numero:
+        config = db.obtener_config_microsip(empresa_id)
         if config and config.get("microsip_host"):
             try:
-                vacaciones = microsip.obtener_vacaciones_multiples_empleados(config, numeros_empleado)
-                for v in vacaciones:
+                for v in microsip.obtener_vacaciones_multiples_empleados(config, [u["numero_empleado"] for u in por_numero.values()]):
+                    u = por_numero.get(asistencia.normalizar_codigo(v.get("numero_empleado"))) or {}
+                    per = _periodo_vacacion(v["fecha_inicial"], v.get("dias") or 1) if v.get("fecha_inicial") else {}
                     eventos.append({
-                        "origen": "vacaciones_microsip",
-                        "persona": v["nombre_completo"],
-                        "tipo": "Vacaciones",
-                        "fecha_inicio": v["fecha_inicial"],
-                        "fecha_fin": v["fecha_fin"],
-                        "estado": v["estatus"],
-                        "detalle": v["descripcion"],
+                        "origen": "vacaciones_microsip", "categoria": "vacaciones",
+                        **de_usuario(u.get("id"), v["nombre_completo"]),
+                        "numero_empleado": v.get("numero_empleado"),
+                        "tipo": "Vacaciones", "dias": v.get("dias"),
+                        "fecha_inicio": v["fecha_inicial"], "fecha_fin": per.get("fecha_fin") or v["fecha_fin"],
+                        "dias_lista": per.get("dias_lista"),
+                        "estado": v["estatus"], "detalle": v["descripcion"],
                     })
             except Exception as e:
                 print(f"[rh_ausencias] Error consultando vacaciones de Microsip: {e}")
 
-    incidencias = db.listar_incidencias_rh(usuario["empresa_id"], None, None)
-    for i in incidencias:
+    for i in db.listar_incidencias_rh(empresa_id, None, None):
         eventos.append({
-            "origen": "incidencia_app",
-            "persona": i.get("usuario_nombre"),
-            "tipo": i.get("tipo"),
-            "fecha_inicio": str(i.get("fecha_inicio")) if i.get("fecha_inicio") else None,
-            "fecha_fin": str(i.get("fecha_fin")) if i.get("fecha_fin") else None,
-            "estado": i.get("estado"),
-            "detalle": i.get("motivo"),
-            "horas": i.get("horas"),
+            "origen": "incidencia_app", "categoria": "incidencia", **de_usuario(i.get("usuario_id"), i.get("usuario_nombre")),
+            "tipo": rh_ausencias.NOMBRES_TIPO_INCIDENCIA.get(i.get("tipo"), i.get("tipo")), "tipo_clave": i.get("tipo"),
+            "fecha_inicio": str(i.get("fecha_inicio"))[:10] if i.get("fecha_inicio") else None,
+            "fecha_fin": str(i.get("fecha_fin"))[:10] if i.get("fecha_fin") else None,
+            "estado": i.get("estado"), "detalle": i.get("motivo"), "horas": i.get("horas"),
+            "incidencia_id": i.get("id"),
         })
 
     # Vacaciones de empleados en prueba (las pide la persona o las captura RH en su ficha).
-    for v in db.listar_vacaciones_prueba_empresa(usuario["empresa_id"], solo_solicitadas=False):
+    for v in db.listar_vacaciones_prueba_empresa(empresa_id, solo_solicitadas=False):
         if v.get("estado") not in ("pendiente", "aprobada"):
             continue
         per = _periodo_vacacion(v["fecha_inicio"], v["dias"])
         eventos.append({
-            "origen": "vacaciones_prueba_app",
-            "persona": v.get("usuario_nombre"),
-            "tipo": "Vacaciones",
-            "fecha_inicio": str(v["fecha_inicio"])[:10],
-            "fecha_fin": per.get("fecha_fin") or str(v["fecha_inicio"])[:10],
-            "dias_lista": per.get("dias_lista"),  # el calendario no pinta domingos ni festivos
-            "estado": v.get("estado"),
-            "detalle": v.get("descripcion"),
+            "origen": "vacaciones_prueba_app", "categoria": "vacaciones", **de_usuario(v.get("usuario_id"), v.get("usuario_nombre")),
+            "tipo": "Vacaciones (en prueba)", "dias": float(v.get("dias") or 0),
+            "fecha_inicio": str(v["fecha_inicio"])[:10], "fecha_fin": per.get("fecha_fin") or str(v["fecha_inicio"])[:10],
+            "dias_lista": per.get("dias_lista"), "estado": v.get("estado"), "detalle": v.get("descripcion"),
         })
 
-    # Vacaciones pedidas/aprobadas por ajuste de antigüedad (empleados con
-    # fecha_ingreso_ajustada activa) — no salen en Microsip porque nunca lo
-    # tocan, así que sin esto desaparecían por completo del calendario.
-    for v in db.listar_vacaciones_ajuste_empresa(usuario["empresa_id"]):
+    # Vacaciones por ajuste de antigüedad: no salen en Microsip porque nunca lo tocan.
+    for v in db.listar_vacaciones_ajuste_empresa(empresa_id):
         fecha_inicio_str = str(v["fecha_inicio"])[:10]
-        per = _periodo_vacacion(fecha_inicio_str, v["dias"])  # sin domingos ni festivos
+        per = _periodo_vacacion(fecha_inicio_str, v["dias"])
         eventos.append({
-            "origen": "vacaciones_ajuste_app",
-            "persona": v.get("usuario_nombre"),
-            "tipo": "Vacaciones",
-            "fecha_inicio": fecha_inicio_str,
-            "fecha_fin": per.get("fecha_fin") or fecha_inicio_str,
-            "dias_lista": per.get("dias_lista"),
-            "estado": v.get("estado"),
-            "detalle": v.get("descripcion"),
+            "origen": "vacaciones_ajuste_app", "categoria": "vacaciones", **de_usuario(v.get("usuario_id"), v.get("usuario_nombre")),
+            "tipo": "Vacaciones (ajuste de antigüedad)", "dias": float(v.get("dias") or 0),
+            "fecha_inicio": fecha_inicio_str, "fecha_fin": per.get("fecha_fin") or fecha_inicio_str,
+            "dias_lista": per.get("dias_lista"), "estado": v.get("estado"), "detalle": v.get("descripcion"),
             "vacacion_ajuste_id": v.get("id"),
         })
 
-    for v in db.listar_solicitudes_vacaciones_microsip(usuario["empresa_id"], None, "pendiente"):
+    # Pedidas desde la app que RH todavía no aprueba (las aprobadas ya vienen de Microsip).
+    for v in db.listar_solicitudes_vacaciones_microsip(empresa_id, None, "pendiente"):
+        per = _periodo_vacacion(v["fecha_inicio"], v.get("dias") or 1)
         eventos.append({
-            "origen": "vacaciones_app_pendiente", "persona": v.get("usuario_nombre"), "tipo": "Vacaciones (por aprobar)",
-            "fecha_inicio": v["fecha_inicio"], "fecha_fin": v["fecha_inicio"], "estado": "pendiente",
-            "detalle": v.get("descripcion"),
+            "origen": "vacaciones_app_pendiente", "categoria": "vacaciones", **de_usuario(v.get("usuario_id"), v.get("usuario_nombre")),
+            "tipo": "Vacaciones (por aprobar)", "dias": v.get("dias"),
+            "fecha_inicio": v["fecha_inicio"], "fecha_fin": per.get("fecha_fin") or v["fecha_inicio"],
+            "dias_lista": per.get("dias_lista"), "estado": "pendiente", "detalle": v.get("descripcion"),
         })
 
     eventos.sort(key=lambda e: e["fecha_inicio"] or "", reverse=True)
     return eventos
+
+
+def _eventos_checador(empresa_id, desde, hasta):
+    """Faltas, retardos y días sin checada de salida que marca el checador en el rango
+    (las faltas justificadas por vacaciones o incidencias aprobadas no salen como falta)."""
+    if not db.primera_checada(empresa_id):
+        return [], ["Todavía no hay checadas: las faltas y retardos del checador no se incluyen."]
+    rep = _reporte_asistencia(empresa_id, desde, hasta)
+    eventos = []
+    for e in rep.get("empleados") or []:
+        base = {"origen": "checador", "usuario_id": e.get("usuario_id"), "persona": e.get("nombre"),
+                "numero_empleado": e.get("numero_empleado"), "sucursal": e.get("sucursal")}
+        for dia in e.get("dias") or []:
+            est = dia.get("estatus")
+            if est not in ("falta", "retardo", "sin_salida"):
+                continue
+            ev = {**base, "categoria": est, "fecha_inicio": dia["fecha"], "fecha_fin": dia["fecha"],
+                  "estado": "sin_justificar" if est == "falta" else None,
+                  "tipo": {"falta": "Falta (no checó)", "retardo": "Retardo", "sin_salida": "Sin checada de salida"}[est],
+                  "horario": dia.get("horario_dia"), "entrada": dia.get("entrada"), "salida": dia.get("salida")}
+            if est == "retardo":
+                ev["minutos"] = dia.get("minutos_retardo") or 0
+                ev["detalle"] = f"Entró {dia.get('entrada') or '—'} (+{ev['minutos']} min) · horario {dia.get('horario_dia') or '—'}"
+            elif est == "sin_salida":
+                ev["detalle"] = f"Solo checó la entrada a las {dia.get('entrada') or '—'}"
+            else:
+                ev["detalle"] = f"No checó · horario {dia.get('horario_dia') or '—'}"
+            eventos.append(ev)
+    return eventos, list(rep.get("avisos") or [])
+
+
+def _rango_ausencias(desde, hasta, maximo):
+    try:
+        d = date.fromisoformat(desde) if desde else None
+        h = date.fromisoformat(hasta) if hasta else d
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida (usa AAAA-MM-DD).")
+    if not d:
+        raise HTTPException(status_code=400, detail="Falta la fecha.")
+    if h < d:
+        d, h = h, d
+    if (h - d).days + 1 > maximo:
+        raise HTTPException(status_code=400, detail=f"El rango es muy grande: máximo {maximo} días.")
+    return d, h
+
+
+@app.get("/api/rh/ausencias")
+def api_bitacora_ausencias_rh(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    return _eventos_ausencias(usuario["empresa_id"])
+
+
+@app.get("/api/rh/ausencias/checador")
+def api_ausencias_checador_rh(desde: str, hasta: Optional[str] = None, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Faltas, retardos y sin salida del checador para pintar el mes del calendario."""
+    d, h = _rango_ausencias(desde, hasta, 62)
+    eventos, avisos = _eventos_checador(usuario["empresa_id"], d, h)
+    return {"desde": d.isoformat(), "hasta": h.isoformat(), "eventos": eventos, "avisos": avisos}
+
+
+@app.get("/api/rh/ausencias/excel")
+def api_ausencias_excel_rh(desde: str, hasta: Optional[str] = None, por: Optional[str] = "periodo",
+                           usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Excel de faltas e incidencias (y vacaciones y retardos) de un día, un periodo o un mes:
+    hoja Detalle (un renglón por persona y día), Resumen por persona y Por día."""
+    d, h = _rango_ausencias(desde, hasta, 186)
+    eid = usuario["empresa_id"]
+    eventos = [e for e in _eventos_ausencias(eid) if rh_ausencias.dias_del_evento(e, d, h)]
+    avisos = []
+    try:
+        chk, avisos = _eventos_checador(eid, d, h)
+        eventos += chk
+    except Exception as e:
+        print(f"[rh_ausencias] checador: {e}")
+        avisos.append(f"No se pudieron calcular las faltas del checador: {e}")
+    empresa = db.obtener_empresa(eid) or {}
+    contenido = rh_ausencias.excel(eventos, d, h, empresa.get("nombre") or "", por or "periodo", avisos)
+    nombre = f"faltas_incidencias_{d.isoformat()}" + ("" if d == h else f"_al_{h.isoformat()}") + ".xlsx"
+    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename={nombre}"})
 
 
 @app.get("/api/rh/empleado/{usuario_id}/ficha")

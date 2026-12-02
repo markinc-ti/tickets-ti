@@ -898,6 +898,7 @@
   </header>
   <main>
     <div class="admin-tabs" style="max-width:1100px; margin:0 auto 18px;" id="tabsRH">
+      <button class="admin-tab" id="tabRHAusencias" onclick="cambiarRHTab('ausencias')" style="display:none;">📅 Calendario</button>
       <button class="admin-tab" id="tabRHMias" onclick="cambiarRHTab('mias')">Mis incidencias</button>
       <button class="admin-tab" id="tabRHMisHoras" onclick="cambiarRHTab('mishoras')">🕒 Mis horas</button>
       <button class="admin-tab" id="tabRHMiAsistencia" onclick="cambiarRHTab('miasistencia')">⏱️ Mi asistencia</button>
@@ -907,7 +908,6 @@
       <button class="admin-tab" id="tabRHPersonal" onclick="cambiarRHTab('personal')" style="display:none;">👥 Personal</button>
       <button class="admin-tab" id="tabRHNomina" onclick="cambiarRHTab('nomina')" style="display:none;">💵 Nómina semanal</button>
       <button class="admin-tab" id="tabRHEmpleados" onclick="cambiarRHTab('empleados')" style="display:none;">Empleados (Microsip)</button>
-      <button class="admin-tab" id="tabRHAusencias" onclick="cambiarRHTab('ausencias')" style="display:none;">📅 Ausencias</button>
       <button class="admin-tab" id="tabRHAsistencia" onclick="cambiarRHTab('asistencia')" style="display:none;">⏱️ Asistencia</button>
       <button class="admin-tab" id="tabRHVacaciones" onclick="cambiarRHTab('vacaciones')" style="display:none;">🏖️ Vacaciones</button>
       <button class="admin-tab" id="tabRHPrueba" onclick="cambiarRHTab('prueba')" style="display:none;">🆕 En prueba</button>
@@ -1174,8 +1174,9 @@ function aplicarApariencia(apariencia) {
 // esconde las que no son de la categoría elegida.
 const GRUPOS_PESTANAS = {
   tabsRH: [
+    { titulo: '📅 Calendario', ids: ['tabRHAusencias'] },
     { titulo: '🙋 Mi espacio', ids: ['tabRHMias', 'tabRHMisHoras', 'tabRHMiAsistencia'] },
-    { titulo: '📝 Incidencias y horas', ids: ['tabRHEncargado', 'tabRHTodas', 'tabRHHoras', 'tabRHAusencias'] },
+    { titulo: '📝 Incidencias y horas', ids: ['tabRHEncargado', 'tabRHTodas', 'tabRHHoras'] },
     { titulo: '⏱️ Asistencia', ids: ['tabRHAsistencia', 'tabRHChecadorApp'] },
     { titulo: () => (typeof rhSinMicrosip === 'function' && rhSinMicrosip()) ? '👥 Personal y nómina' : '👥 Personal (Microsip)',
       ids: ['tabRHPersonal', 'tabRHNomina', 'tabRHEmpleados', 'tabRHVacaciones', 'tabRHPrueba'] },
@@ -9725,7 +9726,8 @@ async function abrirRH() {
   document.getElementById('tabRHEncargado').style.display = esEncargadoSucursal ? 'inline-block' : 'none';
   document.getElementById('btnReporteRHPDF').style.display = (esAdmin || esRH) ? 'inline-block' : 'none';
   if (esAdmin || esRH || esEncargadoSucursal) USUARIOS_EMPRESA = await api('/api/usuarios/todos');
-  await cambiarRHTab((esAdmin || esRH) ? 'todas' : (esEncargadoSucursal ? 'encargado' : 'mias'));
+  // Quien ve los datos de RH entra directo al calendario (vacaciones, incidencias, faltas y retardos).
+  await cambiarRHTab(esRH ? 'ausencias' : (esAdmin ? 'todas' : (esEncargadoSucursal ? 'encargado' : 'mias')));
 }
 
 async function cambiarRHTab(tab) {
@@ -12923,130 +12925,308 @@ function exportarNominaExcel() {
   ], 'Nomina', `nomina_${n.semana_inicio}_al_${n.semana_fin}`);
 }
 
+// ---- Calendario de RH (pantalla de inicio de Recursos Humanos) ----
+// Junta vacaciones (Microsip y app), incidencias de RH y lo que marca el checador
+// (faltas, retardos, sin checada de salida). Excel por día, periodo o mes.
 let AUSENCIAS_MES_ACTUAL = null; // {anio, mes} — mes es 1-12
-let AUSENCIAS_CACHE = null; // todos los eventos, se piden una sola vez y se filtran por mes en el navegador
+let AUSENCIAS_CACHE = null; // vacaciones e incidencias: se piden una vez y se filtran por mes en el navegador
+let AUSENCIAS_CHK = {}; // 'AAAA-MM' -> {eventos, avisos} del checador (se pide por mes)
+let AUS_FILTRO = { vacaciones: true, incidencia: true, falta: true, retardo: true, texto: '', sucursal: '' };
+const AUS_ESTADOS_FUERA = ['rechazada', 'rechazado', 'cancelada', 'cancelado'];
+const AUS_CATEGORIAS = {
+  falta: { icono: '❌', nombre: 'Faltas', color: 'rgba(216,25,47,0.22)' },
+  incidencia: { icono: '📋', nombre: 'Incidencias', color: 'rgba(47,110,186,0.20)' },
+  vacaciones: { icono: '🏖️', nombre: 'Vacaciones', color: 'rgba(26,127,55,0.18)' },
+  retardo: { icono: '⏰', nombre: 'Retardos', color: 'rgba(232,163,61,0.25)' },
+  sin_salida: { icono: '🚪', nombre: 'Sin salida', color: 'rgba(232,163,61,0.15)' },
+};
+
+function _ausClaveMes() {
+  const { anio, mes } = AUSENCIAS_MES_ACTUAL;
+  return `${anio}-${String(mes).padStart(2, '0')}`;
+}
+function _ausRangoMes() {
+  const { anio, mes } = AUSENCIAS_MES_ACTUAL;
+  const m = String(mes).padStart(2, '0');
+  return { desde: `${anio}-${m}-01`, hasta: `${anio}-${m}-${String(new Date(anio, mes, 0).getDate()).padStart(2, '0')}` };
+}
+function _ausCategoria(e) {
+  if (e.categoria) return e.categoria;
+  return /vacaciones/.test(e.origen || '') ? 'vacaciones' : 'incidencia';
+}
+function _esVacacionAusencia(e) { return _ausCategoria(e) === 'vacaciones'; }
+function _iconoAusencia(e) { return (AUS_CATEGORIAS[_ausCategoria(e)] || {}).icono || '📋'; }
+function _colorAusencia(e) {
+  const cat = _ausCategoria(e);
+  if ((cat === 'vacaciones' || cat === 'incidencia') && /pendiente|propuesta/.test(e.estado || '')) return 'rgba(212,160,23,0.25)'; // por aprobar
+  return (AUS_CATEGORIAS[cat] || {}).color || 'rgba(155,157,159,0.2)';
+}
+function _ausNombreEstado(e) {
+  if (!e.estado) return '';
+  if (e.estado === 'sin_justificar') return 'Sin justificar';
+  if (e.estado === 'A') return 'Autorizada (Microsip)';
+  return (typeof NOMBRES_ESTADO_INCIDENCIA_RH !== 'undefined' && NOMBRES_ESTADO_INCIDENCIA_RH[e.estado]) || e.estado;
+}
 
 async function cambiarMesAusencias(delta) {
   AUSENCIAS_MES_ACTUAL.mes += delta;
   if (AUSENCIAS_MES_ACTUAL.mes > 12) { AUSENCIAS_MES_ACTUAL.mes = 1; AUSENCIAS_MES_ACTUAL.anio++; }
   if (AUSENCIAS_MES_ACTUAL.mes < 1) { AUSENCIAS_MES_ACTUAL.mes = 12; AUSENCIAS_MES_ACTUAL.anio--; }
   dibujarAusenciasRH();
+  _ausCargarChecador();
 }
 
-function _esVacacionAusencia(e) {
-  return e.origen === 'vacaciones_microsip' || e.origen === 'vacaciones_ajuste_app';
-}
-function _iconoAusencia(e) {
-  return _esVacacionAusencia(e) ? '🏖️' : '📋';
-}
-function _colorAusencia(e) {
-  if (_esVacacionAusencia(e)) {
-    if (e.estado === 'pendiente') return 'rgba(212,160,23,0.22)'; // amarillo — esperando aprobación de RH
-    if (e.estado === 'rechazada') return 'rgba(155,157,159,0.2)'; // rechazada, ya no cuenta — gris neutro
-    return 'rgba(26,127,55,0.15)'; // aprobada (o el estatus que venga de Microsip)
-  }
-  return 'rgba(155,157,159,0.2)';
+function irAHoyAusencias() {
+  const hoy = new Date();
+  AUSENCIAS_MES_ACTUAL = { anio: hoy.getFullYear(), mes: hoy.getMonth() + 1 };
+  dibujarAusenciasRH();
+  _ausCargarChecador();
 }
 
 async function renderAusenciasRH() {
   const hoy = new Date();
   if (!AUSENCIAS_MES_ACTUAL) AUSENCIAS_MES_ACTUAL = { anio: hoy.getFullYear(), mes: hoy.getMonth() + 1 };
   const cont = document.getElementById('rhContenido');
-  cont.innerHTML = '<p style="font-size:12px; color:var(--muted);">Cargando ausencias…</p>';
+  cont.innerHTML = '<p style="font-size:12px; color:var(--muted);">Cargando calendario…</p>';
+  AUSENCIAS_CHK = {}; // al entrar se vuelve a pedir lo del checador (puede haber checadas nuevas)
   try {
     AUSENCIAS_CACHE = await api('/api/rh/ausencias');
-    dibujarAusenciasRH();
   } catch (e) {
     cont.innerHTML = `<p style="color:var(--copper);">${escapeHtml(e.message)}</p>`;
+    return;
   }
+  dibujarAusenciasRH();
+  _ausCargarChecador();
 }
 
+async function _ausCargarChecador() {
+  const clave = _ausClaveMes();
+  if (AUSENCIAS_CHK[clave]) return;
+  AUSENCIAS_CHK[clave] = { cargando: true, eventos: [], avisos: [] };
+  const { desde, hasta } = _ausRangoMes();
+  try {
+    AUSENCIAS_CHK[clave] = await api(`/api/rh/ausencias/checador?desde=${desde}&hasta=${hasta}`);
+  } catch (e) {
+    AUSENCIAS_CHK[clave] = { eventos: [], avisos: [`No se pudieron calcular las faltas del checador: ${e.message}`] };
+  }
+  if (RH_TAB === 'ausencias' && _ausClaveMes() === clave && document.getElementById('ausGrid')) _ausPintar();
+}
+
+function _ausFiltroUI(campo, valor) {
+  AUS_FILTRO[campo] = valor;
+  if (campo === 'texto') {
+    clearTimeout(window.__ausTimer);
+    window.__ausTimer = setTimeout(_ausPintar, 200);
+  } else _ausPintar();
+}
+
+// Arma el esqueleto una vez (filtros y botones) y luego solo repinta mes, totales y cuadrícula.
 function dibujarAusenciasRH() {
-  const { anio, mes } = AUSENCIAS_MES_ACTUAL;
   const cont = document.getElementById('rhContenido');
+  if (!document.getElementById('ausGrid')) {
+    const chip = (cat) => `
+      <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; padding:4px 8px; border-radius:14px; background:${AUS_CATEGORIAS[cat].color}; cursor:pointer;">
+        <input type="checkbox" style="width:auto; margin:0;" ${AUS_FILTRO[cat] ? 'checked' : ''} onchange="_ausFiltroUI('${cat}', this.checked)">
+        ${AUS_CATEGORIAS[cat].icono} ${AUS_CATEGORIAS[cat].nombre}
+      </label>`;
+    cont.innerHTML = `
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
+        <div style="display:flex; gap:6px;">
+          <button class="secondary" onclick="cambiarMesAusencias(-1)">← Anterior</button>
+          <button class="secondary" onclick="irAHoyAusencias()">Hoy</button>
+          <button class="secondary" onclick="cambiarMesAusencias(1)">Siguiente →</button>
+        </div>
+        <h2 id="ausTitulo" style="margin:0; font-family:'JetBrains Mono',monospace;"></h2>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button class="primary" onclick="_ausExcelMes(this)">📥 Excel del mes</button>
+          <button class="secondary" onclick="abrirExcelAusenciasUI('dia')">📥 De un día</button>
+          <button class="secondary" onclick="abrirExcelAusenciasUI('periodo')">📥 De un periodo</button>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+        ${['falta', 'incidencia', 'vacaciones', 'retardo'].map(chip).join('')}
+        <select id="ausSucursal" onchange="_ausFiltroUI('sucursal', this.value)" style="font-size:12px; padding:5px; width:auto;"></select>
+        <input id="ausBuscar" type="search" placeholder="Buscar persona…" value="${escapeHtml(AUS_FILTRO.texto)}"
+               oninput="_ausFiltroUI('texto', this.value)" style="font-size:12px; padding:5px 8px; width:180px;">
+      </div>
+      <div id="ausTotales" style="display:flex; gap:14px; flex-wrap:wrap; font-size:12px; margin-bottom:8px;"></div>
+      <div id="ausAvisos"></div>
+      <p style="font-size:11px; color:var(--muted); margin:0 0 10px;">
+        Amarillo = por aprobar. Las faltas y retardos salen del checador; una falta cubierta por vacaciones o por una incidencia aprobada ya no sale como falta.
+        Dale clic a un día para ver el detalle.
+      </p>
+      <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; text-align:center; font-size:11px; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">
+        ${['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map(d => `<div>${d}</div>`).join('')}
+      </div>
+      <div id="ausGrid" style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;"></div>
+    `;
+  }
+  _ausPintar();
+}
+
+function _ausEventosDelMes() {
+  const clave = _ausClaveMes();
+  const chk = AUSENCIAS_CHK[clave] || { eventos: [], avisos: [], cargando: true };
+  return { todos: [...(AUSENCIAS_CACHE || []), ...(chk.eventos || [])], chk };
+}
+
+function _ausPasaFiltro(e) {
+  if (AUS_ESTADOS_FUERA.includes(e.estado)) return false;
+  const cat = _ausCategoria(e);
+  const llave = cat === 'sin_salida' ? 'retardo' : cat; // "sin salida" va con los retardos
+  if (!AUS_FILTRO[llave]) return false;
+  if (AUS_FILTRO.sucursal && (e.sucursal || '') !== AUS_FILTRO.sucursal) return false;
+  const t = (AUS_FILTRO.texto || '').trim().toLowerCase();
+  if (t && !((e.persona || '').toLowerCase().includes(t) || String(e.numero_empleado || '').includes(t))) return false;
+  return true;
+}
+
+function _ausPintar() {
+  const grid = document.getElementById('ausGrid');
+  if (!grid) return;
+  const { anio, mes } = AUSENCIAS_MES_ACTUAL;
   const mesStr = String(mes).padStart(2, '0');
   const ultimoDia = new Date(anio, mes, 0).getDate();
   const primerDiaSemana = new Date(anio, mes - 1, 1).getDay(); // 0=domingo
+  document.getElementById('ausTitulo').textContent = `${NOMBRES_MES[mes]} ${anio}`;
 
-  // Un evento "toca" un día del mes en curso si ese día cae entre su
-  // fecha_inicio y fecha_fin (inclusive) — así una vacación de varios
-  // días se ve reflejada en cada día que abarca, no solo el primero.
+  const { todos, chk } = _ausEventosDelMes();
+  // Sucursales para el filtro (de todo lo cargado).
+  const sel = document.getElementById('ausSucursal');
+  const sucursales = [...new Set(todos.map(e => e.sucursal).filter(Boolean))].sort();
+  sel.innerHTML = `<option value="">Todas las sucursales</option>` +
+    sucursales.map(s => `<option value="${escapeHtml(s)}" ${s === AUS_FILTRO.sucursal ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('');
+
+  // Un evento "toca" cada día que abarca (las vacaciones solo los días que cuentan, sin domingos ni festivos).
   const porDia = {};
-  for (let d = 1; d <= ultimoDia; d++) {
-    porDia[`${anio}-${mesStr}-${String(d).padStart(2, '0')}`] = [];
-  }
-  (AUSENCIAS_CACHE || []).forEach(e => {
+  for (let d = 1; d <= ultimoDia; d++) porDia[`${anio}-${mesStr}-${String(d).padStart(2, '0')}`] = [];
+  const totales = { falta: 0, retardo: 0, sin_salida: 0, vacaciones: 0, incidencia: 0 };
+  const personasVac = new Set();
+  todos.filter(_ausPasaFiltro).forEach(e => {
     if (!e.fecha_inicio) return;
     const inicio = e.fecha_inicio;
     const fin = e.fecha_fin || e.fecha_inicio;
-    // Vacaciones de la app: solo los días que cuentan (sin domingos ni festivos).
     const soloDias = Array.isArray(e.dias_lista) && e.dias_lista.length ? new Set(e.dias_lista) : null;
     Object.keys(porDia).forEach(fechaDia => {
-      if (soloDias ? soloDias.has(fechaDia) : (fechaDia >= inicio && fechaDia <= fin)) porDia[fechaDia].push(e);
+      if (soloDias ? soloDias.has(fechaDia) : (fechaDia >= inicio && fechaDia <= fin)) {
+        porDia[fechaDia].push(e);
+        const cat = _ausCategoria(e);
+        totales[cat] = (totales[cat] || 0) + 1;
+        if (cat === 'vacaciones') personasVac.add(e.persona);
+      }
     });
   });
+  const ordenCat = { falta: 0, incidencia: 1, vacaciones: 2, retardo: 3, sin_salida: 4 };
+  Object.values(porDia).forEach(l => l.sort((a, b) => (ordenCat[_ausCategoria(a)] - ordenCat[_ausCategoria(b)]) || (a.persona || '').localeCompare(b.persona || '')));
   window.__AUSENCIAS_POR_DIA = porDia;
 
+  document.getElementById('ausTotales').innerHTML = `
+    <span><b>Este mes:</b></span>
+    <span>❌ <b>${totales.falta}</b> falta(s)${chk.cargando ? ' <span style="color:var(--muted);">(calculando…)</span>' : ''}</span>
+    <span>⏰ <b>${totales.retardo}</b> retardo(s)</span>
+    <span>🚪 <b>${totales.sin_salida}</b> sin salida</span>
+    <span>🏖️ <b>${totales.vacaciones}</b> día(s) de vacaciones · ${personasVac.size} persona(s)</span>
+    <span>📋 <b>${totales.incidencia}</b> día(s) con incidencia</span>`;
+  document.getElementById('ausAvisos').innerHTML = (chk.avisos || []).map(a =>
+    `<div style="font-size:11px; color:#e8a33d; margin-bottom:4px;">⚠️ ${escapeHtml(a)}</div>`).join('');
+
   const celdas = [];
-  for (let i = 0; i < primerDiaSemana; i++) celdas.push(null); // relleno antes del día 1
+  for (let i = 0; i < primerDiaSemana; i++) celdas.push(null);
   for (let d = 1; d <= ultimoDia; d++) celdas.push(d);
+  const hoyStr = new Date().toLocaleDateString('sv-SE');
 
-  const hoyStr = new Date().toISOString().slice(0, 10);
-
-  cont.innerHTML = `
-    <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:16px;">
-      <button class="secondary" onclick="cambiarMesAusencias(-1)">← Mes anterior</button>
-      <h2 style="margin:0; font-family:'JetBrains Mono',monospace;">${NOMBRES_MES[mes]} ${anio}</h2>
-      <button class="secondary" onclick="cambiarMesAusencias(1)">Mes siguiente →</button>
-    </div>
-    <p style="font-size:12px; color:var(--muted); margin-bottom:14px;">
-      🏖️ Vacaciones (Microsip y app) · 📋 Incidencias (esta app) — amarillo = vacaciones pendientes de aprobar. Dale clic a un día para ver el detalle. Se jala en vivo, sin sincronizar nada a mano.
-    </p>
-    <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; text-align:center; font-size:11px; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">
-      ${['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map(d => `<div>${d}</div>`).join('')}
-    </div>
-    <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;">
-      ${celdas.map(d => {
-        if (d === null) return `<div style="min-height:80px;"></div>`;
-        const fecha = `${anio}-${mesStr}-${String(d).padStart(2, '0')}`;
-        const eventos = porDia[fecha] || [];
-        const esHoy = fecha === hoyStr;
-        return `
-          <div onclick="${eventos.length ? `abrirDetalleDiaAusenciasRH('${fecha}')` : ''}"
-               style="min-height:80px; border:1px solid rgba(155,157,159,0.25); border-radius:6px; padding:4px; ${eventos.length ? 'cursor:pointer;' : ''} ${esHoy ? 'background:rgba(216,25,47,0.08); border-color:var(--copper);' : ''}">
-            <div style="font-size:11px; color:${esHoy ? 'var(--copper)' : 'var(--muted)'}; font-weight:${esHoy ? 'bold' : 'normal'};">${d}</div>
-            ${eventos.slice(0, 3).map(e => `
-              <div style="font-size:10px; background:${_colorAusencia(e)}; border-radius:4px; padding:1px 4px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
-                ${_iconoAusencia(e)} ${escapeHtml((e.persona || '').split(',')[0].split('/')[0])}
-              </div>
-            `).join('')}
-            ${eventos.length > 3 ? `<div style="font-size:10px; color:var(--muted); margin-top:2px;">+${eventos.length - 3} más</div>` : ''}
+  grid.innerHTML = celdas.map(d => {
+    if (d === null) return `<div style="min-height:92px;"></div>`;
+    const fecha = `${anio}-${mesStr}-${String(d).padStart(2, '0')}`;
+    const eventos = porDia[fecha] || [];
+    const visibles = eventos.filter(e => !['retardo', 'sin_salida'].includes(_ausCategoria(e)));
+    const retardos = eventos.filter(e => _ausCategoria(e) === 'retardo').length;
+    const sinSalida = eventos.filter(e => _ausCategoria(e) === 'sin_salida').length;
+    const esHoy = fecha === hoyStr;
+    const esDomingo = new Date(anio, mes - 1, d).getDay() === 0;
+    return `
+      <div onclick="abrirDetalleDiaAusenciasRH('${fecha}')"
+           style="min-height:92px; border:1px solid rgba(155,157,159,0.25); border-radius:6px; padding:4px; cursor:pointer; text-align:left;
+                  ${esHoy ? 'background:rgba(216,25,47,0.08); border-color:var(--copper);' : (esDomingo ? 'background:rgba(155,157,159,0.06);' : '')}">
+        <div style="font-size:11px; color:${esHoy ? 'var(--copper)' : 'var(--muted)'}; font-weight:${esHoy ? 'bold' : 'normal'};">${d}</div>
+        ${visibles.slice(0, 3).map(e => `
+          <div title="${escapeHtml((e.persona || '') + ' · ' + (e.tipo || ''))}" style="font-size:10px; background:${_colorAusencia(e)}; border-radius:4px; padding:1px 4px; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+            ${_iconoAusencia(e)} ${escapeHtml((e.persona || '').split(',')[0].split('/')[0])}
           </div>
-        `;
-      }).join('')}
-    </div>
-  `;
+        `).join('')}
+        ${visibles.length > 3 ? `<div style="font-size:10px; color:var(--muted); margin-top:2px;">+${visibles.length - 3} más</div>` : ''}
+        ${retardos || sinSalida ? `<div style="font-size:10px; margin-top:3px; color:#b7791f;">${retardos ? `⏰ ${retardos}` : ''}${retardos && sinSalida ? ' · ' : ''}${sinSalida ? `🚪 ${sinSalida}` : ''}</div>` : ''}
+      </div>
+    `;
+  }).join('');
 }
 
 function abrirDetalleDiaAusenciasRH(fecha) {
   const eventos = (window.__AUSENCIAS_POR_DIA || {})[fecha] || [];
   const [anio, mes, dia] = fecha.split('-').map(Number);
   const diaSemana = NOMBRES_DIA_SEMANA[new Date(anio, mes - 1, dia).getDay()];
+  const grupos = ['falta', 'incidencia', 'vacaciones', 'retardo', 'sin_salida'].map(cat => ({ cat, lista: eventos.filter(e => _ausCategoria(e) === cat) })).filter(g => g.lista.length);
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2>${diaSemana} ${dia} de ${NOMBRES_MES[mes]} ${anio}</h2>
-    ${eventos.map(e => `
-      <div style="border:1px solid rgba(155,157,159,0.25); border-radius:8px; padding:12px; margin-top:10px;">
-        <div style="font-weight:bold; font-size:14px;">${_iconoAusencia(e)} ${escapeHtml(e.persona || '—')}</div>
-        <div style="font-size:12px; color:var(--muted); margin-top:4px;">
-          <b>Tipo:</b> ${escapeHtml(e.tipo || '—')}
-          ${e.horas ? ` · <b>Horas:</b> ${e.horas}` : ''}
-          · <b>Estado:</b> ${escapeHtml(e.estado || '—')}
+    <button class="secondary" style="margin:4px 0 8px;" onclick="_ausExcel(this, '${fecha}', '${fecha}', 'dia')">📥 Excel de este día</button>
+    ${grupos.map(g => `
+      <h3 style="font-size:13px; margin:14px 0 4px;">${AUS_CATEGORIAS[g.cat].icono} ${AUS_CATEGORIAS[g.cat].nombre} (${g.lista.length})</h3>
+      ${g.lista.map(e => `
+        <div style="border:1px solid rgba(155,157,159,0.25); border-left:4px solid ${_colorAusencia(e).replace(/0\.\d+\)$/, '0.9)')}; border-radius:8px; padding:8px 10px; margin-top:6px;">
+          <div style="font-weight:bold; font-size:13px;">${escapeHtml(e.persona || '—')}
+            <span style="font-weight:normal; font-size:11px; color:var(--muted);">${e.numero_empleado ? `#${escapeHtml(String(e.numero_empleado))}` : ''}${e.sucursal ? ` · ${escapeHtml(e.sucursal)}` : ''}</span></div>
+          <div style="font-size:12px; color:var(--muted); margin-top:2px;">
+            ${escapeHtml(e.tipo || '—')}${e.horas ? ` · ${e.horas} h` : ''}${e.estado ? ` · <b>${escapeHtml(_ausNombreEstado(e))}</b>` : ''}
+            ${e.fecha_fin && e.fecha_fin !== e.fecha_inicio ? ` · del ${e.fecha_inicio} al ${e.fecha_fin}` : ''}
+          </div>
+          ${e.detalle ? `<div style="font-size:12px; margin-top:4px;">${escapeHtml(e.detalle)}</div>` : ''}
         </div>
-        <div style="font-size:12px; color:var(--muted); margin-top:2px;"><b>Del:</b> ${e.fecha_inicio} <b>Al:</b> ${e.fecha_fin || e.fecha_inicio}</div>
-        ${e.detalle ? `<div style="font-size:12px; margin-top:6px;">${escapeHtml(e.detalle)}</div>` : ''}
+      `).join('')}
+    `).join('') || '<p style="color:var(--muted);">Nadie falta este día (con los filtros que tienes puestos).</p>'}
+  `;
+  abrirModal();
+}
+
+async function _ausExcel(btn, desde, hasta, por) {
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await fetch(`${API}/api/rh/ausencias/excel?desde=${desde}&hasta=${hasta}&por=${por}`, { headers: headers(false) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'No se pudo generar el Excel');
+      const nombre = ((r.headers.get('Content-Disposition') || '').match(/filename=([^;]+)/) || [])[1] || `faltas_incidencias_${desde}.xlsx`;
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = nombre; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) { alert(e.message); }
+  });
+}
+
+function _ausExcelMes(btn) {
+  const { desde, hasta } = _ausRangoMes();
+  return _ausExcel(btn, desde, hasta, 'mes');
+}
+
+function abrirExcelAusenciasUI(modo) {
+  const hoy = new Date().toLocaleDateString('sv-SE');
+  const { desde } = _ausRangoMes();
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>📥 Excel de faltas e incidencias</h2>
+    <p style="font-size:12px; color:var(--muted);">Trae faltas y retardos del checador, vacaciones e incidencias: un renglón por persona y día, el resumen por persona y los totales por día.</p>
+    ${modo === 'dia' ? `
+      <div class="field"><label>Día</label><input type="date" id="ausXDia" value="${hoy}"></div>
+      <button class="primary" style="width:100%; margin-top:10px; padding:10px;"
+              onclick="const d = document.getElementById('ausXDia').value; if (!d) return alert('Elige el día'); _ausExcel(this, d, d, 'dia')">📥 Descargar</button>
+    ` : `
+      <div style="display:flex; gap:10px;">
+        <div class="field" style="flex:1;"><label>Desde</label><input type="date" id="ausXDesde" value="${desde}"></div>
+        <div class="field" style="flex:1;"><label>Hasta</label><input type="date" id="ausXHasta" value="${hoy < desde ? desde : hoy}"></div>
       </div>
-    `).join('') || '<p style="color:var(--muted);">Sin ausencias este día.</p>'}
+      <p style="font-size:11px; color:var(--muted);">Máximo 6 meses.</p>
+      <button class="primary" style="width:100%; margin-top:10px; padding:10px;"
+              onclick="const a = document.getElementById('ausXDesde').value, b = document.getElementById('ausXHasta').value; if (!a || !b) return alert('Elige las dos fechas'); _ausExcel(this, a, b, 'periodo')">📥 Descargar</button>
+    `}
   `;
   abrirModal();
 }
