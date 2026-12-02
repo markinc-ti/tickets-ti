@@ -2676,6 +2676,21 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS aprob_firma_base64 TEXT;
         -- Quién firma como Dirección los pendientes de Soporte (lo ve en "✍️ Firmas de Dirección").
         ALTER TABLE users ADD COLUMN IF NOT EXISTS firma_direccion_soporte BOOLEAN NOT NULL DEFAULT FALSE;
+        -- RH: faltas del checador que RH quitó (no cuentan: se vuelven "justificadas" en todos lados)
+        -- y personas que no checan (no salen en asistencia, calendario ni Excel de faltas).
+        CREATE TABLE IF NOT EXISTS rh_faltas_quitadas (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            usuario_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            fecha_desde TEXT NOT NULL,
+            fecha_hasta TEXT NOT NULL,
+            motivo TEXT NOT NULL,
+            creado_por_id INTEGER REFERENCES users(id),
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rh_faltas_quitadas ON rh_faltas_quitadas (empresa_id, fecha_desde);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS sin_asistencia BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS sin_asistencia_motivo TEXT;
         -- Listas que el área de Soporte va armando con el botón +: tipos de cliente, técnicos que instalan,
         -- depósitos dentales y fallas.
         CREATE TABLE IF NOT EXISTS soporte_catalogos (
@@ -14051,7 +14066,86 @@ def incidencias_justifican_asistencia(empresa_id, desde, hasta):
             r.setdefault(v["usuario_id"], []).append((a, b, "Vacaciones"))
     except Exception:
         pass
+    # Faltas que RH quitó a mano: cuentan como justificadas.
+    for q in listar_faltas_quitadas(empresa_id, desde, hasta):
+        try:
+            a = _date_asis.fromisoformat(q["fecha_desde"][:10])
+            b = _date_asis.fromisoformat(q["fecha_hasta"][:10])
+        except ValueError:
+            continue
+        r.setdefault(q["usuario_id"], []).append((a, b, f"No cuenta (RH): {q['motivo']}"))
     return r
+
+
+def listar_faltas_quitadas(empresa_id, desde=None, hasta=None):
+    conn = get_connection()
+    cur = conn.cursor()
+    filtro, params = "", [empresa_id]
+    if desde and hasta:
+        filtro = " AND q.fecha_desde <= %s AND q.fecha_hasta >= %s"
+        params += [hasta.isoformat() if hasattr(hasta, "isoformat") else str(hasta),
+                   desde.isoformat() if hasattr(desde, "isoformat") else str(desde)]
+    cur.execute(f"""SELECT q.*, u.nombre_completo AS usuario_nombre, u.numero_empleado, c.nombre_completo AS creado_por_nombre
+                     FROM rh_faltas_quitadas q
+                     JOIN users u ON u.id = q.usuario_id
+                     LEFT JOIN users c ON c.id = q.creado_por_id
+                     WHERE q.empresa_id = %s{filtro}
+                     ORDER BY q.fecha_desde DESC, q.id DESC""", params)
+    rows = [dict(x) for x in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+
+def quitar_falta(empresa_id, usuario_id, desde, hasta, motivo, por_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO rh_faltas_quitadas (empresa_id, usuario_id, fecha_desde, fecha_hasta, motivo, creado_por_id, creado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (empresa_id, usuario_id, desde, hasta, motivo, por_id, ahora().isoformat(timespec="seconds")))
+    nuevo = cur.fetchone()["id"]
+    conn.commit()
+    cur.close(); conn.close()
+    return nuevo
+
+
+def borrar_falta_quitada(empresa_id, registro_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM rh_faltas_quitadas WHERE id = %s AND empresa_id = %s", (registro_id, empresa_id))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
+
+
+def ids_sin_asistencia(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM users WHERE empresa_id = %s AND sin_asistencia = TRUE", (empresa_id,))
+    r = {x["id"] for x in cur.fetchall()}
+    cur.close(); conn.close()
+    return r
+
+
+def listar_sin_asistencia(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, nombre_completo, numero_empleado, sin_asistencia_motivo FROM users
+                   WHERE empresa_id = %s AND sin_asistencia = TRUE ORDER BY nombre_completo""", (empresa_id,))
+    r = [dict(x) for x in cur.fetchall()]
+    cur.close(); conn.close()
+    return r
+
+
+def poner_sin_asistencia(empresa_id, usuario_id, sin, motivo=None):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET sin_asistencia = %s, sin_asistencia_motivo = %s WHERE id = %s AND empresa_id = %s",
+                (bool(sin), motivo if sin else None, usuario_id, empresa_id))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
 
 
 # ---- CRM de ventas: clientes/prospectos ----

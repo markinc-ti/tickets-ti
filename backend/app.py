@@ -6747,6 +6747,52 @@ def _rango_ausencias(desde, hasta, maximo):
     return d, h
 
 
+class QuitarFaltaIn(BaseModel):
+    usuario_id: int
+    desde: str
+    hasta: Optional[str] = None
+    motivo: str = Field(min_length=3, max_length=300)
+
+
+class SinAsistenciaIn(BaseModel):
+    sin_asistencia: bool = True
+    motivo: Optional[str] = Field(default=None, max_length=300)
+
+
+@app.get("/api/rh/asistencia/quitadas")
+def api_faltas_quitadas_rh(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Lo que RH quitó: faltas que no cuentan y personas que no checan (para poder regresarlo)."""
+    eid = usuario["empresa_id"]
+    return {"faltas": db.listar_faltas_quitadas(eid), "personas": db.listar_sin_asistencia(eid)}
+
+
+@app.post("/api/rh/asistencia/quitar-falta")
+def api_quitar_falta_rh(payload: QuitarFaltaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """La falta (o faltas de un rango) ya no cuenta: queda como justificada con el motivo, en
+    asistencia, calendario, Excel y nómina."""
+    eid = usuario["empresa_id"]
+    if not db.obtener_usuario_por_id(eid, payload.usuario_id):
+        raise HTTPException(status_code=404, detail="Persona no encontrada")
+    d, h = _rango_ausencias(payload.desde, payload.hasta, 186)
+    nuevo = db.quitar_falta(eid, payload.usuario_id, d.isoformat(), h.isoformat(), payload.motivo.strip(), usuario["id"])
+    return {"ok": True, "id": nuevo}
+
+
+@app.delete("/api/rh/asistencia/quitadas/{registro_id}")
+def api_regresar_falta_rh(registro_id: int, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if not db.borrar_falta_quitada(usuario["empresa_id"], registro_id):
+        raise HTTPException(status_code=404, detail="No encontrado")
+    return {"ok": True}
+
+
+@app.post("/api/rh/asistencia/sin-asistencia/{usuario_id}")
+def api_sin_asistencia_rh(usuario_id: int, payload: SinAsistenciaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Marca (o desmarca) a alguien que no checa: deja de salir en asistencia, calendario y Excel."""
+    if not db.poner_sin_asistencia(usuario["empresa_id"], usuario_id, payload.sin_asistencia, (payload.motivo or "").strip() or None):
+        raise HTTPException(status_code=404, detail="Persona no encontrada")
+    return {"ok": True}
+
+
 @app.get("/api/rh/ausencias")
 def api_bitacora_ausencias_rh(usuario: dict = Depends(requiere_datos_empleado_rh)):
     return _eventos_ausencias(usuario["empresa_id"])
@@ -13700,6 +13746,11 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
     for e in reporte["empleados"]:
         if e["usuario_id"] in sin_numero_ids:
             e["numero_empleado"] = None
+    # Quien RH marcó "no checa" no sale en asistencia (ni faltas ni retardos).
+    fuera = db.ids_sin_asistencia(empresa_id)
+    if fuera:
+        reporte["empleados"] = [e for e in reporte["empleados"] if e["usuario_id"] not in fuera]
+        reporte["sin_asistencia"] = len(fuera)
     # Checadores fuera de línea: esas "faltas" se marcan "sin conexión del checador".
     conexion = db.estado_conexion_checadores(empresa_id)
     reporte["conexion_checadores"] = conexion

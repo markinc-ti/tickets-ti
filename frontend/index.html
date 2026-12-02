@@ -13042,6 +13042,7 @@ function dibujarAusenciasRH() {
           <button class="primary" onclick="_ausExcelMes(this)">📥 Excel del mes</button>
           <button class="secondary" onclick="abrirExcelAusenciasUI('dia')">📥 De un día</button>
           <button class="secondary" onclick="abrirExcelAusenciasUI('periodo')">📥 De un periodo</button>
+          <button class="secondary" title="Faltas que quitaste y personas que no checan" onclick="abrirQuitadasAusenciasUI()">🧹 Quitadas</button>
         </div>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
@@ -13164,6 +13165,7 @@ function _ausPintar() {
 
 function abrirDetalleDiaAusenciasRH(fecha) {
   const eventos = (window.__AUSENCIAS_POR_DIA || {})[fecha] || [];
+  window.__AUS_DIA = { fecha, eventos };
   const [anio, mes, dia] = fecha.split('-').map(Number);
   const diaSemana = NOMBRES_DIA_SEMANA[new Date(anio, mes - 1, dia).getDay()];
   const grupos = ['falta', 'incidencia', 'vacaciones', 'retardo', 'sin_salida'].map(cat => ({ cat, lista: eventos.filter(e => _ausCategoria(e) === cat) })).filter(g => g.lista.length);
@@ -13182,11 +13184,114 @@ function abrirDetalleDiaAusenciasRH(fecha) {
             ${e.fecha_fin && e.fecha_fin !== e.fecha_inicio ? ` · del ${e.fecha_inicio} al ${e.fecha_fin}` : ''}
           </div>
           ${e.detalle ? `<div style="font-size:12px; margin-top:4px;">${escapeHtml(e.detalle)}</div>` : ''}
+          ${_ausCategoria(e) === 'falta' && e.usuario_id ? `
+            <div style="display:flex; gap:6px; margin-top:6px; flex-wrap:wrap;">
+              <button class="secondary" style="padding:4px 10px; font-size:11px;" onclick="quitarFaltaUI(${eventos.indexOf(e)})">🧹 Quitar falta</button>
+              <button class="secondary" style="padding:4px 10px; font-size:11px;" onclick="noChecaUI(${eventos.indexOf(e)})">🚫 No checa (quitar de asistencia)</button>
+            </div>` : ''}
         </div>
       `).join('')}
     `).join('') || '<p style="color:var(--muted);">Nadie falta este día (con los filtros que tienes puestos).</p>'}
   `;
   abrirModal();
+}
+
+// ---- Quitar faltas que no deben contar ----
+function _ausRefrescar() {
+  AUSENCIAS_CHK = {};
+  if (document.getElementById('ausGrid')) { _ausPintar(); _ausCargarChecador(); }
+}
+
+function quitarFaltaUI(idx) {
+  const e = ((window.__AUS_DIA || {}).eventos || [])[idx];
+  if (!e) return;
+  const fecha = window.__AUS_DIA.fecha;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🧹 Quitar falta</h2>
+    <p style="font-size:13px;"><b>${escapeHtml(e.persona || '')}</b></p>
+    <p style="font-size:12px; color:var(--muted);">La falta deja de contar en asistencia, el calendario, el Excel y la nómina; queda como justificada con el motivo. Se puede regresar en 🧹 Quitadas.</p>
+    <div style="display:flex; gap:10px;">
+      <div class="field" style="flex:1;"><label>Desde</label><input type="date" id="qfDesde" value="${fecha}"></div>
+      <div class="field" style="flex:1;"><label>Hasta</label><input type="date" id="qfHasta" value="${fecha}"></div>
+    </div>
+    <div class="field"><label>Motivo</label>
+      <input type="text" id="qfMotivo" maxlength="300" placeholder="Ej. Sí vino, el checador no la registró · Trabajó en otra sucursal">
+    </div>
+    <div id="qfError" class="error-msg"></div>
+    <button class="primary" style="width:100%; margin-top:10px; padding:10px;" onclick="_guardarQuitarFalta(this, ${e.usuario_id})">Quitar falta</button>
+  `;
+  abrirModal();
+  setTimeout(() => { const m = document.getElementById('qfMotivo'); if (m) m.focus(); }, 50);
+}
+
+async function _guardarQuitarFalta(btn, usuarioId) {
+  const desde = document.getElementById('qfDesde').value, hasta = document.getElementById('qfHasta').value;
+  const motivo = document.getElementById('qfMotivo').value.trim();
+  if (!desde) return document.getElementById('qfError').textContent = 'Elige la fecha.';
+  if (motivo.length < 3) return document.getElementById('qfError').textContent = 'Escribe el motivo.';
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api('/api/rh/asistencia/quitar-falta', { method: 'POST', body: JSON.stringify({ usuario_id: usuarioId, desde, hasta: hasta || desde, motivo }) });
+      cerrarModal();
+      mostrarExito('Falta quitada: ya no cuenta.');
+      _ausRefrescar();
+    } catch (err) { document.getElementById('qfError').textContent = err.message; }
+  });
+}
+
+async function noChecaUI(idx) {
+  const e = ((window.__AUS_DIA || {}).eventos || [])[idx];
+  if (!e) return;
+  const motivo = prompt(`${e.persona || ''} ya no saldrá en asistencia: ni faltas ni retardos, en ningún día (calendario, Excel y nómina).\nÚsalo para quien no checa (por ejemplo, dirección). Se puede regresar en 🧹 Quitadas.\n\nMotivo (opcional):`, '');
+  if (motivo === null) return;
+  try {
+    await api(`/api/rh/asistencia/sin-asistencia/${e.usuario_id}`, { method: 'POST', body: JSON.stringify({ sin_asistencia: true, motivo: motivo.trim() || null }) });
+    cerrarModal();
+    mostrarExito('Listo: ya no sale en asistencia.');
+    _ausRefrescar();
+  } catch (err) { alert(err.message); }
+}
+
+async function abrirQuitadasAusenciasUI() {
+  let d;
+  try { d = await api('/api/rh/asistencia/quitadas'); } catch (e) { return alert(e.message); }
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🧹 Quitadas</h2>
+    <h3 style="font-size:13px; margin:12px 0 4px;">Faltas que no cuentan (${d.faltas.length})</h3>
+    ${d.faltas.length ? `<table class="users"><thead><tr><th>Persona</th><th>Fechas</th><th>Motivo</th><th>Quién</th><th></th></tr></thead><tbody>
+      ${d.faltas.map(q => `<tr><td>${escapeHtml(q.usuario_nombre || '')}</td>
+        <td>${q.fecha_desde}${q.fecha_hasta !== q.fecha_desde ? ' al ' + q.fecha_hasta : ''}</td>
+        <td>${escapeHtml(q.motivo || '')}</td>
+        <td style="font-size:11px; color:var(--muted);">${escapeHtml(q.creado_por_nombre || '')}<br>${String(q.creado_en || '').slice(0, 10)}</td>
+        <td><button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="_regresarFalta(${q.id}, this)">Regresar</button></td></tr>`).join('')}
+    </tbody></table>` : '<p style="font-size:12px; color:var(--muted);">No has quitado faltas.</p>'}
+    <h3 style="font-size:13px; margin:16px 0 4px;">Personas que no checan (${d.personas.length})</h3>
+    ${d.personas.length ? `<table class="users"><thead><tr><th>Persona</th><th>No.</th><th>Motivo</th><th></th></tr></thead><tbody>
+      ${d.personas.map(p => `<tr><td>${escapeHtml(p.nombre_completo || '')}</td><td>${escapeHtml(p.numero_empleado || '')}</td>
+        <td>${escapeHtml(p.sin_asistencia_motivo || '—')}</td>
+        <td><button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="_regresarPersonaAsistencia(${p.id}, this)">Regresar a asistencia</button></td></tr>`).join('')}
+    </tbody></table>` : '<p style="font-size:12px; color:var(--muted);">Todas las personas con número de empleado salen en asistencia.</p>'}
+  `;
+  abrirModal();
+}
+
+async function _regresarFalta(id, btn) {
+  if (!confirm('¿Regresar esta falta? Vuelve a contar.')) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try { await api(`/api/rh/asistencia/quitadas/${id}`, { method: 'DELETE' }); _ausRefrescar(); await abrirQuitadasAusenciasUI(); }
+    catch (e) { alert(e.message); }
+  });
+}
+
+async function _regresarPersonaAsistencia(id, btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api(`/api/rh/asistencia/sin-asistencia/${id}`, { method: 'POST', body: JSON.stringify({ sin_asistencia: false }) });
+      _ausRefrescar(); await abrirQuitadasAusenciasUI();
+    } catch (e) { alert(e.message); }
+  });
 }
 
 async function _ausExcel(btn, desde, hasta, por) {
