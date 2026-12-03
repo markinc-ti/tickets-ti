@@ -1755,7 +1755,8 @@ def obtener_vacaciones_multiples_empleados(config: dict, numeros_empleado):
     VACACIONES) de VARIOS empleados a la vez, en una sola consulta —
     para la bitácora de ausencias de RH. numeros_empleado: lista de
     NUMERO (el mismo que se guarda en users.numero_empleado)."""
-    numeros = [str(n).strip() for n in (numeros_empleado or []) if str(n or "").strip()]
+    # EMPLEADOS.NUMERO es numérico: un valor que no es número tumba toda la consulta.
+    numeros = [str(n).strip() for n in (numeros_empleado or []) if str(n or "").strip().isdigit()]
     if not numeros:
         return []
     con = _conectar(config)
@@ -1775,8 +1776,13 @@ def obtener_vacaciones_multiples_empleados(config: dict, numeros_empleado):
         dias = float(dias) if dias is not None else 0.0
         fecha_fin = None
         if fecha_inicial and dias:
-            import datetime as _dt
-            fecha_fin = (fecha_inicial + _dt.timedelta(days=max(int(dias) - 1, 0))).isoformat()
+            # Último día real: los domingos, festivos y asuetos no cuentan como vacaciones.
+            try:
+                import calendario_laboral
+                fecha_fin = calendario_laboral.rango_laboral(fecha_inicial, int(round(dias)) or 1)[1].isoformat()
+            except Exception:
+                import datetime as _dt
+                fecha_fin = (fecha_inicial + _dt.timedelta(days=max(int(dias) - 1, 0))).isoformat()
         resultado.append({
             "numero_empleado": numero,
             "nombre_completo": (nombre or "").strip(),

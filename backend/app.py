@@ -13713,7 +13713,10 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
     # Vacaciones aprobadas en Microsip (si la empresa lo tiene conectado)
     try:
         config = db.obtener_config_microsip(empresa_id)
-        numeros = [e["numero_empleado"] for e in empleados]
+        # Solo números reales de Microsip: los "U<id>" (gente sin No. de empleado ligada por el checador)
+        # tronaban la consulta y se perdían TODAS las vacaciones (salían como faltas).
+        numeros = [e["numero_empleado"] for e in empleados
+                   if e["id"] not in sin_numero_ids and str(e.get("numero_empleado") or "").strip().isdigit()]
         if numeros and config and config.get("microsip_host"):
             por_numero = {asistencia.normalizar_codigo(e["numero_empleado"]): e["id"] for e in empleados}
             # Máximo 8 segundos: si Microsip no contesta, el reporte sale igual (sin esas vacaciones).
