@@ -21862,7 +21862,7 @@ async function cot_abrirWhatsApp(cotizacion) {
     try { cotizacion = { ...cotizacion, lleva_unidad_peymar: !!(await api(`/api/cotizaciones/${cotizacion.id}`)).lleva_unidad_peymar }; } catch (e) { /* sin la casilla */ }
   }
   const ofrecerColores = !!(cotizacion.lleva_unidad_peymar && COT_COLORES && COT_COLORES.imagenes.length);
-  const texto = cot_mensajeWhatsApp(cotizacion, ofrecerColores);
+  const texto = cot_mensajeWhatsApp(cotizacion, false); // la casilla viene desmarcada
   let archivo;
   try {
     const r = await fetch(`/api/cotizaciones/${cotizacion.id}/pdf`, { headers: headers(false) });
@@ -21879,7 +21879,7 @@ async function cot_abrirWhatsApp(cotizacion) {
     <h2 style="margin-bottom:6px;">💬 Enviar por WhatsApp</h2>
     <p style="font-size:13px; color:var(--muted); margin-top:0;">Cotización <b>${escapeHtml(cotizacion.folio)}</b> — ${escapeHtml(cotizacion.cliente_nombre)} · el PDF va como archivo.</p>
     ${ofrecerColores ? `<label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:8px; cursor:pointer;">
-      <input type="checkbox" id="cotWaColores" checked style="width:auto; margin:0;" onchange="cot_waColores(this.checked)" />
+      <input type="checkbox" id="cotWaColores" style="width:auto; margin:0;" onchange="cot_waColores(this.checked)" />
       🎨 Mandar también los colores de tapicería (${COT_COLORES.imagenes.length} imágenes)</label>` : ''}
     <div class="cv-caja" id="cotWaTexto" style="font-size:12px; margin-bottom:10px;">${escapeHtml(texto)}</div>
     ${compartible ? `
