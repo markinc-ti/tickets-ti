@@ -465,3 +465,72 @@ def leer_promocion_de_archivo(datos_base64: str, nombre_archivo: str = "", media
     raise RuntimeError(
         "Para leer una promoción sube una imagen (foto o captura) o un PDF del anuncio."
     )
+
+
+PROMPT_INCAPACIDAD_IMSS = """Este documento debería ser un certificado de incapacidad temporal para el trabajo del IMSS \
+(México), en papel, foto, captura de la app o PDF (eIncapacidad). Lee los datos tal como aparecen.
+
+Qué buscar:
+- folio: "Serie y folio" o "Folio" del certificado (letras y números, ej. "YWT4457" o "AB123456"). Cópialo sin espacios.
+- fecha_inicio: "A partir de" / "Inicio" / "Fecha de inicio" de la incapacidad, en formato AAAA-MM-DD. No uses la fecha de expedición.
+- dias: "Días autorizados" / "Días de incapacidad" (número entero).
+- ramo: "Ramo de seguro": "enfermedad_general", "riesgo_trabajo" o "maternidad".
+- tipo_riesgo (solo si el ramo es riesgo de trabajo): "accidente_trabajo", "accidente_trayecto" o "enfermedad_trabajo"; si no se indica, null.
+- control ("Tipo de incapacidad"): "unica" si dice Única; "inicial" si dice Inicial; "subsecuente" si dice Subsecuente o Recaída; \
+"alta_medica" si es alta médica o ST-2. Si no se indica, null.
+- nombre del trabajador y nss (número de seguridad social), si se leen.
+- es_incapacidad_imss: true si el documento sí es una incapacidad del IMSS; false si es otra cosa (receta, constancia, etc.).
+
+Reglas: no inventes datos; lo que no se lea va en null. No incluyas el diagnóstico.
+
+Responde ÚNICAMENTE con JSON válido, con esta forma exacta:
+{"es_incapacidad_imss": true, "folio": null, "fecha_inicio": null, "dias": null, "ramo": null, "tipo_riesgo": null, \
+"control": null, "nombre": null, "nss": null, "confianza": "alta|media|baja"}"""
+
+
+def leer_incapacidad_imss(archivo_base64: str, media_type: str = "image/jpeg", empresa_id=None):
+    """Lee la incapacidad del IMSS (foto o PDF) para PRELLENAR el formulario.
+    La persona siempre puede corregir o escribir los datos a mano.
+    Lanza RuntimeError con un mensaje claro si no se pudo leer."""
+    try:
+        datos_bytes, mt = _decodificar_base64(archivo_base64, media_type)
+    except Exception:
+        raise RuntimeError("El archivo no es válido.")
+    if len(datos_bytes) > 8 * 1024 * 1024:
+        raise RuntimeError("El archivo pesa más de 8 MB.")
+    if mt == "application/pdf" or datos_bytes[:4] == b"%PDF":
+        bloque = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf",
+                                                 "data": base64.b64encode(datos_bytes).decode()}}
+    elif mt.startswith("image/"):
+        if mt == "image/heic" or mt == "image/heif":
+            raise RuntimeError("Las fotos HEIC no se pueden leer; toma una captura o cámbiala a JPG.")
+        bloque = {"type": "image", "source": {"type": "base64", "media_type": mt, "data": base64.b64encode(datos_bytes).decode()}}
+    else:
+        raise RuntimeError("Sube una foto (JPG o PNG) o el PDF de la incapacidad.")
+    r = _pedir_json_a_claude([bloque, {"type": "text", "text": PROMPT_INCAPACIDAD_IMSS}], empresa_id,
+                             tipo_consumo="leer_incapacidad_imss")
+    if not isinstance(r, dict):
+        raise RuntimeError("No se pudo leer el documento.")
+
+    def opcion(v, validas):
+        v = (str(v).strip().lower() if v else "")
+        return v if v in validas else None
+
+    folio = re.sub(r"[^A-Z0-9-]", "", str(r.get("folio") or "").upper()) or None
+    fecha = str(r.get("fecha_inicio") or "").strip()
+    fecha = fecha if re.match(r"^\d{4}-\d{2}-\d{2}$", fecha) else None
+    try:
+        dias = int(r.get("dias")) if r.get("dias") not in (None, "") else None
+        dias = dias if dias and 1 <= dias <= 365 else None
+    except (TypeError, ValueError):
+        dias = None
+    ramo = opcion(r.get("ramo"), ("enfermedad_general", "riesgo_trabajo", "maternidad"))
+    return {
+        "es_incapacidad_imss": r.get("es_incapacidad_imss") is not False,
+        "folio": folio, "fecha_inicio": fecha, "dias": dias, "ramo": ramo,
+        "tipo_riesgo": opcion(r.get("tipo_riesgo"), ("accidente_trabajo", "accidente_trayecto", "enfermedad_trabajo")) if ramo == "riesgo_trabajo" else None,
+        "control": opcion(r.get("control"), ("unica", "inicial", "subsecuente", "alta_medica")),
+        "nombre": (str(r.get("nombre")).strip() or None) if r.get("nombre") else None,
+        "nss": (re.sub(r"\D", "", str(r.get("nss"))) or None) if r.get("nss") else None,
+        "confianza": r.get("confianza") if r.get("confianza") in ("alta", "media", "baja") else "media",
+    }

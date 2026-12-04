@@ -7668,6 +7668,51 @@ class NuevaIncidenciaRHDirecta(BaseModel):
     incapacidad: Optional[DatosIncapacidadIn] = None
 
 
+class LeerIncapacidadIn(BaseModel):
+    archivo_base64: str = Field(min_length=100)
+    media_type: Optional[str] = None
+
+
+@app.post("/api/rh/incapacidad/leer")
+def api_leer_incapacidad_imss(payload: LeerIncapacidadIn, usuario: dict = Depends(requiere_ver_rh)):
+    """Lee la foto o el PDF de la incapacidad del IMSS para prellenar el formulario
+    (folio, fecha de inicio, días, ramo, control). Si no se puede, se captura a mano."""
+    try:
+        datos = ia.leer_incapacidad_imss(payload.archivo_base64, payload.media_type or "image/jpeg", empresa_id=usuario["empresa_id"])
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo leer la incapacidad: {e} Escribe los datos a mano.")
+    # La misma foto (o la 1a página del PDF) sirve de evidencia: se regresa como JPG ligero.
+    datos["evidencia_base64"] = _incapacidad_como_jpg(payload.archivo_base64)
+    return datos
+
+
+def _incapacidad_como_jpg(archivo_base64):
+    """Foto o PDF → JPG de máximo 1800 px (data URL), para guardarlo como evidencia.
+    Regresa None si no se pudo convertir."""
+    import io
+    try:
+        from PIL import Image
+        crudo = base64.b64decode(archivo_base64.split(",", 1)[-1])
+        if crudo[:4] == b"%PDF":
+            import pypdfium2 as pdfium
+            pagina = pdfium.PdfDocument(crudo)[0]
+            img = pagina.render(scale=2).to_pil()
+        else:
+            img = Image.open(io.BytesIO(crudo))
+            try:
+                from PIL import ImageOps
+                img = ImageOps.exif_transpose(img)
+            except Exception:  # noqa: BLE001
+                pass
+        img = img.convert("RGB")
+        img.thumbnail((1800, 1800))
+        salida = io.BytesIO()
+        img.save(salida, "JPEG", quality=82)
+        return "data:image/jpeg;base64," + base64.b64encode(salida.getvalue()).decode()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @app.post("/api/rh/incidencias/directa")
 def api_crear_incidencia_rh_directa(payload: NuevaIncidenciaRHDirecta, usuario: dict = Depends(requiere_rh_o_encargado_sucursal)):
     """Para incidencias que nunca se registraron a tiempo (se le olvidó al

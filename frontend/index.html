@@ -9717,9 +9717,15 @@ function _nombreIncap(campo, valor) {
   return o ? o.nombre : (valor || '—');
 }
 function bloqueIncapacidadHTML(p) {
+  delete INCAP_EVIDENCIA[p];
   return `
     <div id="${p}_incap_wrap" style="display:none; border:1px solid rgba(155,157,159,0.3); padding:10px; margin-bottom:10px;">
-      <p style="font-size:11px; color:var(--muted); margin:0 0 8px;">Copia los datos tal como vienen en la incapacidad del IMSS. Al aprobarla RH, queda registrada en Microsip Nómina → Incapacidades.</p>
+      <div class="field">
+        <label>📄 Foto o PDF de la incapacidad del IMSS</label>
+        <input type="file" id="${p}_incap_doc" accept="image/*,application/pdf" onchange="leerIncapacidadIMSS('${p}', this)" />
+        <p id="${p}_incap_msg" style="font-size:11px; color:var(--muted); margin:4px 0 0;">Súbela y los datos se llenan solos; revísalos. Si no se puede leer, escríbelos a mano. También queda como evidencia.</p>
+      </div>
+      <p style="font-size:11px; color:var(--muted); margin:0 0 8px;">Los datos deben coincidir con la incapacidad del IMSS. Al aprobarla RH, queda registrada en Microsip Nómina → Incapacidades.</p>
       <div class="row-2">
         <div class="field"><label>Folio del IMSS</label><input id="${p}_incap_folio" placeholder="Ej. YWT4457" style="text-transform:uppercase;" /></div>
         <div class="field"><label>Días de incapacidad</label><input type="number" id="${p}_incap_dias" min="1" max="365" value="1" /></div>
@@ -9733,6 +9739,34 @@ function bloqueIncapacidadHTML(p) {
         <div class="field"><label>Secuela</label><select id="${p}_incap_secuela">${_opcionesIncap('secuela', 'incapacidad_temporal')}</select></div>
       </div>
     </div>`;
+}
+// Lectura de la incapacidad (foto o PDF) para prellenar; la evidencia se guarda aquí
+// para mandarla con la solicitud si no se eligió otra foto.
+const INCAP_EVIDENCIA = {};
+async function leerIncapacidadIMSS(p, input) {
+  const f = input.files[0], msg = document.getElementById(p + '_incap_msg');
+  delete INCAP_EVIDENCIA[p];
+  if (!f) return;
+  if (f.size > 8 * 1024 * 1024) { msg.style.color = 'var(--copper)'; msg.textContent = 'El archivo pesa más de 8 MB. Toma una foto más ligera o escribe los datos a mano.'; return; }
+  msg.style.color = 'var(--muted)'; msg.textContent = '⏳ Leyendo la incapacidad…';
+  try {
+    const b64 = await leerArchivoComoBase64(f);
+    const r = await api('/api/rh/incapacidad/leer', { method: 'POST', body: JSON.stringify({ archivo_base64: b64, media_type: f.type || null }) });
+    const poner = (id, v) => { const el = document.getElementById(p + id); if (el && v !== null && v !== undefined && v !== '') el.value = v; };
+    poner('_incap_folio', r.folio); poner('_incap_dias', r.dias); poner('_incap_ramo', r.ramo); ramoIncapacidad(p);
+    poner('_incap_control', r.control); poner('_incap_tipo_riesgo', r.tipo_riesgo); poner('_fecha_inicio', r.fecha_inicio);
+    if (r.evidencia_base64) INCAP_EVIDENCIA[p] = r.evidencia_base64;
+    else if ((f.type || '').startsWith('image/') && f.size <= 5 * 1024 * 1024) INCAP_EVIDENCIA[p] = b64;
+    const faltan = [['folio', 'folio'], ['dias', 'días'], ['ramo', 'ramo'], ['fecha_inicio', 'fecha de inicio']].filter(([k]) => !r[k]).map(([, n]) => n);
+    msg.style.color = (!r.es_incapacidad_imss || faltan.length || r.confianza === 'baja') ? 'var(--copper)' : 'var(--success, #4CC47F)';
+    msg.innerHTML = (!r.es_incapacidad_imss ? '⚠️ Esto no parece una incapacidad del IMSS. ' : '✅ Datos leídos. ')
+      + (faltan.length ? `No se alcanzó a leer: <b>${faltan.join(', ')}</b>; escríbelo a mano. ` : '')
+      + (r.confianza === 'baja' ? 'La lectura no es clara: revisa todo con cuidado. ' : 'Revisa que coincidan con el documento. ')
+      + (r.nombre ? `<br>Nombre en el documento: <b>${escapeHtml(r.nombre)}</b>${r.nss ? ' · NSS ' + escapeHtml(r.nss) : ''}` : '');
+  } catch (e) {
+    if ((f.type || '').startsWith('image/') && f.size <= 5 * 1024 * 1024) { try { INCAP_EVIDENCIA[p] = await leerArchivoComoBase64(f); } catch (_) {} }
+    msg.style.color = 'var(--copper)'; msg.textContent = e.message || 'No se pudo leer la incapacidad. Escribe los datos a mano.';
+  }
 }
 function ramoIncapacidad(p) {
   const rt = document.getElementById(p + '_incap_ramo').value === 'riesgo_trabajo';
@@ -12835,6 +12869,7 @@ async function crearIncidenciaRHDirectaUI(boton) {
     if (fotoD.size > 5 * 1024 * 1024) { document.getElementById('rhdError').textContent = 'La foto pesa demasiado (máximo 5MB)'; return; }
     payload.foto_base64 = await leerArchivoComoBase64(fotoD);
   }
+  if (!payload.foto_base64 && payload.tipo === 'incapacidad' && INCAP_EVIDENCIA.rhd) payload.foto_base64 = INCAP_EVIDENCIA.rhd;
   await conBloqueoDeBoton(boton, async () => {
     try {
       const resultado = await api('/api/rh/incidencias/directa', { method: 'POST', body: JSON.stringify(payload) });
@@ -12873,7 +12908,7 @@ function tipoIncidenciaPorHoras(p) {
   if (caja.parentElement) caja.parentElement.style.display = esIncap ? 'none' : '';
   if (esIncap) { caja.checked = false; document.getElementById(p + '_horas_wrap').style.display = 'none'; }
   const fl = document.getElementById(p + '_foto_label');
-  if (fl) fl.textContent = esIncap ? 'Foto de la incapacidad del IMSS (obligatoria, máx. 5MB)' : (p === 'rhd' ? 'Foto del comprobante (opcional, máx. 5MB)' : 'Foto de la receta o comprobante (opcional, máx. 5MB)');
+  if (fl) fl.textContent = esIncap ? 'Otra foto (opcional: la incapacidad que subiste arriba ya queda como evidencia)' : (p === 'rhd' ? 'Foto del comprobante (opcional, máx. 5MB)' : 'Foto de la receta o comprobante (opcional, máx. 5MB)');
 }
 
 function abrirCrearIncidenciaRH() {  document.getElementById('modalContent').innerHTML = `
@@ -12934,13 +12969,14 @@ async function crearIncidenciaRHUI(boton) {
     payload.incapacidad = datosIncapacidad('rh');
     payload.fecha_fin = null; payload.horas = null;
     if (!payload.incapacidad.folio) { document.getElementById('rhError').textContent = 'Falta el folio del IMSS'; return; }
-    if (!document.getElementById('rh_foto').files[0]) { document.getElementById('rhError').textContent = 'Sube la foto de la incapacidad del IMSS'; return; }
+    if (!document.getElementById('rh_foto').files[0] && !INCAP_EVIDENCIA.rh) { document.getElementById('rhError').textContent = 'Sube la foto o el PDF de la incapacidad del IMSS'; return; }
   }
   const file = document.getElementById('rh_foto').files[0];
   if (file) {
     if (file.size > 5 * 1024 * 1024) { document.getElementById('rhError').textContent = 'La foto pesa demasiado (máximo 5MB)'; return; }
     payload.foto_base64 = await leerArchivoComoBase64(file);
   }
+  if (!payload.foto_base64 && payload.tipo === 'incapacidad' && INCAP_EVIDENCIA.rh) payload.foto_base64 = INCAP_EVIDENCIA.rh;
   await conBloqueoDeBoton(boton, async () => {
     try {
       const nueva = await api('/api/rh/incidencias', { method: 'POST', body: JSON.stringify(payload) });
