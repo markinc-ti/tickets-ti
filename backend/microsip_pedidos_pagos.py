@@ -23,6 +23,15 @@ Cómo se calcula (lo mismo que se hace hoy a mano en Microsip):
   más antiguo y lo que sobra pasa al siguiente.
 * **Factura / remisión:** documentos de Ventas ligados al pedido en
   DOCTOS_VE_LIGAS (pedido → remisión → factura), no cancelados.
+* **Fecha de entrega (Datos particulares):** se lee de la tabla de datos
+  particulares del pedido (LIBRES_PED_VE, llave DOCTO_VE_ID), de la(s)
+  columna(s) cuyo nombre contiene "ENTREGA". Acepta fecha o texto (15/12/2026,
+  2026-12-15…); si el texto dice "INMEDIATA" es entrega inmediata.
+* **Semáforo de prioridad** (días hábiles lun–vie sin días festivos oficiales):
+  🔴 Urgente = entrega inmediata, vencida o a 20 días hábiles o menos (ya
+  debería tener orden de compra); 🟡 Próxima = 21 a 30 días hábiles;
+  🟢 En tiempo = más de 30; ⚪ Sin fecha. Pedidos ya surtidos / facturados por
+  completo no llevan semáforo.
 * **Orden de compra:** órdenes de compra (DOCTOS_CM TIPO_DOCTO='O', no
   canceladas) cuya descripción menciona el folio del pedido (P370, AMC203…).
   Se compara serie + número sin ceros a la izquierda: "P370", "p-370" y
@@ -30,10 +39,14 @@ Cómo se calcula (lo mismo que se hace hoy a mano en Microsip):
 """
 import re
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import microsip
 
 DIAS_ANTES = 15
+DIAS_URGENTE = 20      # días hábiles antes de la entrega en que ya debe existir la orden de compra
+DIAS_PROXIMA = 30
+_SEMAFORO = {1: "🔴 Urgente", 2: "🟡 Próxima", 3: "🟢 En tiempo", 4: "⚪ Sin fecha", 5: "✔ Surtido"}
 IVA = 1.16
 _LOTE = 400
 _EST_PED = {"P": "Pendiente", "F": "Facturado", "R": "Remisionado", "S": "Surtido", "C": "Cancelado"}
@@ -245,6 +258,119 @@ def _facturacion(cur, pedido_ids):
     return out
 
 
+def _hoy():
+    try:
+        return datetime.now(ZoneInfo("America/Mexico_City")).date()
+    except Exception:
+        return date.today()
+
+
+def _n_lunes(anio, mes, n):
+    d = date(anio, mes, 1)
+    d += timedelta(days=(0 - d.weekday()) % 7)
+    return d + timedelta(weeks=n - 1)
+
+
+def _festivos(anio):
+    """Descanso obligatorio (LFT art. 74), sin el 1 de octubre sexenal."""
+    return {date(anio, 1, 1), _n_lunes(anio, 2, 1), _n_lunes(anio, 3, 3), date(anio, 5, 1), date(anio, 9, 16),
+            _n_lunes(anio, 11, 3), date(anio, 12, 25)}
+
+
+def dias_habiles(desde: date, hasta: date) -> int:
+    """Días hábiles de `desde` (exclusivo) a `hasta` (inclusivo); negativo si `hasta` ya pasó."""
+    if hasta == desde:
+        return 0
+    signo, a, b = (1, desde, hasta) if hasta > desde else (-1, hasta, desde)
+    fest = set()
+    for y in range(a.year, b.year + 1):
+        fest |= _festivos(y)
+    n, d = 0, a
+    while d < b:
+        d += timedelta(days=1)
+        if d.weekday() < 5 and d not in fest:
+            n += 1
+    return signo * n
+
+
+_FECHA_TXT = [(re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})"), "dmy"), (re.compile(r"(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})"), "ymd")]
+
+
+def _fecha_de_texto(txt):
+    for rx, orden in _FECHA_TXT:
+        m = rx.search(txt)
+        if not m:
+            continue
+        a, b, c = (int(x) for x in m.groups())
+        y, mo, d = (a, b, c) if orden == "ymd" else (c, b, a)
+        if y < 100:
+            y += 2000
+        try:
+            return date(y, mo, d)
+        except ValueError:
+            continue
+    return None
+
+
+def _entregas(cur, pedido_ids):
+    """({pedido_id: {"fecha": date|None, "inmediata": bool, "texto": str}}, "TABLA.COLUMNA" usada)."""
+    out = {}
+    if not pedido_ids:
+        return out, ""
+    cur.execute("""SELECT TRIM(RDB$RELATION_NAME) FROM RDB$RELATION_FIELDS
+                   WHERE RDB$RELATION_NAME STARTING WITH 'LIBRES' AND TRIM(RDB$FIELD_NAME) = 'DOCTO_VE_ID'""")
+    tablas = [r[0] for r in cur.fetchall()]
+    tabla = next((t for t in tablas if t == "LIBRES_PED_VE"), None) or next((t for t in tablas if "PED" in t), None)
+    if not tabla:
+        return out, ""
+    cols = sorted((c for c in _cols(cur, tabla) if "ENTREGA" in c), key=lambda c: (0 if "FEC" in c else 1, c))
+    if not cols:
+        return out, tabla
+    for lote in _lotes(pedido_ids):
+        cur.execute(f"""SELECT DOCTO_VE_ID, {', '.join(f'"{c}"' for c in cols)} FROM "{tabla}"
+                        WHERE DOCTO_VE_ID IN ({','.join('?' * len(lote))})""", tuple(lote))
+        for fila in cur.fetchall():
+            fecha, inmediata, textos = None, False, []
+            for v in fila[1:]:
+                if v is None or v == "":
+                    continue
+                if isinstance(v, (date, datetime)):
+                    fecha = fecha or _d(v)
+                    continue
+                t = _t(v)
+                textos.append(t)
+                if "INMEDIAT" in t.upper():
+                    inmediata = True
+                fecha = fecha or _fecha_de_texto(t)
+            out[fila[0]] = {"fecha": fecha, "inmediata": inmediata, "texto": " · ".join(textos)}
+    return out, f"{tabla}.{'/'.join(cols)}"
+
+
+def _semaforo(p, hoy):
+    """Prioridad 1 urgente … 5 surtido, días hábiles que faltan y texto de entrega."""
+    e = p.get("_entrega") or {}
+    fecha, inm = e.get("fecha"), e.get("inmediata")
+    dh = dias_habiles(hoy, fecha) if fecha else None
+    if inm and not fecha:
+        texto = "Inmediata"
+    elif fecha:
+        texto = fecha.strftime("%d/%m/%Y") + (" (inmediata)" if inm else "")
+        texto += f" · vencida hace {-dh} días háb." if dh < 0 else " · hoy" if dh == 0 else f" · {dh} días háb."
+    else:
+        texto = e.get("texto") or "Sin fecha"
+    if p.get("estatus") not in ("Pendiente", "—", ""):
+        pr = 5
+    elif inm or (dh is not None and dh <= DIAS_URGENTE):
+        pr = 1
+    elif dh is not None and dh <= DIAS_PROXIMA:
+        pr = 2
+    elif dh is not None:
+        pr = 3
+    else:
+        pr = 4
+    return pr, dh, texto
+
+
 def _ordenes_compra(cur, claves, desde):
     """{clave_pedido: [orden, ...]} buscando el folio del pedido en la descripción de la OC."""
     out = {}
@@ -294,6 +420,13 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         except Exception as e:
             errores["anticipos de cuentas por cobrar"] = str(e)[-200:]
         pagos.sort(key=lambda x: (x["fecha"] or date.min, x["id"]))
+        campo_entrega = ""
+        try:
+            ents, campo_entrega = _entregas(cur, {p["docto_ve_id"] for p in pedidos})
+            for p in pedidos:
+                p["_entrega"] = ents.get(p["docto_ve_id"])
+        except Exception as e:
+            errores["fecha de entrega"] = str(e)[-200:]
         try:
             facts = _facturacion(cur, {p["docto_ve_id"] for p in pedidos})
         except Exception as e:
@@ -337,6 +470,7 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
                             "fecha": pago["fecha"], "origen": pago["origen"], "forma": ", ".join(pago["formas"]) or "—",
                             "importe": pago["importe"], "aplicado": round(resto, 2)})
 
+    hoy = _hoy()
     for p in pedidos:
         p["porcentaje"] = 100.0 if p["total"] <= 0 else min(100.0, round(p["pagado"] * 100 / p["total"], 1))
         p["saldo"] = round(max(0.0, p["total"] - p["pagado"]), 2)
@@ -349,6 +483,12 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         p["tiene_factura"] = any(f["tipo"] == "Factura" for f in fx)
         p["tiene_remision"] = any(f["tipo"] == "Remisión" for f in fx)
         p["facturacion"] = ", ".join(f"{f['tipo']} {f['folio']}" for f in fx) if fx else "Sin factura ni remisión"
+        e = p.pop("_entrega", None) or {}
+        p["fecha_entrega"] = e.get("fecha")
+        p["entrega_inmediata"] = bool(e.get("inmediata"))
+        p["prioridad"], p["dias_habiles"], p["entrega"] = _semaforo({**p, "_entrega": e}, hoy)
+        p["semaforo"] = _SEMAFORO[p["prioridad"]]
+        p["urgente_sin_oc"] = p["prioridad"] == 1 and not p["tiene_oc"]
     pedidos.sort(key=lambda x: (x["fecha"] or date.min, x["docto_ve_id"]), reverse=True)
     detalle.sort(key=lambda x: (x["fecha"] or date.min), reverse=True)
-    return {"pedidos": pedidos, "pagos": detalle, "errores": errores}
+    return {"pedidos": pedidos, "pagos": detalle, "errores": errores, "campo_entrega": campo_entrega}

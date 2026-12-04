@@ -2041,8 +2041,8 @@ async function abrirDashboard() {
                 <div class="dash-tarjeta-header">
                   <span class="dash-icono">💵</span>
                   <div>
-                    <div class="dash-titulo">Pedidos: % pagado, orden de compra y factura</div>
-                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Cuánto lleva pagado cada pedido (PV y CxC), si tiene OC y factura/remisión</div>
+                    <div class="dash-titulo">Pedidos: % pagado, OC, factura y entrega</div>
+                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Cuánto lleva pagado cada pedido (PV y CxC), si tiene OC, factura/remisión y semáforo de entrega</div>
                   </div>
                 </div>
                 <button class="secondary" style="width:100%; margin-top:14px; font-size:11px; padding:7px;" onclick="abrirPedidosPagosDashboard()">🔎 Consultar</button>
@@ -4019,7 +4019,7 @@ const PPAG = { r: null, abierto: null };
 async function abrirPedidosPagosDashboard() {
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
-    <h2>💵 Pedidos: % pagado, orden de compra y factura</h2>
+    <h2>💵 Pedidos: % pagado, orden de compra, factura y entrega</h2>
     <p style="font-size:12px; color:var(--muted);">Lo que el cliente ha pagado en anticipos — en Punto de Venta (depósitos y pagos en sucursal) y en Cuentas por Cobrar
       (anticipo + cobro que captura contabilidad) —, las órdenes de compra que mencionan el folio del pedido y si ya tiene factura o remisión. Toca un pedido para ver el detalle.</p>
     <div class="row-2">
@@ -4028,7 +4028,9 @@ async function abrirPedidosPagosDashboard() {
         <option value="pendientes" selected>Solo pendientes</option><option value="todos">Todos (incluye ya facturados / remisionados)</option></select></div>
     </div>
     <div class="field"><label>Mostrar</label><select id="ppagFiltro" onchange="pintarPedidosPagos()">
-        <option value="">Todos</option><option value="100">Pagados al 100%</option><option value="parcial">Con abono parcial</option>
+        <option value="">Todos</option><option value="urgente">🔴 Urgentes (≤20 días háb. o inmediata)</option>
+        <option value="urgsinoc">🔴 Urgentes sin orden de compra</option><option value="proxima">🟡 Próximos (21–30 días háb.)</option>
+        <option value="100">Pagados al 100%</option><option value="parcial">Con abono parcial</option>
         <option value="cero">Sin pago</option><option value="sinoc">Sin orden de compra</option><option value="conoc">Con orden de compra</option>
         <option value="confac">Con factura o remisión</option><option value="sinfac">Sin factura ni remisión</option>
         <option value="pagsinfac">Pagados al 100% sin factura ni remisión</option></select></div>
@@ -4086,6 +4088,9 @@ function pintarPedidosPagos() {
     if (filtro === 'cero') return !x.pagado;
     if (filtro === 'sinoc') return x.oc === 'Sin OC';
     if (filtro === 'conoc') return x.oc !== 'Sin OC';
+    if (filtro === 'urgente') return x.prioridad === 1;
+    if (filtro === 'urgsinoc') return !!x.urgente_sin_oc;
+    if (filtro === 'proxima') return x.prioridad === 2;
     const sinFac = !x.facturacion || x.facturacion.startsWith('Sin ');
     if (filtro === 'confac') return !sinFac;
     if (filtro === 'sinfac') return sinFac;
@@ -4094,7 +4099,9 @@ function pintarPedidosPagos() {
   });
   const verSuc = tPed.columnas.some(c => c.clave === 'sucursal');
   const verEst = tPed.columnas.some(c => c.clave === 'estatus');
-  const nCol = 8 + (verSuc ? 1 : 0) + (verEst ? 1 : 0);
+  const nCol = 10 + (verSuc ? 1 : 0) + (verEst ? 1 : 0);
+  const colSem = { 1: '#dc2626', 2: '#d97706', 3: '#16a34a', 4: '#9ca3af', 5: '#6b7280' };
+  const fondoSem = (x) => x.urgente_sin_oc ? 'background:rgba(220,38,38,.08);' : '';
   const fmt = (c) => c.formato === 'dinero' ? _ppagDinero(c.valor) : c.formato === 'porcentaje' ? `${c.valor}%` : escapeHtml(String(c.valor));
   const color = (p) => p >= 100 ? '#16a34a' : p > 0 ? '#d97706' : '#dc2626';
   const detalle = (folio) => {
@@ -4126,10 +4133,12 @@ function pintarPedidosPagos() {
       <button class="secondary" style="font-size:11px; padding:5px 10px;" onclick="excelPedidosPagos()">⬇️ Excel</button>
     </div>
     <div style="overflow-x:auto;"><table style="width:100%; font-size:12px; border-collapse:collapse;">
-      <tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Pedido</th><th>Fecha</th><th>Cliente</th>${verSuc ? '<th>Sucursal</th>' : ''}<th align="right">Total c/IVA</th><th align="right">Pagado</th><th style="min-width:110px;">% pagado</th><th>Orden de compra</th><th>Factura / remisión</th>${verEst ? '<th>Estatus</th>' : ''}</tr>
+      <tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Prioridad</th><th>Pedido</th><th>Fecha</th><th>Cliente</th><th>Entrega al cliente</th>${verSuc ? '<th>Sucursal</th>' : ''}<th align="right">Total c/IVA</th><th align="right">Pagado</th><th style="min-width:110px;">% pagado</th><th>Orden de compra</th><th>Factura / remisión</th>${verEst ? '<th>Estatus</th>' : ''}</tr>
       ${filas.length ? filas.map(x => `
-        <tr style="border-bottom:1px solid var(--border); cursor:pointer;" onclick="verPagosPedido('${escapeHtml(x.folio)}')">
-          <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}</td>${verSuc ? `<td>${escapeHtml(x.sucursal || '')}</td>` : ''}
+        <tr style="border-bottom:1px solid var(--border); cursor:pointer; ${fondoSem(x)}" onclick="verPagosPedido('${escapeHtml(x.folio)}')">
+          <td style="white-space:nowrap; color:${colSem[x.prioridad] || '#9ca3af'}; font-weight:600;">${escapeHtml(x.semaforo || '')}${x.urgente_sin_oc ? '<div style="font-size:10px; font-weight:600;">⚠ Ya debería tener OC</div>' : ''}</td>
+          <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}</td>
+          <td style="font-size:11px;">${escapeHtml(x.entrega || 'Sin fecha')}</td>${verSuc ? `<td>${escapeHtml(x.sucursal || '')}</td>` : ''}
           <td align="right">${_ppagDinero(x.total)}</td><td align="right">${_ppagDinero(x.pagado)}</td>
           <td><div style="display:flex; align-items:center; gap:6px;"><div style="flex:1; height:7px; background:rgba(127,127,127,.2); border-radius:4px;">
             <div style="width:${Math.min(100, x.porcentaje)}%; height:7px; border-radius:4px; background:${color(x.porcentaje)};"></div></div>
@@ -4142,7 +4151,9 @@ function pintarPedidosPagos() {
         : `<tr><td colspan="${nCol}" style="color:var(--muted); padding:10px;">Sin pedidos con ese filtro.</td></tr>`}
     </table></div>
     ${sinPedido.length ? `<p style="font-size:11px; color:var(--muted); margin-top:10px;">Hay ${sinPedido.length} anticipo(s) que sobran después de cubrir los pedidos de su cliente (saldo a favor).</p>` : ''}
-    <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente (Punto de Venta y Cuentas por Cobrar) desde 15 días antes del pedido; si la descripción del anticipo trae el folio del pedido va directo a ese pedido; si no, con varios pedidos del cliente los pagos llenan primero el más antiguo. Factura / remisión: documentos de Ventas ligados al pedido.</p>`;
+    <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente (Punto de Venta y Cuentas por Cobrar) desde 15 días antes del pedido; si la descripción del anticipo trae el folio del pedido va directo a ese pedido; si no, con varios pedidos del cliente los pagos llenan primero el más antiguo. Factura / remisión: documentos de Ventas ligados al pedido.
+      Prioridad por la fecha de entrega de los datos particulares del pedido${r.campo_entrega ? ` (${escapeHtml(r.campo_entrega)})` : ''}, en días hábiles (lunes a viernes sin festivos oficiales):
+      🔴 entrega inmediata, vencida o a 20 días hábiles o menos — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.</p>`;
 }
 
 function excelPedidosPagos() {

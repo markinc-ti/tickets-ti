@@ -673,13 +673,23 @@ def _c_pedidos_pagos(cfg, p):
             pass
     filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "total": x["total"], "pagado": x["pagado"],
               "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"], "facturacion": x["facturacion"],
+              "semaforo": x["semaforo"], "prioridad": x["prioridad"], "entrega": x["entrega"], "fecha_entrega": _iso(x["fecha_entrega"]),
+              "dias_habiles": x["dias_habiles"], "urgente_sin_oc": x["urgente_sin_oc"],
               "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), "")} for x in ped]
     et = et if solo_pend else f"{et} · incluye pedidos ya surtidos"
+    # Lo más urgente arriba: urgentes sin OC, urgentes con OC, próximos… y por días hábiles que faltan.
+    filas.sort(key=lambda f: (f["prioridad"], not f["urgente_sin_oc"], f["dias_habiles"] if f["dias_habiles"] is not None else 99999))
     sub = f"Todas las sucursales · {et}" if todas else et
+    if not r.get("campo_entrega") and ped:
+        sub += " · Aviso: no encontré la fecha de entrega en los datos particulares del pedido"
     if r.get("errores"):
         sub = f"{et} · Aviso: no se pudo leer " + ", ".join(r["errores"])
     return {"subtitulo": sub,
+            "campo_entrega": r.get("campo_entrega", ""),
             "resumen": [{"etiqueta": "Pedidos", "valor": len(ped), "formato": "numero"},
+                        {"etiqueta": "🔴 Urgentes (≤20 días háb. o inmediata)", "valor": sum(1 for x in ped if x["prioridad"] == 1), "formato": "numero"},
+                        {"etiqueta": "🔴 Urgentes sin orden de compra", "valor": sum(1 for x in ped if x["urgente_sin_oc"]), "formato": "numero"},
+                        {"etiqueta": "🟡 Próximos (21–30 días háb.)", "valor": sum(1 for x in ped if x["prioridad"] == 2), "formato": "numero"},
                         {"etiqueta": "Pagados al 100%", "valor": sum(1 for x in ped if x["porcentaje"] >= 100), "formato": "numero"},
                         {"etiqueta": "Con abono parcial", "valor": sum(1 for x in ped if 0 < x["porcentaje"] < 100), "formato": "numero"},
                         {"etiqueta": "Sin pago", "valor": sum(1 for x in ped if x["pagado"] <= 0), "formato": "numero"},
@@ -689,7 +699,8 @@ def _c_pedidos_pagos(cfg, p):
                         {"etiqueta": "Total pedidos (con IVA)", "valor": total, "formato": "dinero"},
                         {"etiqueta": "Pagado", "valor": pagado, "formato": "dinero"},
                         {"etiqueta": "% pagado", "valor": round(pagado * 100 / total, 1) if total else 0, "formato": "porcentaje"}],
-            "tablas": [{"titulo": "Pedidos", "columnas": [_col("folio", "Pedido"), _col("fecha", "Fecha", "fecha"), _col("cliente", "Cliente"),
+            "tablas": [{"titulo": "Pedidos", "columnas": [_col("semaforo", "Prioridad"), _col("folio", "Pedido"), _col("fecha", "Fecha", "fecha"),
+                                                           _col("cliente", "Cliente"), _col("entrega", "Entrega al cliente"),
                                                            *([_col("sucursal", "Sucursal")] if todas else []),
                                                            _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
@@ -731,8 +742,8 @@ CONSULTAS = [
      "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta", "etiqueta": "Sucursal", "requerido": True},
                     {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_pedidos},
-    {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado, orden de compra y factura", "icono": "pedidos",
-     "descripcion": "Cuánto lleva pagado cada pedido (anticipos en Punto de Venta y en Cuentas por Cobrar), si ya tiene orden de compra y si ya tiene factura o remisión.",
+    {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado, orden de compra, factura y entrega", "icono": "pedidos",
+     "descripcion": "Cuánto lleva pagado cada pedido (anticipos en Punto de Venta y en Cuentas por Cobrar), si ya tiene orden de compra y factura o remisión, y semáforo por la fecha de entrega al cliente (urgente a 20 días hábiles o entrega inmediata).",
      "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta_todas", "etiqueta": "Sucursal", "requerido": True,
                      "defecto": "todas"},
                     {"clave": "estado", "tipo": "estado_pedido", "etiqueta": "Pedidos", "defecto": "pendientes"},
