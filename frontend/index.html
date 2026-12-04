@@ -2051,6 +2051,18 @@ async function abrirDashboard() {
             ${puedeVerFlotilla ? `
               <div class="dash-tarjeta">
                 <div class="dash-tarjeta-header">
+                  <span class="dash-icono">⚖️</span>
+                  <div>
+                    <div class="dash-titulo">Peso de los artículos</div>
+                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Peso unitario capturado en Microsip</div>
+                  </div>
+                </div>
+                <button class="secondary" style="width:100%; margin-top:14px; font-size:11px; padding:7px;" onclick="abrirArticulosPesoDashboard()">🔎 Consultar</button>
+              </div>
+            ` : ''}
+            ${puedeVerFlotilla ? `
+              <div class="dash-tarjeta">
+                <div class="dash-tarjeta-header">
                   <span class="dash-icono">🏬</span>
                   <div>
                     <div class="dash-titulo">Pedidos por almacén</div>
@@ -3944,6 +3956,61 @@ let PEDIDOS_PEND_SUCURSALES_CACHE = null;
 let PEDIDOS_PEND_SUCURSAL_SELECCIONADA = null;
 let PEDIDOS_PEND_ALMACENES_CACHE = null;
 let PEDIDOS_PEND_ALMACEN_SELECCIONADO = null;
+
+// ===== Peso de los artículos (Peso unitario de Microsip) =====
+let ARTP = [];
+function abrirArticulosPesoDashboard() {
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>⚖️ Peso de los artículos</h2>
+    <p style="font-size:12px; color:var(--muted);">Peso unitario (kg) de cada artículo activo, tal como está capturado en Microsip.</p>
+    <div class="row-2">
+      <div class="field"><label>Buscar por nombre o clave (opcional)</label><input type="text" id="artpQ" placeholder="Ej. unidad luxor, CF-PRO…" onkeydown="if(event.key==='Enter') cargarArticulosPeso()" /></div>
+      <div class="field"><label>Mostrar</label><select id="artpFiltro" onchange="pintarArticulosPeso()">
+        <option value="">Todos</option><option value="con">Solo con peso</option><option value="sin">Solo sin peso</option></select></div>
+    </div>
+    <button class="primary" onclick="cargarArticulosPeso()">🔎 Consultar</button>
+    <div id="artpContenido" style="margin-top:12px;"></div>`;
+  abrirModal('admin');
+}
+async function cargarArticulosPeso() {
+  const cont = document.getElementById('artpContenido');
+  cont.innerHTML = '<p style="font-size:12px; color:var(--muted);">Consultando Microsip…</p>';
+  try {
+    const q = document.getElementById('artpQ').value.trim();
+    const r = await api(`/api/dashboard/articulos-peso?q=${encodeURIComponent(q)}`);
+    ARTP = r.articulos || [];
+    if (!r.columna_peso) cont.dataset.aviso = 'Esta base de Microsip no tiene el campo de peso en los artículos.'; else delete cont.dataset.aviso;
+    pintarArticulosPeso();
+  } catch (e) { cont.innerHTML = `<p style="font-size:12px; color:var(--copper);">${escapeHtml(e.message)}</p>`; }
+}
+function pintarArticulosPeso() {
+  const cont = document.getElementById('artpContenido'); if (!cont) return;
+  const f = document.getElementById('artpFiltro').value;
+  const lista = ARTP.filter(a => !f || (f === 'con' ? a.peso : !a.peso));
+  const con = ARTP.filter(a => a.peso).length;
+  const MAX = 1500;
+  cont.innerHTML = `
+    ${cont.dataset.aviso ? `<p style="font-size:12px; color:var(--copper);">${escapeHtml(cont.dataset.aviso)}</p>` : ''}
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+      <span style="font-size:12px; color:var(--muted);">${ARTP.length} artículo(s) · ${con} con peso · ${ARTP.length - con} sin peso${lista.length > MAX ? ` · se muestran los primeros ${MAX} (el Excel trae todos)` : ''}</span>
+      <button class="secondary" style="font-size:11px; padding:5px 10px;" onclick="excelArticulosPeso()">⬇️ Excel</button>
+    </div>
+    <div style="overflow-x:auto; max-height:60vh; overflow-y:auto;"><table class="users" style="margin-top:8px;">
+      <tr><th>Clave</th><th>Artículo</th><th style="text-align:right;">Peso (kg)</th></tr>
+      ${lista.slice(0, MAX).map(a => `<tr><td>${escapeHtml(a.clave)}</td><td>${escapeHtml(a.nombre)}</td>
+        <td style="text-align:right;">${a.peso ? Number(a.peso).toLocaleString('es-MX', { maximumFractionDigits: 3 }) : '<span style="color:var(--muted);">—</span>'}</td></tr>`).join('')
+        || '<tr><td colspan="3" style="color:var(--muted);">Sin artículos.</td></tr>'}
+    </table></div>`;
+}
+function excelArticulosPeso() {
+  if (typeof XLSX === 'undefined') return;
+  const f = document.getElementById('artpFiltro').value;
+  const filas = ARTP.filter(a => !f || (f === 'con' ? a.peso : !a.peso)).map(a => ({ Clave: a.clave, 'Artículo': a.nombre, 'Peso (kg)': a.peso || '' }));
+  const libro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(filas), 'Peso de articulos');
+  XLSX.writeFile(libro, `peso_articulos_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
 
 // ===== Pedidos: % pagado (anticipos del cliente en Punto de Venta) y orden de compra =====
 // Usa la consulta genérica /api/direccion/consultas/pedidos_pagos (la misma que ve la app).
@@ -18662,7 +18729,7 @@ async function buscarPorNombreChecadorPrecioUI() {
         ${resultados.map((r, i) => `
           <li style="cursor:pointer; padding:8px 0; border-bottom:1px solid rgba(155,157,159,0.15);" onclick="seleccionarProductoChecadorPrecio(${i})">
             <b>${escapeHtml(r.nombre)}</b>
-            ${r.clave ? `<br><span style="font-size:11px; color:var(--muted);">Clave: ${escapeHtml(r.clave)}</span>` : ''}
+            ${r.clave ? `<br><span style="font-size:11px; color:var(--muted);">Clave: ${escapeHtml(r.clave)}</span>` : ''}${r.peso ? `<span style="font-size:11px; color:var(--muted);"> · ⚖️ ${Number(r.peso).toLocaleString('es-MX')} kg</span>` : ''}
           </li>
         `).join('')}
       </ul>
@@ -18698,6 +18765,7 @@ function renderResultadoChecadorPrecio(datos) {
     <div style="border:1px solid rgba(155,157,159,0.3); border-radius:6px; padding:14px; margin-top:14px;">
       <h3 style="margin-top:0;">${escapeHtml(datos.nombre)}</h3>
       ${datos.claves.length ? `<p style="font-size:11px; color:var(--muted);">Clave(s): ${datos.claves.map(escapeHtml).join(', ')}</p>` : ''}
+      ${datos.peso === undefined ? '' : `<p style="font-size:14px; margin:6px 0;"><b>⚖️ Peso:</b> ${datos.peso ? `${fmt(datos.peso)} kg` : '<span style="color:var(--muted);">sin capturar en Microsip</span>'}</p>`}
       <p style="font-size:20px; margin:10px 0;"><b>Precio de lista:</b> $${fmt(datos.precio_con_impuesto)} <span style="font-size:11px; color:var(--muted); font-weight:400;">${datos.pct_iva === 0 ? '(exento de IVA)' : '(con IVA)'}</span></p>
       <p style="font-size:13px; color:var(--muted);">
         Total: ${fmt(datos.existencia_total)} en existencia — ${fmt(datos.comprometido_total)} comprometidas — <b style="color:var(--trace);">${fmt(datos.disponible_total)} disponibles</b>${datos.totales_sin_reservados ? ' <span style="font-size:11px;">(sin contar CEDIS)</span>' : ''}

@@ -365,6 +365,81 @@ def tasas_iva_articulos(cur, articulo_ids):
     return tasas
 
 
+_COLUMNA_PESO = {}  # dsn → nombre de la columna de peso en ARTICULOS ('' si no tiene)
+
+
+def _columna_peso(cur):
+    """Columna del peso del artículo en ARTICULOS (en Microsip: Peso unitario).
+    Se busca por nombre porque varía entre versiones; se recuerda por conexión."""
+    if "col" in _COLUMNA_PESO:
+        return _COLUMNA_PESO["col"]
+    try:
+        cur.execute("""SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS
+                       WHERE RDB$RELATION_NAME = 'ARTICULOS' AND RDB$FIELD_NAME CONTAINING 'PESO'""")
+        cols = [r[0].strip() for r in cur.fetchall()]
+    except Exception:
+        cols = []
+    col = "PESO_UNITARIO" if "PESO_UNITARIO" in cols else (cols[0] if cols else "")
+    _COLUMNA_PESO["col"] = col
+    return col
+
+
+def listar_articulos_peso(config: dict, texto: str | None = None, solo_con_peso: bool = False, limite: int = 20000):
+    """Artículos activos con su peso (Peso unitario de Microsip), para la consulta
+    del Dashboard. texto: palabras del nombre o la clave (todas, en cualquier orden)."""
+    con = _conectar(config)
+    cur = con.cursor()
+    try:
+        col = _columna_peso(cur)
+        campo = f"a.{col}" if col else "CAST(NULL AS NUMERIC(15,4))"
+        cond, par = ["a.ESTATUS = 'A'"], []
+        for p in (texto or "").split():
+            cond.append("(a.NOMBRE CONTAINING ? OR EXISTS (SELECT 1 FROM CLAVES_ARTICULOS c2 "
+                        "WHERE c2.ARTICULO_ID = a.ARTICULO_ID AND c2.CLAVE_ARTICULO CONTAINING ?))")
+            par += [p, p]
+        if solo_con_peso and col:
+            cond.append(f"a.{col} > 0")
+        cur.execute(f"""SELECT FIRST {int(limite)} a.ARTICULO_ID, a.NOMBRE, {campo},
+                               (SELECT FIRST 1 c.CLAVE_ARTICULO FROM CLAVES_ARTICULOS c
+                                 WHERE c.ARTICULO_ID = a.ARTICULO_ID ORDER BY c.CLAVE_ARTICULO_ID)
+                        FROM ARTICULOS a WHERE {' AND '.join(cond)} ORDER BY a.NOMBRE""", tuple(par))
+        out = []
+        for aid, nombre, peso, clave in cur.fetchall():
+            try:
+                peso = float(peso) if peso is not None and float(peso) > 0 else None
+            except (TypeError, ValueError):
+                peso = None
+            out.append({"articulo_id": aid, "clave": (clave or "").strip(), "nombre": (nombre or "").strip(), "peso": peso})
+        return {"articulos": out, "columna_peso": col or None}
+    finally:
+        con.close()
+
+
+def _peso_seguro(cur, articulo_id):
+    try:
+        return pesos_articulos(cur, [articulo_id]).get(articulo_id)
+    except Exception:
+        return None
+
+
+def pesos_articulos(cur, articulo_ids):
+    """{articulo_id: peso (float) o None} — el peso tal como está capturado en Microsip."""
+    ids = [int(x) for x in articulo_ids if x]
+    col = _columna_peso(cur) if ids else ""
+    if not col:
+        return {}
+    out = {}
+    for i in range(0, len(ids), 500):
+        lote = ids[i:i + 500]
+        cur.execute(f"SELECT ARTICULO_ID, {col} FROM ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(lote))})", tuple(lote))
+        for aid, peso in cur.fetchall():
+            try:
+                out[aid] = float(peso) if peso is not None and float(peso) > 0 else None
+            except (TypeError, ValueError):
+                out[aid] = None
+    return out
+
+
 def _consultar_producto_por_articulo_id(cur, articulo_id):
     cur.execute("SELECT NOMBRE FROM ARTICULOS WHERE ARTICULO_ID = ?", (articulo_id,))
     row = cur.fetchone()
@@ -496,6 +571,7 @@ def _consultar_producto_por_articulo_id(cur, articulo_id):
         "ultimo_movimiento": ultimo_movimiento,
         "almacenes": almacenes,
         "capas_detalle": sorted(capas_detalle, key=lambda c: -c["capa_id"]),
+        "peso": _peso_seguro(cur, articulo_id),
     }
 
 
@@ -559,6 +635,12 @@ def buscar_productos_por_nombre(config: dict, texto: str, limite: int = 60):
             "nombre": (nombre or "").strip(),
             "clave": (clave_row[0] if clave_row else "") or "",
         })
+    try:
+        pesos = pesos_articulos(cur, [r["articulo_id"] for r in resultados])
+    except Exception:
+        pesos = {}
+    for r in resultados:
+        r["peso"] = pesos.get(r["articulo_id"])
     con.close()
     return resultados
 

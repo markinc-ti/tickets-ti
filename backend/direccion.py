@@ -600,6 +600,18 @@ def _c_inventario_venta(cfg, p):
                              "precio_unitario", "Precio")
 
 
+def _c_articulos_peso(cfg, p):
+    r = microsip.listar_articulos_peso(cfg, None, False)
+    arts = r["articulos"]
+    con = [a for a in arts if a["peso"]]
+    return {"subtitulo": "Peso unitario capturado en Microsip (kg)",
+            "resumen": [{"etiqueta": "Artículos activos", "valor": len(arts), "formato": "numero"},
+                        {"etiqueta": "Con peso", "valor": len(con), "formato": "numero"},
+                        {"etiqueta": "Sin peso", "valor": len(arts) - len(con), "formato": "numero"}],
+            "tablas": [{"titulo": "Artículos con peso", "columnas": [_col("clave", "Clave"), _col("nombre", "Artículo"), _col("peso", "Peso (kg)", "numero")],
+                        "filas": con}]}
+
+
 def _c_sin_movimiento(cfg, p):
     r = microsip.obtener_articulos_sin_movimiento_por_almacen(cfg, None, None, "con_stock", None, True)
     v = _vista_inventario(r, "Valor detenido (precio de venta)", "precio_unitario", "Precio")
@@ -721,6 +733,8 @@ CONSULTAS = [
     {"clave": "traspasos", "titulo": "Traspasos entre sucursales", "icono": "traspaso",
      "descripcion": "Mercancía que se movió entre sucursales y lo que sigue en tránsito.",
      "parametros": [{"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "mes"}], "fn": _c_traspasos},
+    {"clave": "articulos_peso", "titulo": "Peso de los artículos", "icono": "inventario",
+     "descripcion": "El peso unitario de cada artículo capturado en Microsip.", "parametros": [], "fn": _c_articulos_peso},
     {"clave": "inventario_costo", "titulo": "Valor del inventario (costo)", "icono": "inventario",
      "descripcion": "Cuánto vale lo que hay en cada sucursal, a costo.", "parametros": [], "fn": _c_inventario_costo},
     {"clave": "inventario_venta", "titulo": "Valor del inventario (venta)", "icono": "inventario",

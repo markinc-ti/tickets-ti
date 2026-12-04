@@ -2177,6 +2177,16 @@ def api_dashboard_almacenes_de_sucursal(sucursal_id: int, usuario: dict = Depend
         raise HTTPException(status_code=400, detail=f"Error consultando Microsip (almacenes de sucursal): {e}")
 
 
+@app.get("/api/dashboard/articulos-peso")
+def api_dashboard_articulos_peso(q: Optional[str] = None, solo_con_peso: bool = False, usuario: dict = Depends(requiere_dashboard)):
+    """Consulta de artículos con su peso (Peso unitario de Microsip)."""
+    config = _config_microsip_o_error(usuario)
+    try:
+        return microsip.listar_articulos_peso(config, q, solo_con_peso)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip (artículos): {e}")
+
+
 @app.get("/api/dashboard/pedidos-pendientes")
 def api_dashboard_pedidos_pendientes(sucursal_id: int, fecha_inicio: Optional[str] = None, fecha_fin: Optional[str] = None,
                                       almacen_id: Optional[int] = None, usuario: dict = Depends(requiere_dashboard)):
