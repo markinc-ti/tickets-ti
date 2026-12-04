@@ -8702,8 +8702,61 @@ async function quitarPedidoUI(pedidoId, cicloId) {
 
 const NOMBRES_TIPO_INCIDENCIA_RH = {
   permiso_horas: 'Permiso por horas', dia_libre_sin_goce: 'Día libre sin goce de sueldo', enfermedad: 'Falta por enfermedad',
-  lesion: 'Lesión', embarazo: 'Embarazo', accidente: 'Accidente', otro: 'Otro',
+  lesion: 'Lesión', embarazo: 'Embarazo', accidente: 'Accidente', incapacidad: 'Incapacidad del IMSS', otro: 'Otro',
 };
+
+// ---- Incapacidad del IMSS: los datos que pide Microsip Nómina → Incapacidades ----
+function _opcionesIncap(campo, sel) {
+  return ((META.incapacidad_opciones || {})[campo] || []).map(o => `<option value="${o.valor}" ${o.valor === sel ? 'selected' : ''}>${o.nombre}</option>`).join('');
+}
+function _nombreIncap(campo, valor) {
+  const o = ((META.incapacidad_opciones || {})[campo] || []).find(x => x.valor === valor);
+  return o ? o.nombre : (valor || '—');
+}
+function bloqueIncapacidadHTML(p) {
+  return `
+    <div id="${p}_incap_wrap" style="display:none; border:1px solid rgba(155,157,159,0.3); padding:10px; margin-bottom:10px;">
+      <p style="font-size:11px; color:var(--muted); margin:0 0 8px;">Copia los datos tal como vienen en la incapacidad del IMSS. Al aprobarla RH, queda registrada en Microsip Nómina → Incapacidades.</p>
+      <div class="row-2">
+        <div class="field"><label>Folio del IMSS</label><input id="${p}_incap_folio" placeholder="Ej. YWT4457" style="text-transform:uppercase;" /></div>
+        <div class="field"><label>Días de incapacidad</label><input type="number" id="${p}_incap_dias" min="1" max="365" value="1" /></div>
+      </div>
+      <div class="row-2">
+        <div class="field"><label>Ramo de seguro</label><select id="${p}_incap_ramo" onchange="ramoIncapacidad('${p}')">${_opcionesIncap('ramo', 'enfermedad_general')}</select></div>
+        <div class="field"><label>Control</label><select id="${p}_incap_control">${_opcionesIncap('control', 'unica')}</select></div>
+      </div>
+      <div class="row-2" id="${p}_incap_riesgo_wrap" style="display:none;">
+        <div class="field"><label>Tipo de riesgo</label><select id="${p}_incap_tipo_riesgo">${_opcionesIncap('tipo_riesgo', 'accidente_trabajo')}</select></div>
+        <div class="field"><label>Secuela</label><select id="${p}_incap_secuela">${_opcionesIncap('secuela', 'incapacidad_temporal')}</select></div>
+      </div>
+    </div>`;
+}
+function ramoIncapacidad(p) {
+  const rt = document.getElementById(p + '_incap_ramo').value === 'riesgo_trabajo';
+  document.getElementById(p + '_incap_riesgo_wrap').style.display = rt ? '' : 'none';
+}
+function datosIncapacidad(p) {
+  const ramo = document.getElementById(p + '_incap_ramo').value;
+  return {
+    folio: document.getElementById(p + '_incap_folio').value.trim().toUpperCase(),
+    dias: parseInt(document.getElementById(p + '_incap_dias').value, 10) || 0,
+    ramo,
+    control: document.getElementById(p + '_incap_control').value,
+    tipo_riesgo: ramo === 'riesgo_trabajo' ? document.getElementById(p + '_incap_tipo_riesgo').value : null,
+    secuela: ramo === 'riesgo_trabajo' ? document.getElementById(p + '_incap_secuela').value : 'ninguna',
+  };
+}
+function filasIncapacidadHTML(i) {
+  if (i.tipo !== 'incapacidad') return '';
+  const enMicrosip = i.microsip_incap_id
+    ? `<span class="badge baja">✅ Registrada en Microsip${i.microsip_base === 'pruebas' ? ' (base de PRUEBAS)' : ''}</span>`
+    : (i.microsip_error ? `<span class="badge urgente">⚠️ Microsip no la aceptó: ${escapeHtml(i.microsip_error)}</span>` : '<span class="rol-tag">Se registra al aprobarla RH</span>');
+  return `
+    <p style="font-size:13px;"><b>Folio IMSS:</b> ${escapeHtml(i.incap_folio || '—')} · <b>Días:</b> ${i.incap_dias || '—'}</p>
+    <p style="font-size:13px;"><b>Ramo:</b> ${_nombreIncap('ramo', i.incap_ramo)}${i.incap_ramo === 'riesgo_trabajo' ? ` · <b>Riesgo:</b> ${_nombreIncap('tipo_riesgo', i.incap_tipo_riesgo)} · <b>Secuela:</b> ${_nombreIncap('secuela', i.incap_secuela)}` : ''} · <b>Control:</b> ${_nombreIncap('control', i.incap_control)}</p>
+    ${i.encargado_autorizo_en ? `<p style="font-size:12px; color:var(--muted);">Autorizada por la encargada de sucursal el ${i.encargado_autorizo_en.slice(0,10)}</p>` : ''}
+    <p style="font-size:13px;"><b>Microsip Nómina:</b> ${enMicrosip}</p>`;
+}
 const NOMBRES_ESTADO_INCIDENCIA_RH = { pendiente: 'Pendiente', aprobada: 'Aprobada', rechazada: 'Rechazada', pagada: 'Pagada' };
 let RH_TAB = 'mias';
 
@@ -11540,9 +11593,12 @@ function abrirAceptarIncidenciaEncargado(incidenciaId) {
         ${i.horas ? `<tr><td><b>Horas</b></td><td>${formatearHoras(i.horas)}</td></tr>` : ''}
         <tr><td><b>Motivo</b></td><td>${i.motivo ? escapeHtml(i.motivo) : '—'}</td></tr>
       </table>
+      ${filasIncapacidadHTML(i)}
       ${i.foto_base64 ? `<img src="${i.foto_base64}" style="max-width:100%; border-radius:4px; margin-bottom:14px;" />` : ''}
       <p style="font-size:12px; color:var(--muted); margin-bottom:10px;">
-        Tu decisión es final -- una vez que aceptes o rechaces, Recursos Humanos solo la ve como información (ya no la vuelve a aprobar).
+        ${i.tipo === 'incapacidad'
+          ? 'Revisa que la foto y los datos coincidan con la incapacidad del IMSS. Al firmar, pasa a Recursos Humanos, que la aprueba y la registra en Microsip Nómina.'
+          : 'Tu decisión es final -- una vez que aceptes o rechaces, Recursos Humanos solo la ve como información (ya no la vuelve a aprobar).'}
       </p>
       <div id="encargadoAceptarBloque">
         <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Tu firma (para aceptar)</label>
@@ -11577,10 +11633,10 @@ async function aceptarIncidenciaEncargadoUI(incidenciaId, boton) {
   const payload = { firma_base64: document.getElementById('firma_encargado_canvas').toDataURL('image/png') };
   await conBloqueoDeBoton(boton, async () => {
     try {
-      await api(`/api/rh/incidencias/${incidenciaId}/aceptar-encargado`, { method: 'POST', body: JSON.stringify(payload) });
+      const r = await api(`/api/rh/incidencias/${incidenciaId}/aceptar-encargado`, { method: 'POST', body: JSON.stringify(payload) });
       cerrarModal();
       await renderIncidenciasPendientesEncargado();
-      mostrarExito('Incidencia aceptada');
+      mostrarExito(r && r.pasa_a_rh ? 'Incapacidad autorizada — pasó a Recursos Humanos' : 'Incidencia aceptada');
     } catch (e) {
       document.getElementById('encargadoError').textContent = e.message;
     }
@@ -11738,7 +11794,9 @@ function abrirRegistrarIncidenciaDirectaUI() {
         </div>
       </div>
     </div>
+    ${bloqueIncapacidadHTML('rhd')}
     <div class="field"><label>Motivo / detalles</label><textarea id="rhd_motivo" placeholder="Ej. Se le descompuso el celular y no pudo registrarla ese día"></textarea></div>
+    <div class="field"><label id="rhd_foto_label">Foto del comprobante (opcional, máx. 5MB)</label><input type="file" id="rhd_foto" accept="image/*" /></div>
     <button class="primary" style="width:100%;" onclick="crearIncidenciaRHDirectaUI(this)">${esRH ? 'Registrar y aprobar' : 'Registrar (pendiente de aprobación)'}</button>
     <div id="rhdError" class="error-msg"></div>
   `;
@@ -11764,12 +11822,24 @@ async function crearIncidenciaRHDirectaUI(boton) {
     motivo: document.getElementById('rhd_motivo').value.trim() || null,
     horas: esPorHoras ? horas : null,
   };
+  if (payload.tipo === 'incapacidad') {
+    payload.incapacidad = datosIncapacidad('rhd');
+    payload.fecha_fin = null; payload.horas = null;
+    if (!payload.incapacidad.folio) { document.getElementById('rhdError').textContent = 'Falta el folio del IMSS'; return; }
+  }
+  const fotoD = document.getElementById('rhd_foto').files[0];
+  if (fotoD) {
+    if (fotoD.size > 5 * 1024 * 1024) { document.getElementById('rhdError').textContent = 'La foto pesa demasiado (máximo 5MB)'; return; }
+    payload.foto_base64 = await leerArchivoComoBase64(fotoD);
+  }
   await conBloqueoDeBoton(boton, async () => {
     try {
       const resultado = await api('/api/rh/incidencias/directa', { method: 'POST', body: JSON.stringify(payload) });
       cerrarModal();
       if (RH_TAB === 'encargado') await renderIncidenciasPendientesEncargado(); else await renderIncidenciasRH();
-      mostrarExito(resultado.aprobada_de_inmediato ? 'Incidencia registrada y aprobada' : 'Incidencia registrada — pendiente de aprobación de RH');
+      if (resultado.microsip_error) { alert('La incapacidad quedó registrada pero PENDIENTE: ' + resultado.microsip_error); return; }
+      mostrarExito(resultado.en_microsip ? 'Incapacidad aprobada y registrada en Microsip Nómina'
+        : resultado.aprobada_de_inmediato ? 'Incidencia registrada y aprobada' : 'Incidencia registrada — pendiente de aprobación de RH');
     } catch (e) {
       document.getElementById('rhdError').textContent = e.message;
     }
@@ -11791,6 +11861,16 @@ function tipoIncidenciaPorHoras(p) {
   if (nota) nota.textContent = tipo === 'permiso_horas' ? 'Obligatorio: indica las horas y minutos.'
     : tipo === 'dia_libre_sin_goce' ? 'Es por el día completo (si es por horas, usa «Permiso por horas»).' : '';
   document.getElementById(p + '_horas_wrap').style.display = porHoras ? 'block' : 'none';
+  // Incapacidad del IMSS: pide folio, días y ramo; la fecha de fin la calcula el servidor (días naturales).
+  const esIncap = tipo === 'incapacidad';
+  const incap = document.getElementById(p + '_incap_wrap');
+  if (incap) incap.style.display = esIncap ? 'block' : 'none';
+  const fin = document.getElementById(p + '_fecha_fin');
+  if (fin) fin.parentElement.style.display = esIncap ? 'none' : '';
+  if (caja.parentElement) caja.parentElement.style.display = esIncap ? 'none' : '';
+  if (esIncap) { caja.checked = false; document.getElementById(p + '_horas_wrap').style.display = 'none'; }
+  const fl = document.getElementById(p + '_foto_label');
+  if (fl) fl.textContent = esIncap ? 'Foto de la incapacidad del IMSS (obligatoria, máx. 5MB)' : (p === 'rhd' ? 'Foto del comprobante (opcional, máx. 5MB)' : 'Foto de la receta o comprobante (opcional, máx. 5MB)');
 }
 
 function abrirCrearIncidenciaRH() {  document.getElementById('modalContent').innerHTML = `
@@ -11820,8 +11900,9 @@ function abrirCrearIncidenciaRH() {  document.getElementById('modalContent').inn
       </div>
       <p style="font-size:11px; color:var(--muted); margin-top:4px;">Cuando se apruebe, estas horas se suman a las horas que debes.</p>
     </div>
+    ${bloqueIncapacidadHTML('rh')}
     <div class="field"><label>Motivo / detalles</label><textarea id="rh_motivo" placeholder="Explica brevemente qué pasó..."></textarea></div>
-    <div class="field"><label>Foto de la receta o comprobante (opcional, máx. 5MB)</label><input type="file" id="rh_foto" accept="image/*" /></div>
+    <div class="field"><label id="rh_foto_label">Foto de la receta o comprobante (opcional, máx. 5MB)</label><input type="file" id="rh_foto" accept="image/*" /></div>
     <button class="primary" style="width:100%;" onclick="crearIncidenciaRHUI(this)">Enviar solicitud</button>
     <div id="rhError" class="error-msg"></div>
   `;
@@ -11846,6 +11927,12 @@ async function crearIncidenciaRHUI(boton) {
     motivo: document.getElementById('rh_motivo').value.trim() || null,
     horas: esPorHoras ? horas : null,
   };
+  if (payload.tipo === 'incapacidad') {
+    payload.incapacidad = datosIncapacidad('rh');
+    payload.fecha_fin = null; payload.horas = null;
+    if (!payload.incapacidad.folio) { document.getElementById('rhError').textContent = 'Falta el folio del IMSS'; return; }
+    if (!document.getElementById('rh_foto').files[0]) { document.getElementById('rhError').textContent = 'Sube la foto de la incapacidad del IMSS'; return; }
+  }
   const file = document.getElementById('rh_foto').files[0];
   if (file) {
     if (file.size > 5 * 1024 * 1024) { document.getElementById('rhError').textContent = 'La foto pesa demasiado (máximo 5MB)'; return; }
@@ -11917,6 +12004,7 @@ async function abrirDetalleIncidenciaRH(id) {
     <p style="font-size:13px;"><b>Fecha(s):</b> ${i.fecha_inicio.slice(0,10)}${i.fecha_fin && i.fecha_fin.slice(0,10) !== i.fecha_inicio.slice(0,10) ? ' al ' + i.fecha_fin.slice(0,10) : ''}</p>
     ${i.horas ? `<p style="font-size:13px;"><b>Horas solicitadas:</b> ${formatearHoras(i.horas)}${i.tipo === 'dia_libre_sin_goce' ? ' <span style="color:var(--muted); font-size:12px;">(al aprobarse, se suman a su saldo por pagar)</span>' : ''}</p>` : ''}
     ${i.motivo ? `<p style="font-size:13px;"><b>Motivo:</b> ${escapeHtml(i.motivo)}</p>` : ''}
+    ${filasIncapacidadHTML(i)}
     ${i.foto_base64 ? `<img src="${i.foto_base64}" style="width:100%; max-height:320px; object-fit:contain; background:var(--substrate); margin:10px 0; border-radius:4px;" />` : ''}
     ${puedeResolver && i.estado === 'pendiente_encargado' ? `<p style="font-size:12px; color:var(--muted);">Está esperando a la encargada de su sucursal, pero RH la puede aprobar o rechazar desde aquí.</p>` : ''}
     ${!['pendiente', 'pendiente_encargado', 'propuesta_empleado'].includes(i.estado) ? `
@@ -11931,10 +12019,10 @@ async function abrirDetalleIncidenciaRH(id) {
         <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Resolver</label>
         <div class="field"><label>Comentario (opcional)</label><textarea id="rh_respuesta"></textarea></div>
         <div style="display:flex; gap:8px;">
-          <button class="primary" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'aprobada')">✅ Aprobar</button>
-          <button class="danger" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'rechazada')">❌ Rechazar</button>
+          <button class="primary" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'aprobada', this)">${i.tipo === 'incapacidad' ? '✅ Aprobar y registrar en Microsip' : '✅ Aprobar'}</button>
+          <button class="danger" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'rechazada', this)">❌ Rechazar</button>
         </div>
-        ${i.tipo !== 'dia_libre_sin_goce' ? `
+        ${!['dia_libre_sin_goce', 'incapacidad'].includes(i.tipo) ? `
           <button class="secondary" style="width:100%; margin-top:8px;" onclick="resolverIncidenciaRHUI(${i.id}, 'pagada')">💰 Marcar como pagada (no se le descuenta nada)</button>
           <p style="font-size:11px; color:var(--muted); margin-top:4px;">Para casos como lesión, enfermedad o accidente — la empresa cubre esas horas, no se le suman al empleado como deuda.</p>
         ` : ''}
@@ -11948,15 +12036,19 @@ async function abrirDetalleIncidenciaRH(id) {
   abrirModal();
 }
 
-async function resolverIncidenciaRHUI(id, estado) {
+async function resolverIncidenciaRHUI(id, estado, boton) {
   const respuesta_admin = document.getElementById('rh_respuesta').value.trim() || null;
-  try {
-    await api(`/api/rh/incidencias/${id}/resolver`, { method: 'POST', body: JSON.stringify({ estado, respuesta_admin }) });
-    cerrarModal();
-    await renderIncidenciasRH();
-  } catch (e) {
-    document.getElementById('rhError').textContent = e.message;
-  }
+  const hacer = async () => {
+    try {
+      const r = await api(`/api/rh/incidencias/${id}/resolver`, { method: 'POST', body: JSON.stringify({ estado, respuesta_admin }) });
+      cerrarModal();
+      await renderIncidenciasRH();
+      if (r && r.tipo === 'incapacidad' && r.microsip_incap_id) mostrarExito('Incapacidad aprobada y registrada en Microsip Nómina');
+    } catch (e) {
+      document.getElementById('rhError').textContent = e.message;
+    }
+  };
+  if (boton) await conBloqueoDeBoton(boton, hacer); else await hacer();
 }
 
 async function eliminarIncidenciaRHUI(id) {

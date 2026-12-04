@@ -162,7 +162,7 @@ GIROS_CLIENTE_CRM = [
 # "embarazo" se quitó (David, 19 oct 2026): ya no se puede elegir en incidencias
 # nuevas, pero las que ya existen lo conservan y se siguen mostrando.
 # "permiso_horas" (David, 21 oct 2026) va primero: es el que sale elegido por defecto.
-TIPOS_INCIDENCIA_RH = ["permiso_horas", "dia_libre_sin_goce", "enfermedad", "lesion", "accidente", "otro"]
+TIPOS_INCIDENCIA_RH = ["permiso_horas", "dia_libre_sin_goce", "enfermedad", "lesion", "accidente", "incapacidad", "otro"]
 TIPOS_INCIDENCIA_RH_RETIRADOS = ["embarazo"]
 ESTADOS_INCIDENCIA_RH = ["propuesta_empleado", "pendiente_encargado", "pendiente", "aprobada", "rechazada", "pagada"]
 ESTADOS_VACACION_AJUSTE = ["pendiente", "aprobada", "rechazada"]
@@ -1295,6 +1295,19 @@ def init_db():
         -- olvidó, se le robó/descompuso el celular, etc.) — queda quién
         -- la metió, distinto de a quién le pertenece (usuario_id).
         ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS registrado_por_id INTEGER REFERENCES users(id);
+        -- Incapacidad del IMSS (tipo 'incapacidad'): los datos que pide Microsip Nómina →
+        -- Incapacidades, y en qué registro de Microsip quedó al aprobarla RH.
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS incap_folio TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS incap_dias INTEGER;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS incap_ramo TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS incap_tipo_riesgo TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS incap_secuela TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS incap_control TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS microsip_incap_id INTEGER;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS microsip_base TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS microsip_error TEXT;
+        ALTER TABLE incidencias_rh ADD COLUMN IF NOT EXISTS encargado_autorizo_en TEXT;
+        ALTER TABLE empresas ADD COLUMN IF NOT EXISTS rh_incap_codigos_json TEXT;
 
         CREATE TABLE IF NOT EXISTS horas_rh_movimientos (
             id SERIAL PRIMARY KEY,
@@ -8362,19 +8375,25 @@ def aceptar_incidencia_encargado(empresa_id, incidencia_id, encargado_id, firma_
     conn = get_connection()
     cur = conn.cursor()
     now = ahora().isoformat(timespec="seconds")
+    # Una incapacidad del IMSS NO se decide aquí: la encargada la autoriza y pasa a RH,
+    # que es quien la aprueba y la registra en Microsip Nómina.
     cur.execute(
-        """UPDATE incidencias_rh SET estado = 'aprobada', firma_encargado_base64 = %s,
-                                      firma_encargado_en = %s, firma_encargado_por_id = %s,
-                                      resuelto_por_id = %s, resuelto_en = %s
-           WHERE id = %s AND empresa_id = %s AND estado = 'pendiente_encargado'""",
-        (firma_base64, now, encargado_id, encargado_id, now, incidencia_id, empresa_id),
+        """UPDATE incidencias_rh SET
+               estado = CASE WHEN tipo = 'incapacidad' THEN 'pendiente' ELSE 'aprobada' END,
+               firma_encargado_base64 = %s, firma_encargado_en = %s, firma_encargado_por_id = %s,
+               encargado_autorizo_en = %s,
+               resuelto_por_id = CASE WHEN tipo = 'incapacidad' THEN NULL ELSE %s END,
+               resuelto_en = CASE WHEN tipo = 'incapacidad' THEN NULL ELSE %s END
+           WHERE id = %s AND empresa_id = %s AND estado = 'pendiente_encargado'
+           RETURNING estado""",
+        (firma_base64, now, encargado_id, now, encargado_id, now, incidencia_id, empresa_id),
     )
-    filas = cur.rowcount
+    fila = cur.fetchone()
     conn.commit()
     cur.close(); conn.close()
-    if filas > 0:
+    if fila and fila["estado"] == "aprobada":
         _aplicar_efectos_incidencia_aprobada(empresa_id, incidencia_id, encargado_id)
-    return filas > 0
+    return bool(fila)
 
 
 def rechazar_incidencia_encargado(empresa_id, incidencia_id, encargado_id, motivo):
@@ -8821,6 +8840,51 @@ def eliminar_incidencia_rh(empresa_id, incidencia_id, usuario_id, es_admin, es_e
     conn.commit()
     cur.close(); conn.close()
     return filas > 0
+
+
+def guardar_datos_incapacidad_rh(empresa_id, incidencia_id, datos):
+    """Folio, días, ramo, tipo de riesgo, secuela y control de una incapacidad del IMSS."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""UPDATE incidencias_rh SET incap_folio = %s, incap_dias = %s, incap_ramo = %s,
+                          incap_tipo_riesgo = %s, incap_secuela = %s, incap_control = %s
+                   WHERE id = %s AND empresa_id = %s""",
+                (datos.get("folio"), datos.get("dias"), datos.get("ramo"), datos.get("tipo_riesgo"),
+                 datos.get("secuela"), datos.get("control"), incidencia_id, empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def guardar_foto_incidencia_rh(empresa_id, incidencia_id, foto_base64):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE incidencias_rh SET foto_base64 = %s WHERE id = %s AND empresa_id = %s",
+                (foto_base64, incidencia_id, empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def marcar_incapacidad_microsip(empresa_id, incidencia_id, microsip_id, base, error=None):
+    """Guarda en qué registro de Microsip quedó la incapacidad (o el error para reintentar)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    if error:
+        cur.execute("UPDATE incidencias_rh SET microsip_error = %s WHERE id = %s AND empresa_id = %s",
+                    (str(error)[:500], incidencia_id, empresa_id))
+    else:
+        cur.execute("""UPDATE incidencias_rh SET microsip_incap_id = %s, microsip_base = %s, microsip_error = NULL
+                       WHERE id = %s AND empresa_id = %s""", (microsip_id, base, incidencia_id, empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def guardar_config_incapacidades_microsip(empresa_id, codigos):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE empresas SET rh_incap_codigos_json = %s WHERE id = %s",
+                (json.dumps(codigos or {}, ensure_ascii=False) if codigos else None, empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
 
 
 def editar_incidencia_rh(empresa_id, incidencia_id, tipo=None, fecha_inicio=None, fecha_fin=None, motivo=None, horas=None):
@@ -12416,7 +12480,8 @@ def obtener_config_microsip_escritura(empresa_id):
                           lab_microsip_activa, lab_microsip_sucursal_id, lab_microsip_sucursal_nombre,
                           lab_microsip_almacen_id, lab_microsip_almacen_nombre, lab_microsip_usuario,
                           lab_microsip_articulos_json,
-                          rh_vac_microsip_activa, rh_vac_microsip_estatus, rh_vac_microsip_usuario
+                          rh_vac_microsip_activa, rh_vac_microsip_estatus, rh_vac_microsip_usuario,
+                          rh_incap_codigos_json
                    FROM empresas WHERE id = %s""", (empresa_id,))
     row = cur.fetchone()
     cur.close(); conn.close()

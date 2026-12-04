@@ -24,7 +24,7 @@ ESTADOS_FUERA = {"rechazada", "rechazado", "cancelada", "cancelado"}
 NOMBRES_TIPO_INCIDENCIA = {
     "permiso_horas": "Permiso por horas", "dia_libre_sin_goce": "Día libre sin goce de sueldo",
     "enfermedad": "Falta por enfermedad", "lesion": "Lesión", "embarazo": "Embarazo",
-    "accidente": "Accidente", "otro": "Otro",
+    "accidente": "Accidente", "incapacidad": "Incapacidad IMSS", "otro": "Otro",
 }
 
 NOMBRES_ESTADO = {

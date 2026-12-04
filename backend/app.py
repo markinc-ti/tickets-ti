@@ -64,6 +64,7 @@ try:
     import microsip_usuarios
     import microsip_lotes
     import microsip_vacaciones
+    import microsip_incapacidades
     import microsip_inventario
     import microsip_historial
     MICROSIP_DISPONIBLE = True
@@ -1086,6 +1087,8 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
         "dscore_conectado_laboratorio": bool(db.obtener_tokens_dscore(usuario["empresa_id"])),
         "estados_entrega": list(db.TRANSICIONES_VALIDAS_ENTREGA.keys()),
         "tipos_incidencia_rh": db.TIPOS_INCIDENCIA_RH, "estados_incidencia_rh": db.ESTADOS_INCIDENCIA_RH,
+        "incapacidad_opciones": ({campo: [{"valor": k, "nombre": n} for k, n in lista]
+                                  for campo, lista in microsip_incapacidades.LISTAS.items()} if MICROSIP_DISPONIBLE else {}),
         "tipos_movimiento_horas_rh": db.TIPOS_MOVIMIENTO_HORAS_RH,
         "tablas_borrado_masivo": [{"key": k, "etiqueta": v["etiqueta"]} for k, v in db.TABLAS_BORRADO_MASIVO.items()],
         "etapas_oportunidad_crm": db.ETAPAS_OPORTUNIDAD_CRM,
@@ -5826,6 +5829,16 @@ def api_kommo_importar_tareas(usuario: dict = Depends(requiere_admin_completo)):
 
 # ==================== RECURSOS HUMANOS (incidencias) ====================
 
+class DatosIncapacidadIn(BaseModel):
+    """Lo que pide Microsip Nómina → Incapacidades (viene en el papel del IMSS)."""
+    folio: str = Field(min_length=1, max_length=30)
+    dias: int = Field(ge=1, le=365)
+    ramo: str                                  # riesgo_trabajo | enfermedad_general | maternidad
+    tipo_riesgo: Optional[str] = None          # solo riesgo de trabajo
+    control: Optional[str] = None              # unica (default) | inicial | subsecuente | alta_medica
+    secuela: Optional[str] = None              # default: incapacidad_temporal (riesgo) / ninguna
+
+
 class NuevaIncidenciaRH(BaseModel):
     tipo: str
     fecha_inicio: str
@@ -5833,6 +5846,56 @@ class NuevaIncidenciaRH(BaseModel):
     motivo: Optional[str] = None
     foto_base64: Optional[str] = None
     horas: Optional[float] = Field(default=None, ge=0, le=24)
+    incapacidad: Optional[DatosIncapacidadIn] = None
+
+
+def _validar_incapacidad(payload, exigir_evidencia=True):
+    """Para el tipo 'incapacidad': revisa los datos del IMSS y calcula la fecha de fin
+    (días naturales). Regresa (datos, fecha_fin)."""
+    if not payload.incapacidad:
+        raise HTTPException(status_code=400, detail="Faltan los datos de la incapacidad: folio, días y ramo de seguro.")
+    if exigir_evidencia and not getattr(payload, "foto_base64", None):
+        raise HTTPException(status_code=400, detail="Sube la foto de la incapacidad del IMSS como evidencia.")
+    if not MICROSIP_DISPONIBLE:
+        raise HTTPException(status_code=503, detail="El servidor no tiene la conexión con Microsip instalada.")
+    try:
+        datos = microsip_incapacidades.normalizar(payload.incapacidad.model_dump())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        fin = microsip_incapacidades.fecha_final(payload.fecha_inicio, datos["dias"]).isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha de inicio inválida")
+    return datos, fin
+
+
+def _registrar_incapacidad_en_microsip(empresa_id, incidencia, usuario):
+    """Da de alta la incapacidad en Microsip Nómina. Si Microsip no la acepta, guarda el
+    error en la incidencia (para reintentar) y lanza HTTPException."""
+    if not incidencia.get("incap_folio") or not incidencia.get("incap_ramo"):
+        raise HTTPException(status_code=400, detail="A esta incapacidad le faltan el folio o el ramo de seguro; corrígela antes de aprobar.")
+    persona = db.obtener_usuario_por_id(empresa_id, incidencia["usuario_id"]) or {}
+    numero = (persona.get("numero_empleado") or "").strip()
+    if not numero:
+        raise HTTPException(status_code=400, detail="Esa persona no tiene número de empleado de Microsip (captúralo en su perfil).")
+    cfg = _config_escritura_o_error(empresa_id)
+    datos = {"folio": incidencia["incap_folio"], "dias": incidencia.get("incap_dias") or 1, "ramo": incidencia["incap_ramo"],
+             "tipo_riesgo": incidencia.get("incap_tipo_riesgo"), "secuela": incidencia.get("incap_secuela"),
+             "control": incidencia.get("incap_control")}
+    desc = f"App tickets-ti #{incidencia['id']}" + (f" - {incidencia['motivo']}" if incidencia.get("motivo") else "")
+    try:
+        r = microsip_incapacidades.registrar_incapacidad(
+            cfg, numero_empleado=numero, fecha=incidencia["fecha_inicio"][:10], datos=datos, descripcion=desc,
+            usuario=cfg.get("rh_vac_microsip_usuario") or (usuario.get("username") or ""))
+    except (microsip_escritura.ErrorMicrosip, ValueError) as e:
+        db.marcar_incapacidad_microsip(empresa_id, incidencia["id"], None, None, error=str(e))
+        raise HTTPException(status_code=400, detail=f"Microsip no aceptó la incapacidad — {e}")
+    except Exception as e:
+        db.marcar_incapacidad_microsip(empresa_id, incidencia["id"], None, None, error=str(e))
+        raise HTTPException(status_code=400, detail=f"No se pudo conectar con Microsip: {e}")
+    db.marcar_incapacidad_microsip(empresa_id, incidencia["id"], r.get("incapacidad_id"),
+                                   "pruebas" if cfg.get("_pruebas") else "real")
+    return r
 
 
 class ResolverIncidenciaRH(BaseModel):
@@ -6620,6 +6683,44 @@ def api_diagnostico_vacaciones_microsip(payload: DiagnosticoVacacionesIn, usuari
         raise HTTPException(status_code=400, detail=f"El diagnóstico falló: {e}")
 
 
+class ConfigIncapacidadesMicrosipIn(BaseModel):
+    # {campo: {opcion: código}} para corregir un código que no se leyó bien de Microsip.
+    codigos: dict = Field(default_factory=dict)
+
+
+@app.get("/api/microsip/incapacidades")
+def api_config_incapacidades_microsip(usuario: dict = Depends(requiere_admin_completo)):
+    cfg = db.obtener_config_microsip_escritura(usuario["empresa_id"]) or {}
+    try:
+        codigos = json.loads(cfg.get("rh_incap_codigos_json") or "{}")
+    except Exception:
+        codigos = {}
+    return {"codigos": codigos, "opciones": microsip_incapacidades.OPCIONES if MICROSIP_DISPONIBLE else {}}
+
+
+@app.put("/api/microsip/incapacidades")
+def api_guardar_config_incapacidades_microsip(payload: ConfigIncapacidadesMicrosipIn, usuario: dict = Depends(requiere_admin_completo)):
+    _requiere_microsip_disponible()
+    limpio = {}
+    for campo, mapa in (payload.codigos or {}).items():
+        if campo in microsip_incapacidades.OPCIONES and isinstance(mapa, dict):
+            limpio[campo] = {op: str(c).strip() for op, c in mapa.items()
+                             if op in microsip_incapacidades.OPCIONES[campo] and str(c).strip()}
+    db.guardar_config_incapacidades_microsip(usuario["empresa_id"], {k: v for k, v in limpio.items() if v})
+    return api_config_incapacidades_microsip(usuario)
+
+
+@app.post("/api/microsip/incapacidades/diagnostico")
+def api_diagnostico_incapacidades_microsip(payload: DiagnosticoVacacionesIn, usuario: dict = Depends(requiere_admin_completo)):
+    """Cómo guarda Microsip las incapacidades (tabla, columnas, códigos) y, con un número de
+    empleado, un alta de prueba que se deshace — no deja nada en Microsip."""
+    cfg = _config_escritura_o_error(usuario["empresa_id"])
+    try:
+        return microsip_incapacidades.diagnostico(cfg, (payload.numero_empleado or "").strip() or None)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"El diagnóstico falló: {e}")
+
+
 def _eventos_ausencias(empresa_id):
     """Bitácora combinada de quién va a estar (o estuvo) ausente y cuándo:
     vacaciones de Microsip (en vivo), incidencias de RH de esta app, vacaciones de
@@ -7288,9 +7389,15 @@ def api_crear_incidencia_rh(payload: NuevaIncidenciaRH, usuario: dict = Depends(
         raise HTTPException(status_code=400, detail="En un permiso por horas indica cuántas horas o minutos.")
     if payload.tipo == "dia_libre_sin_goce" and payload.horas:
         raise HTTPException(status_code=400, detail="El día sin goce de sueldo es por día completo: si es por horas, usa «Permiso por horas».")
+    datos_incap = None
+    if payload.tipo == "incapacidad":
+        datos_incap, payload.fecha_fin = _validar_incapacidad(payload)
+        payload.horas = None
     incidencia_id = db.crear_incidencia_rh(usuario["empresa_id"], usuario["id"], payload.tipo,
                                             payload.fecha_inicio, payload.fecha_fin, payload.motivo,
                                             payload.foto_base64, payload.horas)
+    if datos_incap:
+        db.guardar_datos_incapacidad_rh(usuario["empresa_id"], incidencia_id, datos_incap)
     nueva = db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id) or {}
     # Va a la encargada de su sucursal; si no tiene (o es ella misma), a RH.
     destinatarios = (db.ids_encargados_de_usuario(usuario["empresa_id"], usuario["id"])
@@ -7309,6 +7416,8 @@ class NuevaIncidenciaRHDirecta(BaseModel):
     fecha_fin: Optional[str] = None
     motivo: Optional[str] = None
     horas: Optional[float] = Field(default=None, ge=0, le=24)
+    foto_base64: Optional[str] = None
+    incapacidad: Optional[DatosIncapacidadIn] = None
 
 
 @app.post("/api/rh/incidencias/directa")
@@ -7326,6 +7435,12 @@ def api_crear_incidencia_rh_directa(payload: NuevaIncidenciaRHDirecta, usuario: 
         raise HTTPException(status_code=400, detail="En un permiso por horas indica cuántas horas o minutos.")
     if payload.tipo == "dia_libre_sin_goce" and payload.horas:
         raise HTTPException(status_code=400, detail="El día sin goce de sueldo es por día completo: si es por horas, usa «Permiso por horas».")
+    if payload.foto_base64 and len(payload.foto_base64) > MAX_ADJUNTO_BASE64:
+        raise HTTPException(status_code=400, detail="La foto pesa demasiado (máximo 5MB)")
+    datos_incap = None
+    if payload.tipo == "incapacidad":
+        datos_incap, payload.fecha_fin = _validar_incapacidad(payload, exigir_evidencia=False)
+        payload.horas = None
 
     objetivo = next((u for u in db.listar_usuarios(usuario["empresa_id"]) if u["id"] == payload.usuario_id), None)
     if not objetivo:
@@ -7344,6 +7459,23 @@ def api_crear_incidencia_rh_directa(payload: NuevaIncidenciaRHDirecta, usuario: 
         usuario["empresa_id"], payload.usuario_id, payload.tipo, payload.fecha_inicio,
         payload.fecha_fin, motivo_final, payload.horas, usuario["id"],
     )
+    if payload.foto_base64:
+        db.guardar_foto_incidencia_rh(usuario["empresa_id"], incidencia_id, payload.foto_base64)
+    if datos_incap:
+        db.guardar_datos_incapacidad_rh(usuario["empresa_id"], incidencia_id, datos_incap)
+        if es_rh:
+            # RH la captura: queda aprobada solo si Microsip la acepta; si no, se queda pendiente con el error.
+            try:
+                _registrar_incapacidad_en_microsip(usuario["empresa_id"], db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id), usuario)
+            except HTTPException as e:
+                return {"id": incidencia_id, "aprobada_de_inmediato": False, "microsip_error": e.detail}
+            db.resolver_incidencia_rh(usuario["empresa_id"], incidencia_id, usuario["id"], "aprobada",
+                                       "Registrada por RH y dada de alta en Microsip Nómina.")
+            return {"id": incidencia_id, "aprobada_de_inmediato": True, "en_microsip": True}
+        avisos.avisar_seguro(db.ids_usuarios_con_permiso(usuario["empresa_id"], "acceso_datos_empleado_rh", incluir_admin=False),
+                             "🩺 Incapacidad por aprobar", f"{objetivo.get('nombre_completo', '')}: {datos_incap['dias']} día(s) desde el {payload.fecha_inicio[:10]}.",
+                             modulo="rh", ref=incidencia_id, excluir=[usuario["id"]])
+        return {"id": incidencia_id, "aprobada_de_inmediato": False}
     if es_rh:
         db.resolver_incidencia_rh(usuario["empresa_id"], incidencia_id, usuario["id"], "aprobada",
                                    "Registrada directamente por RH — incidencia retroactiva, aprobada de inmediato.")
@@ -7387,10 +7519,19 @@ def api_aceptar_incidencia_encargado(incidencia_id: int, payload: FirmaAceptacio
     if not db.aceptar_incidencia_encargado(usuario["empresa_id"], incidencia_id, usuario["id"], payload.firma_base64):
         raise HTTPException(status_code=400, detail="Esta incidencia ya no está esperando tu firma (puede que ya se haya resuelto)")
     incidencia_resuelta = db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id)
+    if incidencia_resuelta.get("estado") == "pendiente":
+        # Incapacidad: la encargada la autorizó y ahora la aprueba RH (y la registra en Microsip).
+        avisos.avisar_seguro(db.ids_usuarios_con_permiso(usuario["empresa_id"], "acceso_datos_empleado_rh", incluir_admin=False),
+                             "🩺 Incapacidad por aprobar",
+                             f"{incidencia_resuelta.get('usuario_nombre', '')}: autorizada por {usuario.get('nombre', '')}, falta RH.",
+                             modulo="rh", ref=incidencia_id, excluir=[usuario["id"]])
+        avisos.avisar_seguro([incidencia_resuelta["usuario_id"]], "🩺 Tu incapacidad pasó a RH",
+                             "Tu encargada la autorizó; RH la revisa y la registra en nómina.", modulo="rh", ref=incidencia_id)
+        return {"ok": True, "estado": "pendiente", "pasa_a_rh": True}
     notifications.notificar_incidencia_rh_resuelta(
         usuario["empresa_id"], {"telefono_whatsapp": incidencia_resuelta.get("usuario_telefono")}, incidencia_resuelta,
     )
-    return {"ok": True}
+    return {"ok": True, "estado": incidencia_resuelta.get("estado")}
 
 
 class RechazoIncidenciaEncargado(BaseModel):
@@ -7451,6 +7592,11 @@ def api_resolver_incidencia_rh(incidencia_id: int, payload: ResolverIncidenciaRH
         raise HTTPException(status_code=404, detail="Incidencia no encontrada")
     if incidencia["estado"] not in ("pendiente", "pendiente_encargado"):
         raise HTTPException(status_code=400, detail="Esta incidencia ya fue resuelta")
+    if incidencia.get("tipo") == "incapacidad" and payload.estado != "rechazada":
+        if payload.estado == "pagada":
+            raise HTTPException(status_code=400, detail="Una incapacidad del IMSS se aprueba (queda registrada en Microsip Nómina), no se marca como pagada.")
+        # Aprobar = darla de alta en Microsip Nómina; si Microsip no la acepta, sigue pendiente con el error.
+        _registrar_incapacidad_en_microsip(usuario["empresa_id"], incidencia, usuario)
     db.resolver_incidencia_rh(usuario["empresa_id"], incidencia_id, usuario["id"], payload.estado, payload.respuesta_admin)
     incidencia_resuelta = db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id)
     notifications.notificar_incidencia_rh_resuelta(
@@ -7484,6 +7630,23 @@ def api_eliminar_incidencia_rh(incidencia_id: int, usuario: dict = Depends(requi
             mi_sucursal_id = db.obtener_sucursal_id_usuario(usuario["id"])
             sucursal_de_la_persona = db.obtener_sucursal_id_usuario(incidencia["usuario_id"])
             es_encargado_de_esa_persona = bool(mi_sucursal_id) and sucursal_de_la_persona == mi_sucursal_id
+    previa = db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id)
+    if es_admin and previa and previa.get("tipo") == "incapacidad" and previa.get("microsip_incap_id"):
+        cfg = _config_escritura_o_error(usuario["empresa_id"])
+        base_actual = "pruebas" if cfg.get("_pruebas") else "real"
+        if previa.get("microsip_base") in ("real", "pruebas") and previa["microsip_base"] != base_actual:
+            raise HTTPException(status_code=400, detail=(
+                f"Esta incapacidad se registró en la base {'de PRUEBAS' if previa['microsip_base'] == 'pruebas' else 'REAL'} de Microsip; "
+                f"cámbiate a esa base para borrarla."))
+        persona = db.obtener_usuario_por_id(usuario["empresa_id"], previa["usuario_id"]) or {}
+        try:
+            microsip_incapacidades.cancelar_incapacidad(cfg, incapacidad_id=previa["microsip_incap_id"],
+                                                        numero_empleado=persona.get("numero_empleado"))
+        except microsip_escritura.ErrorMicrosip as e:
+            if "ya no existe en Microsip" not in str(e):
+                raise HTTPException(status_code=400, detail=f"Microsip no dejó borrar la incapacidad — {e}")
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"No se pudo conectar con Microsip: {e}")
     ok = db.eliminar_incidencia_rh(usuario["empresa_id"], incidencia_id, usuario["id"], es_admin, es_encargado_de_esa_persona)
     if not ok:
         raise HTTPException(status_code=400, detail="No se pudo eliminar (no es tuya, no es de tu sucursal, o ya fue resuelta)")
@@ -8279,7 +8442,7 @@ def api_constancia_curso_rh(curso_id: int, usuario_id: int, usuario: dict = Depe
 
 NOMBRES_TIPO_INCIDENCIA_RH_PDF = {
     "permiso_horas": "Permiso por horas", "dia_libre_sin_goce": "Día libre sin goce de sueldo", "enfermedad": "Falta por enfermedad",
-    "lesion": "Lesión", "embarazo": "Embarazo", "accidente": "Accidente", "otro": "Otro",
+    "lesion": "Lesión", "embarazo": "Embarazo", "accidente": "Accidente", "incapacidad": "Incapacidad IMSS", "otro": "Otro",
 }
 NOMBRES_ESTADO_INCIDENCIA_RH_PDF = {"pendiente": "Pendiente", "aprobada": "Aprobada", "rechazada": "Rechazada"}
 
