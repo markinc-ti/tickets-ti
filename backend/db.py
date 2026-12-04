@@ -2865,6 +2865,32 @@ A nombre de Productos Dentales Mark Inc S. de R.L. de C.V.'
             terminado_en TEXT
         );
 
+        -- Calendario del SGC dentro de Proyectos (ver sgc.py): cada difusión,
+        -- capacitación o reunión del SGC es un proyecto con tipo = 'sgc'.
+        ALTER TABLE proyectos ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'proyecto';
+        ALTER TABLE proyectos ADD COLUMN IF NOT EXISTS sgc_json TEXT;
+        CREATE INDEX IF NOT EXISTS idx_proyectos_tipo ON proyectos(empresa_id, tipo);
+        ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS asistio BOOLEAN;
+        ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS asistencia_firma TEXT;
+        ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS asistencia_firmada_en TEXT;
+        ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS asistencia_marcada_por INTEGER;
+        ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS respuesta TEXT;
+        ALTER TABLE proyecto_tareas ADD COLUMN IF NOT EXISTS responsable_texto TEXT;
+        ALTER TABLE empresas ADD COLUMN IF NOT EXISTS sgc_catalogo_json TEXT;
+        CREATE TABLE IF NOT EXISTS proyecto_sgc_evidencias (
+            id SERIAL PRIMARY KEY,
+            proyecto_id INTEGER NOT NULL REFERENCES proyectos(id) ON DELETE CASCADE,
+            clave TEXT NOT NULL,
+            nombre TEXT,
+            tipo_mime TEXT,
+            archivo_base64 TEXT,
+            link TEXT,
+            tamano INTEGER,
+            subido_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sgc_evidencias_proyecto ON proyecto_sgc_evidencias(proyecto_id);
+
         CREATE TABLE IF NOT EXISTS videos_subidos (
             id SERIAL PRIMARY KEY,
             empresa_id INTEGER NOT NULL REFERENCES empresas(id),
@@ -5645,6 +5671,7 @@ def listar_proyectos_pendientes_firma_usuario(empresa_id, usuario_id):
         JOIN proyecto_participantes_usuarios pu ON pu.proyecto_id = p.id
         LEFT JOIN proyecto_firmas pf ON pf.proyecto_id = p.id AND pf.usuario_id = %s
         WHERE p.empresa_id = %s AND pu.usuario_id = %s AND pf.estado IS NULL AND p.fecha_inicio IS NULL
+              AND COALESCE(p.tipo, 'proyecto') <> 'sgc'
     """, (usuario_id, empresa_id, usuario_id))
     rows = [dict(r) for r in cur.fetchall()]
     cur.close(); conn.close()

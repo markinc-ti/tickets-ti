@@ -720,13 +720,123 @@
       <button class="secondary" onclick="cerrarSesionConConfirmacion()">Salir</button>
     </div>
   </header>
+<style>
+/* Calendario del SGC (Proyectos → 📅 Calendario SGC) */
+.proy-tabs { display:flex; gap:8px; margin-bottom:12px; }
+.sgc { font-size:14px; }
+.sgc h3 { font-size:15px; margin:0 0 8px; border-bottom:1px solid rgba(155,157,159,0.3); padding-bottom:5px; }
+.sgc-doc { border-bottom:2px solid var(--copper); padding-bottom:10px; display:flex; gap:18px; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; }
+.sgc-h1 { font-size:19px; font-weight:800; } .sgc-h2 { font-size:20px; margin:4px 0; }
+.sgc-meta { font-size:12px; color:var(--muted); text-align:right; } .sgc-meta b { color:var(--copper); }
+.sgc-note { font-size:12.5px; color:var(--muted); opacity:.85; } .sgc-norma { font-size:11.5px; color:var(--muted); font-style:italic; opacity:.75; margin:8px 0 0; }
+.sgc-empty { color:var(--muted); font-size:13px; padding:10px 0; }
+.sgc-kpis { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; margin:16px 0 12px; }
+.sgc-kpi { border:1px solid rgba(155,157,159,0.3); border-radius:8px; padding:10px 12px; background:var(--panel); text-align:left; color:var(--text); }
+.sgc-kpi strong { display:block; font-size:24px; line-height:1.1; } .sgc-kpi span { font-size:12.5px; color:var(--muted); }
+button.sgc-kpi { cursor:pointer; box-shadow:none; } button.sgc-kpi:hover { border-color:var(--copper); } .sgc-kpi.alert strong { color:#FF6B5E; }
+.sgc-semb { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 12px; }
+.sgc-semb button { display:inline-flex; align-items:center; gap:8px; padding:6px 14px; border:1px solid rgba(155,157,159,0.3); border-left:6px solid var(--s); border-radius:6px; background:var(--panel); color:var(--text); font-size:13px; box-shadow:none; }
+.sgc-semb button b { font-size:17px; } .sgc-semb button.on { background:color-mix(in srgb,var(--s) 18%,transparent); border-color:var(--s); }
+.sgc-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px; }
+.sgc-bar select, .sgc-bar input { width:auto; max-width:230px; font-size:13px; padding:7px 10px; }
+.sgc-seg { display:inline-flex; border:1px solid rgba(155,157,159,0.35); border-radius:6px; overflow:hidden; }
+.sgc-seg button { border:0; border-radius:0; background:transparent; color:var(--text); padding:7px 12px; box-shadow:none; font-size:13px; }
+.sgc-seg button.on { background:var(--trace); color:#1A1B1D; font-weight:700; }
+.sgc-chip { display:inline-flex; align-items:center; gap:6px; padding:5px 12px; border:1px solid; border-radius:18px; background:transparent; font-size:13px; font-weight:700; box-shadow:none; }
+.sgc-sw { width:11px; height:11px; border-radius:3px; display:inline-block; flex:none; }
+.sgc-month { display:flex; align-items:center; gap:8px; margin:4px 0 10px; } .sgc-month h2 { font-size:21px; margin:0 8px 0 0; text-transform:capitalize; flex:1; }
+.sgc-month button { padding:5px 12px; }
+.sgc-grid2 { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:18px; align-items:start; }
+.sgc-cal { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); border-top:1px solid rgba(155,157,159,0.3); border-left:1px solid rgba(155,157,159,0.3); }
+.sgc-cal .dow { background:var(--panel-2); font-size:12px; font-weight:700; padding:6px 8px; border-right:1px solid rgba(155,157,159,0.3); }
+.sgc-cal .day { min-height:108px; border-right:1px solid rgba(155,157,159,0.3); border-bottom:1px solid rgba(155,157,159,0.3); padding:5px; display:flex; flex-direction:column; gap:3px; background:var(--panel); cursor:pointer; }
+.sgc-cal .day:hover { background:var(--panel-2); } .sgc-cal .day.out { opacity:.45; }
+.sgc-cal .day .n { font-size:12px; font-weight:700; align-self:flex-start; } .sgc-cal .day.today .n { background:var(--copper); color:#fff; border-radius:10px; padding:0 6px; }
+.sgc-pill { display:block; width:100%; text-align:left; border:0; background:var(--c); color:#111; border-radius:4px; padding:3px 6px; font-size:11.5px; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:700; box-shadow:none; }
+.sgc-pill.prog { background:transparent; color:var(--c); box-shadow:inset 0 0 0 1.5px var(--c); } .sgc-pill.cx { text-decoration:line-through; opacity:.55; }
+.sgc-pill .x { background:#fff; color:var(--copper); border-radius:6px; padding:0 4px; margin-right:3px; }
+.sgc-dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; vertical-align:-1px; box-shadow:0 0 0 2px #fff; }
+.sgc-cal .more { font-size:11px; color:var(--muted); }
+.sgc-sem { display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:700; padding:1px 9px 1px 7px; border-radius:11px; white-space:nowrap; background:color-mix(in srgb,var(--s) 20%,transparent); }
+.sgc-sem::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--s); }
+.sgc-tag { display:inline-flex; align-items:center; gap:4px; font-size:12px; white-space:nowrap; font-weight:700; }
+.sgc-item { display:grid; grid-template-columns:50px minmax(0,1fr); gap:10px; padding:9px 0 9px 8px; border:0; border-bottom:1px solid rgba(155,157,159,0.25); border-left:4px solid var(--c); background:none; width:100%; text-align:left; color:var(--text); border-radius:0; box-shadow:none; margin-bottom:2px; }
+.sgc-item .d { font-size:12px; color:var(--muted); line-height:1.2; } .sgc-item .d b { display:block; font-size:19px; color:var(--text); }
+.sgc-item .t { font-weight:700; font-size:13.5px; } .sgc-item .s { font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:4px 10px; margin-top:2px; align-items:center; }
+.sgc-evd { display:inline-flex; gap:3px; } .sgc-evd i { font-style:normal; font-size:10.5px; font-weight:700; width:18px; height:18px; border-radius:3px; display:inline-grid; place-items:center; border:1px solid rgba(155,157,159,0.4); color:var(--muted); }
+.sgc-evd i.y { background:#2E9E5B; border-color:#2E9E5B; color:#fff; } .sgc-evd i.m { border-color:#FF6B5E; color:#FF6B5E; }
+.sgc-t { width:100%; border-collapse:collapse; font-size:13px; } .sgc-t th { background:var(--panel-2); text-align:left; font-size:12.5px; padding:7px 8px; }
+.sgc-t td { border-bottom:1px solid rgba(155,157,159,0.2); padding:7px 8px; vertical-align:top; } .sgc-t tr.mhead td { background:var(--panel); font-weight:700; }
+.sgc-av td, .sgc-av th { text-align:center; } .sgc-av td:first-child, .sgc-av th:first-child { text-align:left; } .sgc-av small { display:block; font-size:11px; color:var(--muted); }
+.sgc-av .c { display:inline-block; min-width:74px; border-radius:4px; padding:2px 6px; font-size:12px; font-weight:700; }
+.sgc-av .c.r { background:#2E9E5B; color:#fff; } .sgc-av .c.p { background:#F5C542; color:#262626; } .sgc-av .c.n { box-shadow:inset 0 0 0 1.5px #FF6B5E; color:#FF6B5E; }
+.sgc-tgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:14px; }
+.sgc-tcard { border:1px solid rgba(155,157,159,0.3); border-left:5px solid #5EA2FF; border-radius:8px; padding:12px 14px; background:var(--panel); } .sgc-tcard.f2 { border-left-color:#C774E0; }
+.sgc-tcard h3 { border:0; padding:0; margin:0 0 4px; } .sgc-tcard .ars { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 10px; }
+.sgc-tcard ul { list-style:none; margin:0; padding:0; font-size:13px; } .sgc-tcard li { display:grid; grid-template-columns:18px minmax(0,1fr); gap:6px; padding:4px 0; border-top:1px solid rgba(155,157,159,0.2); }
+.sgc-tcard li b { color:var(--copper-light); white-space:nowrap; } .sgc-tcard li .ok { color:#4CC47F; font-weight:700; }
+.sgc-dgrid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.sgc-tile { border:1px solid rgba(155,157,159,0.3); border-radius:10px; padding:14px 16px; background:var(--panel); }
+.sgc-tile .big { font-size:30px; font-weight:800; line-height:1.1; white-space:nowrap; } .sgc-tile .big small { font-size:14px; color:var(--muted); } .sgc-tile .lb { font-size:13.5px; font-weight:700; margin-bottom:4px; }
+.sgc-meter { height:8px; background:var(--panel-2); border-radius:4px; overflow:hidden; margin-top:8px; } .sgc-meter i { display:block; height:100%; background:#4CC47F; }
+.sgc-d2 { display:grid; grid-template-columns:1fr 1fr; gap:22px; margin-top:22px; }
+.sgc-brow { display:grid; grid-template-columns:90px minmax(0,1fr) 64px; gap:8px; align-items:center; font-size:13px; margin:6px 0; }
+.sgc-brow .track { display:flex; height:20px; background:var(--panel-2); border-radius:3px; overflow:hidden; } .sgc-brow .track i { height:100%; }
+.sgc-leg { display:flex; flex-wrap:wrap; gap:12px; font-size:12.5px; color:var(--muted); margin-top:6px; }
+.sgc-tm { display:grid; grid-template-columns:minmax(0,1fr) 70px; gap:8px; align-items:center; font-size:13px; margin:7px 0; }
+.sgc-segt th, .sgc-segt td { text-align:center; white-space:nowrap; } .sgc-segt th:first-child, .sgc-segt td:first-child { text-align:left; white-space:normal; }
+.sgc-segt td.ok { color:#4CC47F; font-weight:700; } .sgc-segt td.no { color:#FF6B5E; font-weight:700; } .sgc-segt td.pe { color:var(--muted); }
+.sgc-segt b.pn { display:inline-block; min-width:26px; border-radius:10px; padding:0 6px; color:#fff; background:#D93025; } .sgc-segt b.pn.z { background:#2E9E5B; }
+.sgc-warn { border-left:4px solid #F5C542; background:rgba(245,197,66,0.12); padding:8px 12px; border-radius:4px; font-size:13px; margin:10px 0; }
+.sgc-fg { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 14px; } .sgc-fg label { display:flex; flex-direction:column; font-size:13px; color:var(--muted); gap:3px; } .sgc-fg .full { grid-column:1/-1; }
+.sgc-row3 { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; } .sgc-row3 label { display:flex; flex-direction:column; font-size:13px; color:var(--muted); gap:3px; }
+.sgc-sec { margin-top:20px; }
+.sgc-ck { display:flex; flex-wrap:wrap; gap:6px; } .sgc-ck label { display:inline-flex; align-items:center; gap:6px; padding:5px 12px; border:1px solid rgba(155,157,159,0.35); border-radius:18px; cursor:pointer; font-size:13px; }
+.sgc-ck label:has(input:checked) { border-color:var(--copper); background:rgba(216,25,47,0.15); } .sgc-ck input { width:auto; margin:0; }
+.sgc-ppl { border:1px solid rgba(155,157,159,0.3); border-radius:8px; overflow:hidden; }
+.sgc-ppl .h { background:var(--panel-2); font-weight:700; font-size:13px; padding:6px 12px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+.sgc-ppl .h button { padding:3px 10px; font-size:12px; } .sgc-ppl .h select { font-size:13px; padding:5px 8px; }
+.sgc-ppl .p { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:10px; align-items:center; padding:6px 12px; border-top:1px solid rgba(155,157,159,0.2); }
+.sgc-ppl .p input[type=checkbox] { width:auto; margin:0; } .sgc-ppl .p .nm small { display:block; color:var(--muted); font-size:11.5px; }
+.sgc-ppl .p.no .nm { color:#FF6B5E; } .sgc-ppl .p.off { opacity:.55; } .sgc-ppl .p .as { display:flex; gap:6px; align-items:center; }
+.sgc-seg2 { display:inline-flex; border:1px solid rgba(155,157,159,0.35); border-radius:6px; overflow:hidden; }
+.sgc-seg2 button { border:0; border-radius:0; background:transparent; color:var(--muted); padding:4px 10px; font-size:12px; box-shadow:none; }
+.sgc-seg2 button.si { background:#2E9E5B; color:#fff; font-weight:700; } .sgc-seg2 button.nop { background:#D93025; color:#fff; font-weight:700; }
+.sgc-tema { border:1px solid rgba(155,157,159,0.3); border-radius:8px; margin-bottom:8px; } .sgc-tema.on { border-color:#5EA2FF; background:rgba(94,162,255,0.07); }
+.sgc-tema > label { display:flex; gap:8px; align-items:center; padding:9px 12px; cursor:pointer; font-weight:700; font-size:13.5px; } .sgc-tema input { width:auto; margin:0; }
+.sgc-tema .st { margin-left:auto; font-size:12px; font-weight:400; color:var(--muted); text-align:right; }
+.sgc-tema .dl { padding:0 12px 10px 37px; display:grid; gap:2px; } .sgc-tema .dl label { display:flex; gap:8px; align-items:flex-start; font-size:13px; cursor:pointer; padding:2px 0; } .sgc-tema .dl b { color:var(--copper-light); white-space:nowrap; }
+.sgc-avw { display:grid; grid-template-columns:minmax(0,1fr) 260px; gap:14px; align-items:start; } .sgc-avw canvas { width:100%; height:auto; border-radius:6px; background:#fff; }
+.sgc-mhd { font-size:13px; font-weight:700; margin:14px 0 6px; display:flex; justify-content:space-between; align-items:center; } .sgc-mhd button { padding:3px 10px; font-size:12px; }
+.sgc-mrow { display:grid; gap:6px; align-items:start; margin-bottom:6px; } .sgc-mrow > span:first-child { font-weight:700; color:var(--copper); padding-top:9px; text-align:center; }
+.sgc-mrow.o { grid-template-columns:28px minmax(0,1fr) 220px 40px; } .sgc-mrow.p { grid-template-columns:28px minmax(0,1fr) 40px; } .sgc-mrow.a { grid-template-columns:28px minmax(0,1fr) 200px 140px 140px 40px; }
+.sgc-mrow textarea { min-height:54px; } .sgc-mrow button { padding:6px; }
+.sgc-mcap { display:grid; grid-template-columns:28px minmax(0,1fr) 200px 140px 140px 40px; gap:6px; font-size:11.5px; color:var(--muted); }
+.sgc-px { border:1px dashed rgba(155,157,159,0.4); border-radius:8px; padding:10px 12px; margin-top:6px; }
+.sgc-slot { border:1px solid rgba(155,157,159,0.3); border-radius:8px; padding:10px 12px; margin-bottom:8px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 10px; align-items:center; }
+.sgc-slot .nm { font-weight:700; font-size:13.5px; } .sgc-slot .nm small { color:var(--copper-light); margin-left:6px; } .sgc-slot .acts { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; } .sgc-slot .acts button { padding:4px 10px; font-size:12px; }
+.sgc-slot .fl { font-size:12.5px; color:var(--muted); grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px; align-items:center; } .sgc-slot .fl a { color:var(--copper-light); font-weight:700; }
+.sgc-slot.ok { border-left:4px solid #2E9E5B; } .sgc-slot.miss { border-left:4px solid #FF6B5E; }
+.sgc-df { position:sticky; bottom:-32px; background:var(--panel); border-top:1px solid rgba(155,157,159,0.3); padding:12px 0; margin-top:18px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+@media (max-width: 980px) { .sgc-grid2, .sgc-d2 { grid-template-columns:minmax(0,1fr); } .sgc-dgrid { grid-template-columns:repeat(2,minmax(0,1fr)); } .sgc-kpis { grid-template-columns:repeat(3,minmax(0,1fr)); } .sgc-avw { grid-template-columns:minmax(0,1fr); } }
+@media (max-width: 640px) { .sgc-fg, .sgc-row3 { grid-template-columns:minmax(0,1fr); } .sgc-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } .sgc-cal .day { min-height:56px; } .sgc-pill { font-size:0; height:7px; padding:0; }
+  .sgc-mrow.o, .sgc-mrow.a, .sgc-mcap { grid-template-columns:28px minmax(0,1fr) 40px; } .sgc-mcap { display:none; } }
+</style>
   <main>
-    <div style="display:flex; justify-content:flex-end; margin-bottom:-6px;">
+    <div class="proy-tabs">
+      <button id="proyTabProyectos" onclick="cambiarVistaProyectos('proyectos')">📋 Proyectos</button>
+      <button id="proyTabSgc" class="secondary" onclick="cambiarVistaProyectos('sgc')">📅 Calendario SGC</button>
+    </div>
+    <div id="proyVistaProyectos">
+    <div style="display:flex; justify-content:flex-end; align-items:center; gap:12px; margin-bottom:-6px;">
+      <label style="font-size:12px; color:var(--muted); display:inline-flex; gap:6px; align-items:center;"><input type="checkbox" style="width:auto; margin:0;" onchange="PROY_VER_SGC=this.checked; cargarBoardProyectos()"> Mostrar actividades del SGC</label>
       <input type="text" id="busq_proyectos" oninput="filtrarTarjetasPorTexto('busq_proyectos', 'boardProyectos')"
              placeholder="🔍 Buscar por nombre, descripción, persona…" autocomplete="off"
              style="max-width:260px; font-size:12px; padding:6px 12px; background:var(--panel-2); border:1px solid rgba(155,157,159,0.25); border-radius:14px; color:var(--text);" />
     </div>
     <div class="board" id="boardProyectos"></div>
+    </div>
+    <div id="proyVistaSgc" style="display:none;"></div>
   </main>
 </div>
 
@@ -5429,11 +5539,18 @@ async function abrirProyectos() {
     USUARIOS_EMPRESA = await api('/api/usuarios/todos');
   }
   await cargarBoardProyectos();
+  // Al volver a entrar se recargan catálogo y personal (pudo cambiar de empresa o de usuario).
+  SGC.cat = null; SGC.personal = { personas: [], areas: [] };
+  if (document.getElementById('proyVistaSgc')) document.getElementById('proyVistaSgc').innerHTML = '';
+  if (PROY_VISTA === 'sgc') sgcAbrir(true);
 }
 
 async function cargarBoardProyectos() {
-  const proyectos = await api('/api/proyectos');
-  PROYECTOS_CACHE = proyectos;
+  const todos = await api('/api/proyectos');
+  // Las actividades del SGC (difusiones, capacitaciones, reuniones) también son
+  // proyectos, pero se trabajan en la pestaña 📅 Calendario SGC.
+  const proyectos = todos.filter(p => (p.tipo || 'proyecto') !== 'sgc' || PROY_VER_SGC);
+  PROYECTOS_CACHE = todos;
   const board = document.getElementById('boardProyectos');
   const estados = META.estados_proyecto || ['planificacion', 'en_progreso', 'pausado', 'completado', 'cancelado'];
   board.innerHTML = estados.map(estado => {
@@ -5479,7 +5596,8 @@ function cardProyectoHtml(p) {
   const chipsDeptos = p.participantes_departamentos.map(d => `<span class="chip depto">${escapeHtml(d)}</span>`).join('');
   const tiempo = p.dias_transcurridos !== null ? `⏱ ${p.dias_transcurridos} día(s) desde que inició` : '';
   return `
-    <div class="card proyecto-card" onclick="abrirDetalleProyecto(${p.id})">
+    <div class="card proyecto-card" onclick="${p.tipo === 'sgc' ? `sgcAbrirDesdeBoard(${p.id})` : `abrirDetalleProyecto(${p.id})`}">
+      ${p.tipo === 'sgc' ? '<span class="chip depto" style="font-size:10px;">📅 SGC</span>' : ''}
       <div class="titulo" style="margin-top:2px;">${escapeHtml(p.nombre)}</div>
       ${p.descripcion ? `<div style="font-size:12px; color:var(--muted);">${escapeHtml(p.descripcion.slice(0,100))}</div>` : ''}
       ${p.fecha_estimada ? `<div class="fecha-estimada">🎯 Estimado: ${p.fecha_estimada.slice(0,10)}</div>` : ''}
@@ -5488,6 +5606,752 @@ function cardProyectoHtml(p) {
       <div class="chips">${chipsPersonas}${chipsDeptos}</div>
     </div>
   `;
+}
+
+// ===================== PROYECTOS → CALENDARIO DEL SGC =====================
+// Difusiones, capacitaciones y reuniones del SGC (MARK-EO-PLN-01). Cada
+// actividad es un proyecto tipo 'sgc' (ver backend/sgc.py): los convocados son
+// sus participantes y los acuerdos de la minuta son tareas del proyecto.
+const SGC_TIPO_COLOR = { dif: '#FF9A3D', cap: '#5EA2FF', reu: '#C774E0' };
+const SGC_SEM = { v: ['Realizadas', '#4CC47F'], a: ['Programadas', '#F5C542'], r: ['Vencidas', '#FF6B5E'], g: ['Canceladas', '#7E848B'] };
+const SGC_MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const SGC = {
+  cat: null, acts: [], personal: { personas: [], areas: [] }, gestor: false, vista: 'mes',
+  cur: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  filt: { tipos: new Set(['dif', 'cap', 'reu']), sem: '', est: '', area: '', q: '', pend: false },
+  draft: null, editId: null, logo: null, genArm: false, delArm: false,
+};
+let PROY_VISTA = 'proyectos';
+let PROY_VER_SGC = false;
+
+function sgcHoy() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function sgcIso(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function sgcFmt(s) { if (!s) return '___ / ___ / ___'; const [y, m, d] = s.slice(0, 10).split('-'); return `${d}/${m}/${y}`; }
+function sgcNorm(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); }
+function sgcTipoN(t) { return (SGC.cat && SGC.cat.tipos[t]) || 'Reunión'; }
+function sgcTipoC(t) { return SGC_TIPO_COLOR[t] || SGC_TIPO_COLOR.reu; }
+function sgcHora(e) { return e.hi ? e.hi + (e.hf ? '–' + e.hf : '') : ''; }
+function sgcH12(s) { if (!s) return ''; let [h, m] = s.split(':').map(Number); const ap = h >= 12 ? 'p. m.' : 'a. m.'; h = h % 12 || 12; return `${h}:${String(m).padStart(2, '0')} ${ap}`; }
+function sgcFechaLarga(s) { if (!s) return '[Fecha por definir]'; const [y, m, d] = s.split('-').map(Number); const t = new Date(y, m - 1, d).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).replace(',', ''); return t.charAt(0).toUpperCase() + t.slice(1); }
+function sgcGente(e) { return [...(e.personas || []), ...(e.externos || [])]; }
+function sgcConv(e) { const g = sgcGente(e); return g.length ? g.length : (+e.conv || 0); }
+function sgcAsis(e) { const g = sgcGente(e); return g.length ? g.filter(x => x.asistio !== false).length : (+e.asis || 0); }
+function sgcAsisTxt(e) { const c = sgcConv(e); if (!c) return ''; return e.estatus === 'Realizada' ? `${sgcAsis(e)} de ${c} asistieron` : `${c} convocados`; }
+function sgcEv(e, k) { return (e.evidencias || []).find(x => x.clave === k); }
+function sgcNeeds(e, k) { return !(k === 'pres' && e.tipo === 'reu') && !(e.ev_na || []).includes(k); }
+function sgcMissing(e) { return e.estatus === 'Realizada' ? (SGC.cat.evidencias || []).filter(x => sgcNeeds(e, x.k) && !sgcEv(e, x.k)) : []; }
+function sgcSemK(e) { if (e.estatus === 'Realizada') return 'v'; if (e.estatus === 'Cancelada') return 'g'; if (!e.fecha) return 'r'; return e.fecha < sgcHoy() ? 'r' : 'a'; }
+function sgcSemLbl(e) { return sgcSemK(e) === 'r' && e.fecha ? 'Vencida · sin marcar realizada' : e.estatus; }
+function sgcSemTag(e) { const c = SGC_SEM[sgcSemK(e)][1]; return `<span class="sgc-sem" style="--s:${c}">${escapeHtml(sgcSemLbl(e))}</span>`; }
+function sgcTipoTag(e) { const c = sgcTipoC(e.tipo); return `<span class="sgc-tag" style="color:${c}"><span class="sgc-sw" style="background:${c}"></span>${escapeHtml(sgcTipoN(e.tipo))}</span>`; }
+function sgcTemaN(id) { const t = (SGC.cat.temas || []).find(x => x.id === id); return t ? t.n : ''; }
+function sgcDur(e) { if (!e.hi || !e.hf) return 0; const [a, b] = e.hi.split(':').map(Number), [c, d] = e.hf.split(':').map(Number); return Math.max(0, (c * 60 + d - (a * 60 + b)) / 60); }
+function sgcFh(x) { return (Math.round(x * 10) / 10).toLocaleString('es-MX'); }
+function sgcPc(x, y) { return y ? Math.round(x / y * 100) : 0; }
+function sgcByDate(a, b) { return (a.fecha || '9999').localeCompare(b.fecha || '9999') || (a.hi || '').localeCompare(b.hi || '') || (a.titulo || '').localeCompare(b.titulo || ''); }
+function sgcEvBadges(e) {
+  return '<span class="sgc-evd">' + (SGC.cat.evidencias || []).map(x => {
+    const y = !!sgcEv(e, x.k), m = !y && e.estatus === 'Realizada' && sgcNeeds(e, x.k);
+    return `<i class="${y ? 'y' : m ? 'm' : ''}" title="${escapeHtml(x.n)}">${x.l}</i>`;
+  }).join('') + '</span>';
+}
+function sgcGrupoDe(area) { return (SGC.cat.grupos || {})[area]; }
+function sgcAreaIncluye(areas, areaPersona) {
+  // ¿Una actividad dirigida a `areas` le llega a alguien de `areaPersona`?
+  const ap = sgcNorm(areaPersona);
+  return areas.some(a => { const g = sgcGrupoDe(a); if (g) return !g.length || g.some(x => sgcNorm(x) === ap); return sgcNorm(a) === ap; });
+}
+
+// ---------- Pestañas de Proyectos ----------
+function cambiarVistaProyectos(v) {
+  PROY_VISTA = v;
+  document.getElementById('proyTabProyectos').className = v === 'proyectos' ? '' : 'secondary';
+  document.getElementById('proyTabSgc').className = v === 'sgc' ? '' : 'secondary';
+  document.getElementById('proyVistaProyectos').style.display = v === 'proyectos' ? '' : 'none';
+  document.getElementById('proyVistaSgc').style.display = v === 'sgc' ? '' : 'none';
+  if (v === 'sgc') sgcAbrir();
+}
+
+async function sgcAbrir(recargar = true) {
+  const cont = document.getElementById('proyVistaSgc');
+  try {
+    if (!SGC.cat) { SGC.cat = await api('/api/sgc/catalogo'); SGC.gestor = !!SGC.cat.gestor; }
+    if (recargar || !SGC.acts.length) SGC.acts = await api('/api/sgc/actividades');
+    if (SGC.gestor && !SGC.personal.personas.length) SGC.personal = await api('/api/sgc/personal');
+  } catch (e) {
+    cont.innerHTML = `<p style="color:var(--copper);">${escapeHtml(e.message)}</p>`;
+    return;
+  }
+  if (!document.getElementById('sgcKpis')) sgcArmar();
+  sgcRender();
+}
+
+function sgcArmar() {
+  const c = SGC.cat;
+  document.getElementById('proyVistaSgc').innerHTML = `
+  <div class="sgc">
+    <div class="sgc-doc">
+      <div><div class="sgc-h1">${escapeHtml((c.titulo || '').toUpperCase())}</div>
+        <div class="sgc-note">Efectividad Organizacional · Sistema de Gestión de la Calidad (SGC) · cada actividad es un proyecto: sus convocados son los participantes y sus acuerdos, tareas.</div></div>
+      <div class="sgc-meta">Folio: <b>${escapeHtml(c.folio || '')}</b></div>
+    </div>
+    <p class="sgc-norma">Referencia normativa: ${escapeHtml(c.norma || '')}</p>
+    <div class="sgc-kpis" id="sgcKpis"></div>
+    <div class="sgc-semb" id="sgcSemb"></div>
+    <div class="sgc-bar">
+      ${SGC.gestor ? '<button onclick="sgcEditar(null, \'\')">+ Nueva actividad</button>' : ''}
+      <div class="sgc-seg" id="sgcSeg">${[['mes', 'Mes'], ['lista', 'Lista'], ['tem', 'Temas'], ['dash', 'Dashboard'], ...(SGC.gestor ? [['seg', 'Seguimiento']] : [])]
+        .map(([k, n]) => `<button data-v="${k}" onclick="SGC.vista='${k}'; sgcRender()">${n}</button>`).join('')}</div>
+      <span id="sgcChips">${Object.entries(c.tipos).map(([k, n]) => `<button class="sgc-chip" data-t="${k}" style="border-color:${sgcTipoC(k)};color:${sgcTipoC(k)}" onclick="sgcChip('${k}')"><span class="sgc-sw" style="background:${sgcTipoC(k)}"></span>${escapeHtml(n)}</button>`).join(' ')}</span>
+      <select id="sgcFEst" onchange="SGC.filt.est=this.value; sgcRender()"><option value="">Todos los estatus</option>${c.estatus.map(s => `<option>${s}</option>`).join('')}</select>
+      <select id="sgcFArea" onchange="SGC.filt.area=this.value; sgcRender()"><option value="">Todas las áreas</option></select>
+      <input id="sgcFQ" type="search" placeholder="Buscar tema, código o persona" oninput="clearTimeout(SGC._qt); SGC._qt=setTimeout(()=>{SGC.filt.q=this.value.trim(); sgcRender()},150)">
+      ${SGC.gestor ? '<button class="secondary" onclick="sgcPersonal()">Personal</button><button class="secondary" onclick="sgcCsv()">Exportar CSV</button>' : ''}
+    </div>
+    <div id="sgcAviso" class="sgc-note" style="margin:6px 0;"></div>
+    <section id="sgcVMes"><div class="sgc-month"><h2 id="sgcMTit"></h2>
+        <button class="secondary" onclick="SGC.cur=new Date(SGC.cur.getFullYear(),SGC.cur.getMonth()-1,1); sgcRender()">‹</button>
+        <button class="secondary" onclick="SGC.cur=new Date(new Date().getFullYear(),new Date().getMonth(),1); sgcRender()">Hoy</button>
+        <button class="secondary" onclick="SGC.cur=new Date(SGC.cur.getFullYear(),SGC.cur.getMonth()+1,1); sgcRender()">›</button></div>
+      <div class="sgc-grid2"><div class="sgc-cal" id="sgcCal"></div>
+        <aside><h3 id="sgcATit">Actividades del mes</h3><div id="sgcAList"></div><h3 style="margin-top:18px" id="sgcPTit"></h3><div id="sgcPList"></div></aside></div></section>
+    <section id="sgcVLista" style="display:none"><div style="overflow-x:auto"><table class="sgc-t"><thead><tr><th>Fecha</th><th>Tipo</th><th>Actividad</th><th>Dirigido a</th><th>Asistencia</th><th>Estatus</th><th>Evidencia</th></tr></thead><tbody id="sgcTb"></tbody></table></div></section>
+    <section id="sgcVTem" style="display:none"><h2 class="sgc-h2">Documentos por tema</h2>
+      <p class="sgc-note">✓ verde: el documento ya se difundió en alguna actividad realizada. Los recuadros de área usan el semáforo del avance.</p>
+      <div class="sgc-bar"><input id="sgcTQ" type="search" placeholder="Buscar código o nombre de documento" oninput="sgcRender()"><select id="sgcTFase" onchange="sgcRender()"><option value="">Todas las fases</option><option value="1">Fase 1</option><option value="2">Fase 2</option></select></div>
+      <div class="sgc-tgrid" id="sgcTGrid"></div></section>
+    <section id="sgcVDash" style="display:none"><h2 class="sgc-h2">Indicadores de difusión y capacitación</h2><div class="sgc-dgrid" id="sgcDTiles"></div>
+      <div class="sgc-d2"><div><h3>Horas-persona por mes</h3><div id="sgcDMes"></div><div class="sgc-leg">${Object.entries(c.tipos).map(([k, n]) => `<span><span class="sgc-sw" style="background:${sgcTipoC(k)}"></span> ${escapeHtml(n)}</span>`).join('')}</div></div>
+        <div><h3>Documentos difundidos por tema (fase 1)</h3><div id="sgcDTem"></div></div></div>
+      <div style="margin-top:22px"><h3>Resumen por área</h3><div style="overflow-x:auto"><table class="sgc-t"><thead><tr><th>Área</th><th>Actividades realizadas</th><th>Horas de sesión</th><th>Asistencias registradas</th><th>Temas de fase 1 impartidos</th></tr></thead><tbody id="sgcDArea"></tbody></table></div></div></section>
+    <section id="sgcVSeg" style="display:none"><h2 class="sgc-h2">Seguimiento por persona</h2>
+      <p class="sgc-note">Cuenta un tema como cubierto cuando la persona aparece con "Asistió" en una actividad realizada de ese tema.</p>
+      <div class="sgc-bar"><select id="sgcSArea" onchange="sgcRender()"></select><select id="sgcSVer" onchange="sgcRender()"><option value="pend">Solo con temas pendientes</option><option value="todos">Todo el personal</option></select><input id="sgcSQ" type="search" placeholder="Buscar persona" oninput="sgcRender()"></div>
+      <div id="sgcSSum"></div><div style="overflow-x:auto"><table class="sgc-t sgc-segt"><thead id="sgcSHead"></thead><tbody id="sgcSBody"></tbody></table></div>
+      <div style="margin-top:22px"><h3>Seguimiento de acuerdos</h3><p class="sgc-note">Rojo: vencido sin cerrar. Amarillo: abierto en plazo. Verde: cerrado. Cada acuerdo es una tarea del proyecto: también le sale a su responsable en "Mis tareas".</p>
+        <div style="overflow-x:auto"><table class="sgc-t"><thead><tr><th>Acuerdo</th><th>Responsable</th><th>Compromiso</th><th>Estado</th><th>Actividad</th><th></th></tr></thead><tbody id="sgcSAcu"></tbody></table></div></div>
+      <div style="margin-top:22px"><h3>Documentos de la fase 1 aún no difundidos</h3><div id="sgcSDocs"></div></div></section>
+    <section style="margin-top:26px"><h3>Avance de temas por área</h3><p class="sgc-note">Verde: tema impartido. Amarillo: programado. Rojo: pendiente de impartir.</p>
+      <div style="overflow-x:auto"><table class="sgc-t sgc-av"><thead><tr><th>Tema</th>${(c.areas_avance || []).map(a => `<th>${escapeHtml(a)}</th>`).join('')}</tr></thead><tbody id="sgcAvb"></tbody></table></div></section>
+    <p class="sgc-note" style="margin-top:14px">Evidencia: <span class="sgc-evd"><i class="y">L</i></span> lista de asistencia (<b>MARK-EO-FOR-03</b>) · <span class="sgc-evd"><i class="y">M</i></span> minuta (<b>MARK-EO-FOR-02</b>) · <span class="sgc-evd"><i class="y">P</i></span> presentación. Verde = adjunto; rojo = falta en una actividad realizada. Color del bloque = tipo de actividad; punto = semáforo del estatus.</p>
+  </div>`;
+  const areas = [...Object.keys(c.grupos || {}), ...(SGC.personal.areas || [])];
+  document.getElementById('sgcFArea').innerHTML += [...new Set(areas)].map(a => `<option>${escapeHtml(a)}</option>`).join('');
+}
+
+function sgcChip(k) { SGC.filt.tipos.has(k) ? SGC.filt.tipos.delete(k) : SGC.filt.tipos.add(k); sgcRender(); }
+
+function sgcFiltradas() {
+  const f = SGC.filt, q = sgcNorm(f.q);
+  return SGC.acts.filter(e => f.tipos.has(e.tipo) && (!f.sem || sgcSemK(e) === f.sem) && (!f.est || e.estatus === f.est)
+    && (!f.area || (e.areas || []).includes(f.area)) && (!f.pend || sgcMissing(e).length)
+    && (!q || sgcNorm([e.titulo, (e.docsSel || []).join(' '), e.docsExtra, e.fac, e.lugar, e.notas, (e.areas || []).join(' '),
+      (e.temas || []).map(sgcTemaN).join(' '), sgcGente(e).map(p => p.nombre).join(' ')].join(' ')).includes(q)));
+}
+
+function sgcRender() {
+  if (!document.getElementById('sgcKpis')) return;
+  const v = SGC.vista;
+  document.querySelectorAll('#sgcSeg button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  document.querySelectorAll('#sgcChips .sgc-chip').forEach(b => b.style.opacity = SGC.filt.tipos.has(b.dataset.t) ? 1 : 0.4);
+  ['Mes', 'Lista', 'Tem', 'Dash', 'Seg'].forEach(k => { const el = document.getElementById('sgcV' + k); if (el) el.style.display = v === k.toLowerCase() ? '' : 'none'; });
+  sgcKpis();
+  if (v === 'mes') sgcCal(); else if (v === 'lista') sgcLista(); else if (v === 'tem') sgcTemas(); else if (v === 'dash') sgcDash(); else if (v === 'seg') sgcSeg();
+  sgcAvance();
+  const aviso = document.getElementById('sgcAviso');
+  aviso.innerHTML = SGC.gestor && !SGC.acts.some(a => a.origen)
+    ? `¿Vienes del calendario anterior del SGC? <button class="secondary" style="padding:3px 10px;font-size:12px" onclick="sgcImportar(this)">Importar sus actividades</button>`
+    : (SGC.gestor ? 'Toca un día para agregar una actividad, o una actividad para editarla y adjuntar evidencias.' : 'Toca una actividad para ver su resumen y confirmar tu asistencia.');
+}
+
+async function sgcImportar(btn) {
+  btn.disabled = true;
+  try {
+    const r = await api('/api/sgc/importar', { method: 'POST' });
+    await sgcAbrir(true);
+    alert(`Se importaron ${r.creadas} actividad(es).` + (r.sin_usuario.length ? `\n\nEstas personas no tienen usuario en tickets-ti y quedaron como "convocados sin usuario":\n${r.sin_usuario.join(', ')}` : ''));
+  } catch (e) { alert(e.message); btn.disabled = false; }
+}
+
+function sgcKpis() {
+  const y = SGC.cur.getFullYear(), m = SGC.cur.getMonth(), pre = `${y}-${String(m + 1).padStart(2, '0')}`;
+  const mes = SGC.acts.filter(e => (e.fecha || '').startsWith(pre) && e.estatus !== 'Cancelada');
+  const real = SGC.acts.filter(e => e.estatus === 'Realizada'), pend = real.filter(e => sgcMissing(e).length);
+  const c = real.reduce((s, e) => s + sgcConv(e), 0), a = real.reduce((s, e) => s + sgcAsis(e), 0);
+  document.getElementById('sgcKpis').innerHTML = `
+    <div class="sgc-kpi"><strong>${mes.length}</strong><span>En ${SGC_MESES[m]} ${y}</span></div>
+    <div class="sgc-kpi"><strong>${real.length}</strong><span>Realizadas</span></div>
+    <div class="sgc-kpi"><strong>${c ? Math.round(a / c * 100) + '%' : '—'}</strong><span>Asistencia · ${a} de ${c}</span></div>
+    <button class="sgc-kpi ${pend.length ? 'alert' : ''}" onclick="SGC.filt.pend=!SGC.filt.pend; sgcRender()"><strong>${pend.length}</strong><span>${SGC.filt.pend ? 'Mostrando: falta evidencia' : 'Falta lista, minuta o presentación'}</span></button>
+    <button class="sgc-kpi" onclick="SGC.filt.sem=SGC.filt.sem==='a'?'':'a'; sgcRender()"><strong>${SGC.acts.filter(e => sgcSemK(e) === 'a').length}</strong><span>${SGC.filt.sem === 'a' ? 'Mostrando: programadas' : 'Programadas'}</span></button>`;
+  document.getElementById('sgcSemb').innerHTML = Object.entries(SGC_SEM).map(([k, [n, col]]) =>
+    `<button style="--s:${col}" class="${SGC.filt.sem === k ? 'on' : ''}" onclick="SGC.filt.sem=SGC.filt.sem==='${k}'?'':'${k}'; sgcRender()"><b>${SGC.acts.filter(e => sgcSemK(e) === k).length}</b>${n}</button>`).join('');
+}
+
+function sgcPill(e) {
+  return `<button class="sgc-pill ${e.estatus === 'Realizada' ? '' : 'prog'} ${e.estatus === 'Cancelada' ? 'cx' : ''}" style="--c:${sgcTipoC(e.tipo)}" onclick="event.stopPropagation(); sgcAbrirAct(${e.id})" title="${escapeHtml(sgcTipoN(e.tipo) + ' · ' + e.titulo + ' · ' + sgcSemLbl(e))}"><span class="sgc-dot" style="background:${SGC_SEM[sgcSemK(e)][1]}"></span>${sgcMissing(e).length ? '<span class="x">!</span>' : ''}${escapeHtml(e.hi || '')} ${escapeHtml(e.titulo)}</button>`;
+}
+function sgcItem(e) {
+  const d = e.fecha ? e.fecha.split('-') : null;
+  return `<button class="sgc-item" style="--c:${sgcTipoC(e.tipo)}" onclick="sgcAbrirAct(${e.id})"><span class="d">${d ? `<b>${+d[2]}</b>${SGC_MESES[+d[1] - 1].slice(0, 3)}` : '<b>—</b>s/f'}</span><span><span class="t">${escapeHtml(e.titulo)}</span>
+    <span class="s">${sgcTipoTag(e)}${sgcSemTag(e)}${sgcHora(e) ? `<span>${escapeHtml(sgcHora(e))}</span>` : ''}${(e.areas || []).length ? `<span>${escapeHtml(e.areas.join(', '))}</span>` : ''}${sgcAsisTxt(e) ? `<span>${escapeHtml(sgcAsisTxt(e))}</span>` : ''}${sgcEvBadges(e)}</span></span></button>`;
+}
+function sgcCal() {
+  const y = SGC.cur.getFullYear(), m = SGC.cur.getMonth(); document.getElementById('sgcMTit').textContent = SGC_MESES[m] + ' ' + y;
+  const off = (new Date(y, m, 1).getDay() + 6) % 7, dim = new Date(y, m + 1, 0).getDate(), rows = Math.ceil((off + dim) / 7);
+  const list = sgcFiltradas(), map = {}; list.forEach(e => { if (e.fecha) (map[e.fecha] = map[e.fecha] || []).push(e); });
+  let h = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map(d => `<div class="dow">${d}</div>`).join('');
+  const hoy = sgcHoy();
+  for (let i = 0; i < rows * 7; i++) {
+    const d = new Date(y, m, 1 - off + i), k = sgcIso(d), evs = (map[k] || []).sort(sgcByDate);
+    h += `<div class="day ${d.getMonth() !== m ? 'out' : ''} ${k === hoy ? 'today' : ''}" ${SGC.gestor ? `onclick="sgcEditar(null,'${k}')"` : ''}><span class="n">${d.getDate()}</span>` + evs.slice(0, 3).map(sgcPill).join('') + (evs.length > 3 ? `<span class="more">+${evs.length - 3} más</span>` : '') + '</div>';
+  }
+  document.getElementById('sgcCal').innerHTML = h;
+  const pre = `${y}-${String(m + 1).padStart(2, '0')}`, ml = list.filter(e => (e.fecha || '').startsWith(pre)).sort(sgcByDate);
+  document.getElementById('sgcATit').textContent = 'Actividades de ' + SGC_MESES[m];
+  document.getElementById('sgcAList').innerHTML = ml.length ? ml.map(sgcItem).join('') : `<p class="sgc-empty">Sin actividades este mes.${SGC.gestor ? ' Toca un día para agregar una.' : ''}</p>`;
+  const fin = pre + '-31', pl = list.filter(e => e.fecha && e.fecha > fin && e.fecha >= hoy && ['Programada', 'Reprogramada'].includes(e.estatus)).sort(sgcByDate).slice(0, 8);
+  document.getElementById('sgcPTit').textContent = 'Programadas después de ' + SGC_MESES[m];
+  document.getElementById('sgcPList').innerHTML = pl.length ? pl.map(sgcItem).join('') : `<p class="sgc-empty">No hay actividades programadas después de ${SGC_MESES[m]}.</p>`;
+}
+function sgcLista() {
+  let h = '', last = null;
+  sgcFiltradas().sort(sgcByDate).forEach(e => {
+    const g = e.fecha ? SGC_MESES[+e.fecha.slice(5, 7) - 1] + ' ' + e.fecha.slice(0, 4) : 'Sin fecha';
+    if (g !== last) { h += `<tr class="mhead"><td colspan="7">${escapeHtml(g.charAt(0).toUpperCase() + g.slice(1))}</td></tr>`; last = g; }
+    const au = sgcGente(e).filter(x => x.asistio === false).map(x => x.nombre);
+    h += `<tr onclick="sgcAbrirAct(${e.id})" style="cursor:pointer"><td style="white-space:nowrap">${escapeHtml(sgcFmt(e.fecha))}${sgcHora(e) ? '<br><span class="sgc-note">' + escapeHtml(sgcHora(e)) + '</span>' : ''}</td><td>${sgcTipoTag(e)}</td><td><b>${escapeHtml(e.titulo)}</b>${(e.temas || []).length ? '<br><span class="sgc-note">' + escapeHtml(e.temas.map(sgcTemaN).join(' · ')) + '</span>' : ''}</td><td>${escapeHtml((e.areas || []).join(', '))}</td><td>${escapeHtml(sgcAsisTxt(e))}${au.length && e.estatus === 'Realizada' ? '<br><span class="sgc-note">No asistieron: ' + escapeHtml(au.join(', ')) + '</span>' : ''}</td><td>${sgcSemTag(e)}</td><td>${sgcEvBadges(e)}</td></tr>`;
+  });
+  document.getElementById('sgcTb').innerHTML = h || '<tr><td colspan="7" class="sgc-empty">No hay actividades con estos filtros.</td></tr>';
+}
+function sgcAvanceDe(tid, area) {
+  const evs = SGC.acts.filter(e => (e.temas || []).includes(tid) && e.estatus !== 'Cancelada' && sgcAreaIncluye(e.areas || [], area));
+  const r = evs.filter(e => e.estatus === 'Realizada').sort(sgcByDate); if (r.length) return { s: 'r', f: r[r.length - 1].fecha };
+  const p = evs.filter(e => e.fecha).sort(sgcByDate); if (p.length) return { s: 'p', f: p[0].fecha };
+  return evs.length ? { s: 'p', f: '' } : { s: 'n' };
+}
+function sgcAvance() {
+  document.getElementById('sgcAvb').innerHTML = (SGC.cat.temas || []).map(t => `<tr><td>${escapeHtml(t.n)}<small>${t.docs.length} documentos</small></td>` + (SGC.cat.areas_avance || []).map(a => {
+    const v = sgcAvanceDe(t.id, a);
+    return `<td><span class="c ${v.s}">${v.s === 'r' ? '✓ ' + escapeHtml(sgcFmt(v.f).slice(0, 5)) : v.s === 'p' ? (v.f ? escapeHtml(sgcFmt(v.f).slice(0, 5)) : 'Sin fecha') : 'Pendiente'}</span></td>`;
+  }).join('') + '</tr>').join('');
+}
+function sgcReal() { return SGC.acts.filter(e => e.estatus === 'Realizada'); }
+function sgcF1() { return (SGC.cat.temas || []).filter(t => t.fase === 1); }
+function sgcTemas() {
+  const q = sgcNorm(document.getElementById('sgcTQ').value), fa = document.getElementById('sgcTFase').value;
+  const shown = new Set(sgcReal().flatMap(e => e.docsSel || [])), lbl = { r: 'Impartido', p: 'Programado', n: 'Pendiente' }, sk = { r: 'v', p: 'a', n: 'r' };
+  const D = SGC.cat.docs || {};
+  document.getElementById('sgcTGrid').innerHTML = (SGC.cat.temas || []).filter(t => !fa || String(t.fase) === fa).map(t => {
+    const ds = t.docs.filter(c => !q || sgcNorm(c + ' ' + (D[c] || '')).includes(q)); if (q && !ds.length && !sgcNorm(t.n).includes(q)) return '';
+    const list = ds.length ? ds : t.docs, n = t.docs.filter(c => shown.has(c)).length;
+    return `<div class="sgc-tcard ${t.fase === 2 ? 'f2' : ''}"><h3>${escapeHtml(t.n)}</h3><div class="sgc-note">${t.docs.length} documentos · ${n} difundidos</div>
+      <div class="ars">${(SGC.cat.areas_avance || []).map(a => { const v = sgcAvanceDe(t.id, a); return `<span class="sgc-sem" style="--s:${SGC_SEM[sk[v.s]][1]}">${escapeHtml(a)}: ${lbl[v.s]}${v.f ? ' ' + escapeHtml(sgcFmt(v.f).slice(0, 5)) : ''}</span>`; }).join('')}</div>
+      <ul>${list.map(c => `<li><span class="${shown.has(c) ? 'ok' : 'no'}">${shown.has(c) ? '✓' : '·'}</span><span><b>${escapeHtml(c)}</b> ${escapeHtml(D[c] || '')}</span></li>`).join('')}</ul></div>`;
+  }).join('') || '<p class="sgc-empty">Ningún documento coincide con la búsqueda.</p>';
+}
+function sgcCedis() { const g = (SGC.cat.grupos || {})['Todo el CEDIS'] || []; return SGC.personal.personas.filter(p => g.some(x => sgcNorm(x) === sgcNorm(p.area))); }
+function sgcAcuerdos() { const out = []; SGC.acts.forEach(e => (e.acuerdos || []).forEach(a => out.push({ e, a }))); return out; }
+function sgcAcuK(a) { return a.cerrado ? 'v' : (a.fecha && a.fecha < sgcHoy()) ? 'r' : 'a'; }
+function sgcDash() {
+  const real = sgcReal(), hs = real.reduce((s, e) => s + sgcDur(e), 0), hp = real.reduce((s, e) => s + sgcDur(e) * sgcAsis(e), 0), sinH = real.filter(e => !sgcDur(e)).length;
+  const F1 = sgcF1(), F1D = new Set(F1.flatMap(t => t.docs)), shown = new Set(real.flatMap(e => e.docsSel || []));
+  const f1 = [...shown].filter(c => F1D.has(c)).length, otros = shown.size - f1;
+  const ced = sgcCedis(), att = new Set(real.flatMap(e => (e.personas || []).filter(x => x.asistio !== false).map(x => x.usuario_id)));
+  const cub = ced.filter(p => att.has(p.id)).length, c = real.reduce((s, e) => s + sgcConv(e), 0), a = real.reduce((s, e) => s + sgcAsis(e), 0);
+  const evc = real.filter(e => !sgcMissing(e).length).length, ac = sgcAcuerdos(), ab = ac.filter(x => !x.a.cerrado).length, ve = ac.filter(x => sgcAcuK(x.a) === 'r').length;
+  const T = (lb, big, nt, m) => `<div class="sgc-tile"><div class="lb">${lb}</div><div class="big">${big}</div>${m != null ? `<div class="sgc-meter"><i style="width:${m}%"></i></div>` : ''}<div class="sgc-note">${nt}</div></div>`;
+  const horasPersona = ced.length ? ced.reduce((s, p) => s + real.filter(e => (e.personas || []).some(x => x.usuario_id === p.id && x.asistio !== false)).reduce((t, e) => t + sgcDur(e), 0), 0) / ced.length : 0;
+  document.getElementById('sgcDTiles').innerHTML =
+    T('Horas de sesión', sgcFh(hs) + ' <small>h</small>', `${real.length} actividades realizadas${sinH ? ` · ${sinH} sin horario de término` : ''}`) +
+    T('Horas-persona de capacitación', sgcFh(hp) + ' <small>h</small>', 'Duración de cada sesión × asistentes') +
+    T('Documentos difundidos', f1 + ` <small>de ${F1D.size}</small>`, `Fase 1 (${sgcPc(f1, F1D.size)}%)${otros ? ` · ${otros} de otras fases` : ''}`, sgcPc(f1, F1D.size)) +
+    T('Cobertura del personal del CEDIS', cub + ` <small>de ${ced.length}</small>`, `${sgcPc(cub, ced.length)}% asistió al menos a una sesión registrada por nombre`, sgcPc(cub, ced.length)) +
+    T('Asistencia', c ? sgcPc(a, c) + '%' : '—', `${a} asistencias de ${c} convocatorias`, c ? sgcPc(a, c) : null) +
+    T('Promedio de horas por persona', sgcFh(horasPersona) + ' <small>h</small>', 'Horas de sesión por persona del CEDIS') +
+    T('Acuerdos de minutas', ab + ' <small>abiertos</small>', `${ve} vencidos · ${ac.length - ab} cerrados de ${ac.length}`, ac.length ? sgcPc(ac.length - ab, ac.length) : null) +
+    T('Evidencia completa', real.length ? sgcPc(evc, real.length) + '%' : '—', 'Actividades realizadas con lista, minuta y presentación', real.length ? sgcPc(evc, real.length) : null);
+  const byM = {}; real.forEach(e => { if (!e.fecha) return; const k = e.fecha.slice(0, 7); byM[k] = byM[k] || { dif: 0, cap: 0, reu: 0 }; byM[k][e.tipo in byM[k] ? e.tipo : 'reu'] += sgcDur(e) * sgcAsis(e); });
+  const ms = Object.keys(byM).sort(), mx = Math.max(1, ...ms.map(k => byM[k].dif + byM[k].cap + byM[k].reu));
+  document.getElementById('sgcDMes').innerHTML = ms.length ? ms.map(k => { const v = byM[k], t = v.dif + v.cap + v.reu; return `<div class="sgc-brow"><span>${SGC_MESES[+k.slice(5) - 1].slice(0, 3)} ${k.slice(0, 4)}</span><span class="track">${['dif', 'cap', 'reu'].map(x => v[x] ? `<i style="width:${v[x] / mx * 100}%;background:${sgcTipoC(x)}" title="${sgcTipoN(x)}: ${sgcFh(v[x])} h"></i>` : '').join('')}</span><span>${sgcFh(t)} h</span></div>`; }).join('') : '<p class="sgc-empty">Aún no hay actividades realizadas con horario.</p>';
+  document.getElementById('sgcDTem').innerHTML = F1.map(t => { const n = t.docs.filter(d => shown.has(d)).length, p = sgcPc(n, t.docs.length); return `<div class="sgc-tm"><span>${escapeHtml(t.n)}<span class="sgc-meter" style="display:block"><i style="width:${p}%"></i></span></span><span>${n} de ${t.docs.length}</span></div>`; }).join('');
+  const areas = [...new Set([...(SGC.cat.areas_avance || []), ...real.flatMap(e => e.areas || []).filter(a => !sgcGrupoDe(a))])];
+  document.getElementById('sgcDArea').innerHTML = areas.map(ar => {
+    const ev = real.filter(e => sgcAreaIncluye(e.areas || [], ar));
+    const as = ev.reduce((s, e) => s + sgcGente(e).filter(x => x.asistio !== false && sgcNorm(x.area) === sgcNorm(ar)).length, 0);
+    const tm = F1.filter(t => ev.some(e => (e.temas || []).includes(t.id))).length;
+    return `<tr><td><b>${escapeHtml(ar)}</b></td><td>${ev.length}</td><td>${sgcFh(ev.reduce((s, e) => s + sgcDur(e), 0))} h</td><td>${as || '—'}</td><td>${tm} de ${F1.length}</td></tr>`;
+  }).join('');
+}
+function sgcSeg() {
+  const sel = document.getElementById('sgcSArea');
+  if (!sel.options.length) sel.innerHTML = [...Object.keys(SGC.cat.grupos || {}), ...SGC.personal.areas].map(a => `<option>${escapeHtml(a)}</option>`).join('');
+  const ar = sel.value, q = sgcNorm(document.getElementById('sgcSQ').value), solo = document.getElementById('sgcSVer').value === 'pend';
+  const g = sgcGrupoDe(ar);
+  const ppl = SGC.personal.personas.filter(p => (g ? (!g.length || g.some(x => sgcNorm(x) === sgcNorm(p.area))) : sgcNorm(p.area) === sgcNorm(ar)) && (!q || sgcNorm(p.nombre).includes(q)));
+  const real = sgcReal(), F1 = sgcF1();
+  const fue = (e, pid) => (e.personas || []).some(x => x.usuario_id === pid && x.asistio !== false);
+  const rows = ppl.map(p => {
+    const ev = real.filter(e => fue(e, p.id));
+    const cells = F1.map(t => { const hit = ev.filter(e => (e.temas || []).includes(t.id)).sort(sgcByDate); if (hit.length) return { s: 'ok', f: hit[hit.length - 1].fecha };
+      return { s: real.some(e => (e.temas || []).includes(t.id) && (e.personas || []).some(x => x.usuario_id === p.id && x.asistio === false)) ? 'no' : 'pe' }; });
+    return { p, cells, pend: cells.filter(c => c.s !== 'ok').length, h: ev.reduce((s, e) => s + sgcDur(e), 0) };
+  }).filter(r => !solo || r.pend).sort((a, b) => b.pend - a.pend || a.p.area.localeCompare(b.p.area) || a.p.nombre.localeCompare(b.p.nombre));
+  const conP = ppl.filter(p => F1.some(t => !real.some(e => (e.temas || []).includes(t.id) && fue(e, p.id)))).length;
+  const sinLista = real.filter(e => (e.temas || []).some(t => /^t/.test(t)) && !(e.personas || []).length);
+  document.getElementById('sgcSSum').innerHTML = `<p style="margin:0 0 8px"><b>${conP} de ${ppl.length}</b> personas tienen al menos un tema de la fase 1 pendiente.</p>` + (sinLista.length ? `<div class="sgc-warn">Estas actividades realizadas no tienen la asistencia registrada por nombre, así que no cuentan aquí: ${sinLista.map(e => '<b>' + escapeHtml(e.titulo) + '</b>').join(', ')}.</div>` : '');
+  document.getElementById('sgcSHead').innerHTML = `<tr><th>Persona</th>${F1.map(t => `<th title="${escapeHtml(t.n)}">${escapeHtml(t.n.split(' · ')[0])}</th>`).join('')}<th>Pendientes</th><th>Horas</th></tr>`;
+  document.getElementById('sgcSBody').innerHTML = rows.length ? rows.map(r => `<tr><td><b>${escapeHtml(r.p.nombre)}</b><br><span class="sgc-note">${escapeHtml(r.p.puesto || '')} · ${escapeHtml(r.p.area || 'Sin área')}</span></td>${r.cells.map((c, i) => `<td class="${c.s}" title="${escapeHtml(F1[i].n)}">${c.s === 'ok' ? '✓ ' + escapeHtml(sgcFmt(c.f).slice(0, 5)) : c.s === 'no' ? '✗ faltó' : '—'}</td>`).join('')}<td><b class="pn ${r.pend ? '' : 'z'}">${r.pend}</b></td><td>${sgcFh(r.h)} h</td></tr>`).join('') : '<tr><td colspan="10" class="sgc-empty">Nadie con temas pendientes en esta selección.</td></tr>';
+  const ac = sgcAcuerdos().sort((x, y) => ({ r: 0, a: 1, v: 2 }[sgcAcuK(x.a)] - { r: 0, a: 1, v: 2 }[sgcAcuK(y.a)]) || (x.a.fecha || '9').localeCompare(y.a.fecha || '9'));
+  const lbl = { v: 'Cerrado', a: 'Abierto', r: 'Vencido' };
+  document.getElementById('sgcSAcu').innerHTML = ac.length ? ac.map(({ e, a }) => `<tr><td>${escapeHtml(a.acuerdo)}</td><td>${escapeHtml([...(a.resp_nombres || []), a.resp_texto].filter(Boolean).join(' · ') || '—')}</td><td style="white-space:nowrap">${a.fecha ? escapeHtml(sgcFmt(a.fecha)) : 'Sin fecha'}</td><td><span class="sgc-sem" style="--s:${SGC_SEM[sgcAcuK(a)][1]}">${lbl[sgcAcuK(a)]}${a.cerrado ? ' ' + escapeHtml(sgcFmt(a.cerrado)) : ''}</span></td><td><span class="sgc-note">${escapeHtml(e.titulo)}${e.fecha ? ' · ' + escapeHtml(sgcFmt(e.fecha)) : ''}</span></td><td>${!a.cerrado ? `<button class="secondary" style="padding:3px 10px;font-size:12px" onclick="sgcCerrarAcuerdo(${a.tarea_id}, this)">Cerrar hoy</button>` : ''}</td></tr>`).join('') : '<tr><td colspan="6" class="sgc-empty">Aún no hay acuerdos registrados en las minutas.</td></tr>';
+  const shown = new Set(real.flatMap(e => e.docsSel || []));
+  document.getElementById('sgcSDocs').innerHTML = F1.map(t => { const f = t.docs.filter(d => !shown.has(d)); return f.length ? `<p style="margin:6px 0"><b>${escapeHtml(t.n)}</b> · ${f.length}<br><span class="sgc-note">${f.map(escapeHtml).join(', ')}</span></p>` : ''; }).join('') || '<p class="sgc-empty">Todos los documentos de la fase 1 ya se difundieron.</p>';
+}
+async function sgcCerrarAcuerdo(tid, btn) {
+  btn.disabled = true;
+  try { await api(`/api/sgc/acuerdos/${tid}/cerrar`, { method: 'POST' }); await sgcAbrir(true); } catch (e) { alert(e.message); btn.disabled = false; }
+}
+
+function sgcCsv() {
+  const q = v => '"' + String(v ?? '').replace(/"/g, '""') + '"', D = SGC.cat.docs || {};
+  const cols = ['Fecha', 'Hora', 'Tipo', 'Actividad', 'Dirigido a', 'Lugar', 'Facilitador', 'Estatus', 'Temas', 'Documentos', 'Documentos extras o no controlados', 'Convocados', 'Asistieron', 'No asistieron', 'Lista de asistencia', 'Minuta', 'Presentación', 'Evidencia faltante', 'Acuerdos y notas'];
+  const ev = (e, k) => sgcEv(e, k) ? 'Sí' : (e.ev_na || []).includes(k) ? 'No aplica' : 'No';
+  const rows = SGC.acts.slice().sort(sgcByDate).map(e => [e.fecha ? sgcFmt(e.fecha) : 'Por definir', sgcHora(e), sgcTipoN(e.tipo), e.titulo, (e.areas || []).join(', '), e.lugar, e.fac, e.estatus,
+    (e.temas || []).map(sgcTemaN).join(' | '), (e.docsSel || []).map(c => c + ' ' + (D[c] || '')).join(' | '), e.docsExtra, sgcConv(e) || '', sgcAsis(e) || '',
+    sgcGente(e).filter(x => x.asistio === false).map(x => x.nombre).join(', '), ev(e, 'lista'), ev(e, 'minuta'), ev(e, 'pres'), sgcMissing(e).map(x => x.n).join(', '), e.notas].map(q).join(','));
+  const blob = new Blob(['﻿' + cols.map(q).join(',') + '\r\n' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${SGC.cat.folio || 'SGC'}_Calendario_SGC_${sgcHoy()}.csv`; document.body.appendChild(a); a.click(); a.remove();
+}
+
+// ---------- Personal (los usuarios de tickets-ti con su área y puesto) ----------
+function sgcPersonal() {
+  const esAdmin = SESION.usuario.rol === 'admin';
+  const ps = SGC.personal.personas.slice().sort((a, b) => (a.area || 'zzz').localeCompare(b.area || 'zzz') || a.nombre.localeCompare(b.nombre));
+  const sinArea = ps.filter(p => !p.area).length;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>Personal para convocatorias</h2>
+    <p class="sgc-note">Son los usuarios de tickets-ti (también los que no usan la app). Para convocar por área, cada persona necesita su área (departamento). Altas y bajas: Administrar → Usuarios.</p>
+    ${sinArea ? `<div class="sgc-warn">${sinArea} persona(s) sin área: no aparecerán al convocar por área.</div>` : ''}
+    <datalist id="sgcAreasDl">${SGC.personal.areas.map(a => `<option value="${escapeHtml(a)}">`).join('')}</datalist>
+    <div style="overflow-x:auto"><table class="sgc-t"><thead><tr><th>Nombre</th><th>Área</th><th>Puesto</th><th>App</th></tr></thead><tbody>
+    ${ps.map(p => `<tr><td><b>${escapeHtml(p.nombre)}</b></td>
+      <td>${esAdmin ? `<input list="sgcAreasDl" value="${escapeHtml(p.area)}" style="min-width:150px" onchange="sgcGuardarPersona(${p.id}, {area:this.value}, this)">` : escapeHtml(p.area || '—')}</td>
+      <td>${esAdmin ? `<input value="${escapeHtml(p.puesto)}" style="min-width:150px" onchange="sgcGuardarPersona(${p.id}, {puesto:this.value}, this)">` : escapeHtml(p.puesto || '')}</td>
+      <td>${p.acceso_app ? '📱' : '<span class="sgc-note">sin app</span>'}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  abrirModal('admin');
+}
+async function sgcGuardarPersona(id, datos, input) {
+  try {
+    await api(`/api/sgc/personal/${id}`, { method: 'PATCH', body: JSON.stringify(datos) });
+    const p = SGC.personal.personas.find(x => x.id === id); Object.assign(p, datos);
+    if (datos.area && !SGC.personal.areas.includes(datos.area)) SGC.personal.areas.push(datos.area);
+    input.style.borderColor = '#4CC47F';
+  } catch (e) { alert(e.message); }
+}
+
+// ---------- Abrir una actividad ----------
+function sgcAbrirAct(id) {
+  const e = SGC.acts.find(x => x.id === id);
+  if (!e) return;
+  if (SGC.gestor) sgcEditar(e); else sgcResumen(e);
+}
+async function sgcAbrirDesdeBoard(id) {
+  PROY_VISTA = 'sgc';
+  cambiarVistaProyectos('sgc');
+  await sgcAbrir(true);
+  sgcAbrirAct(id);
+}
+
+function sgcResumen(e) {
+  const m = e.minuta || {}, D = SGC.cat.docs || {}, yo = (e.personas || []).find(p => p.usuario_id === SESION.usuario.id);
+  const sec = (t, b) => b ? `<div class="sgc-sec"><h3>${t}</h3>${b}</div>` : '';
+  const evl = (SGC.cat.evidencias || []).map(x => { const v = sgcEv(e, x.k); return `<li>${escapeHtml(x.n)}${x.code ? ' <small style="color:var(--copper);font-weight:700">' + x.code + '</small>' : ''}: ${v ? sgcEvLink(e, v) : (e.ev_na || []).includes(x.k) ? '<span class="sgc-note">No aplica</span>' : '<span class="sgc-note">Sin archivo</span>'}</li>`; }).join('')
+    + (e.evidencias || []).filter(v => v.clave === 'otros').map(v => `<li>Anexo: ${sgcEvLink(e, v)}</li>`).join('');
+  let h = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2 style="border-bottom:3px solid ${sgcTipoC(e.tipo)};padding-bottom:8px">${escapeHtml(e.titulo)}</h2>
+    <p>${sgcTipoTag(e)} ${sgcSemTag(e)}</p>
+    <div class="sgc-fg"><div><span class="sgc-note">Fecha</span><br><b>${escapeHtml(sgcFechaLarga(e.fecha))}</b></div><div><span class="sgc-note">Horario</span><br><b>${escapeHtml(e.hi ? sgcH12(e.hi) + (e.hf ? ' a ' + sgcH12(e.hf) : '') : 'Por definir')}</b></div>
+      <div><span class="sgc-note">Lugar</span><br><b>${escapeHtml(e.lugar || 'Por definir')}</b></div><div><span class="sgc-note">Facilitador(es)</span><br><b>${escapeHtml(e.fac || '—')}</b></div>
+      <div class="full"><span class="sgc-note">Dirigido a</span><br><b>${escapeHtml((e.areas || []).join(', ') || '—')}</b></div></div>`;
+  if (yo && ['Programada', 'Reprogramada'].includes(e.estatus)) {
+    h += `<div class="sgc-sec"><h3>Tu asistencia</h3><p>${yo.respuesta === 'asistire' ? '✅ Confirmaste que asistirás.' : yo.respuesta === 'no_asistire' ? '🙅 Avisaste que no asistirás.' : 'Estás convocado.'} ${yo.firmado ? '· ✍️ Ya firmaste la lista.' : ''}</p>
+      <button onclick="sgcResponder(${e.id}, 'asistire', this)">Asistiré</button> <button class="secondary" onclick="sgcResponder(${e.id}, 'no_asistire', this)">No podré asistir</button>
+      <p class="sgc-note">La lista de asistencia se firma desde la app el día de la actividad.</p></div>`;
+  }
+  h += sec('Documentos adjuntos', `<ul style="margin:0;padding-left:18px;line-height:1.9">${evl}</ul>`);
+  h += sec('Objetivo', m.objetivo ? `<p style="margin:0">${escapeHtml(m.objetivo)}</p>` : '');
+  h += sec('Temas y documentos que se tratan', ((e.temas || []).length ? `<p style="margin:0 0 6px">${escapeHtml(e.temas.map(sgcTemaN).join(' · '))}</p>` : '') + ((e.docsSel || []).length ? `<ul style="margin:0;padding-left:18px">${e.docsSel.map(c => `<li><b>${escapeHtml(c)}</b> ${escapeHtml(D[c] || '')}</li>`).join('')}</ul>` : '') + (e.docsExtra ? `<p class="sgc-note">Además: ${escapeHtml(e.docsExtra)}</p>` : ''));
+  h += sec('Orden del día', (m.orden || []).length ? `<ol style="margin:0;padding-left:20px">${m.orden.map(o => `<li>${escapeHtml(o.tema)}${o.presenta ? ` <span class="sgc-note">· ${escapeHtml(o.presenta)}</span>` : ''}</li>`).join('')}</ol>` : '');
+  h += sec('Lo que se trató', (m.puntos || []).length ? m.puntos.map((p, i) => `<p style="margin:0 0 8px"><b style="color:var(--copper)">${i + 1}.</b> ${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('') : '');
+  h += sec('Acuerdos', (e.acuerdos || []).length ? `<table class="sgc-t"><thead><tr><th>Acuerdo</th><th>Responsable</th><th>Fecha compromiso</th><th>Estado</th></tr></thead><tbody>${e.acuerdos.map(a => `<tr><td>${escapeHtml(a.acuerdo)}</td><td>${escapeHtml([...(a.resp_nombres || []), a.resp_texto].filter(Boolean).join(' · ') || '—')}</td><td>${a.fecha ? escapeHtml(sgcFmt(a.fecha)) : '—'}</td><td><span class="sgc-sem" style="--s:${SGC_SEM[sgcAcuK(a)][1]}">${a.cerrado ? 'Cerrado ' + escapeHtml(sgcFmt(a.cerrado)) : sgcAcuK(a) === 'r' ? 'Vencido' : 'Abierto'}</span></td></tr>`).join('')}</tbody></table>` : '');
+  const g = sgcGente(e), asis = g.filter(p => p.asistio !== false), aus = g.filter(p => p.asistio === false);
+  h += sec('Asistencia', g.length ? `<p style="margin:0 0 6px">${e.estatus === 'Realizada' ? `Asistieron <b>${asis.length}</b> de ${g.length} convocados.` : `<b>${g.length}</b> personas convocadas.`}</p><p class="sgc-note" style="margin:0">${escapeHtml((e.estatus === 'Realizada' ? asis : g).map(p => p.nombre).join(', '))}</p>${e.estatus === 'Realizada' && aus.length ? `<p class="sgc-note">No asistieron: ${escapeHtml(aus.map(p => p.nombre).join(', '))}</p>` : ''}` : '');
+  h += sec('Notas', e.notas ? `<p style="margin:0">${escapeHtml(e.notas)}</p>` : '');
+  h += `<div class="sgc-sec"><button class="secondary" onclick="sgcDocx(${e.id}, 'lista', this)">Lista de asistencia (Word)</button> <button class="secondary" onclick="sgcDocx(${e.id}, 'minuta', this)">Minuta (Word)</button></div>`;
+  document.getElementById('modalContent').innerHTML = h;
+  abrirModal('admin');
+}
+async function sgcResponder(id, r, btn) {
+  btn.disabled = true;
+  try { const a = await api(`/api/sgc/actividades/${id}/responder`, { method: 'POST', body: JSON.stringify({ respuesta: r }) }); sgcReemplazar(a); sgcResumen(a); }
+  catch (e) { alert(e.message); btn.disabled = false; }
+}
+function sgcReemplazar(a) { const i = SGC.acts.findIndex(x => x.id === a.id); if (i >= 0) SGC.acts[i] = a; else SGC.acts.push(a); }
+function sgcEvLink(e, v) {
+  if (v.link) return `<a href="${escapeHtml(v.link)}" target="_blank" rel="noopener">${escapeHtml(v.nombre || 'Abrir')}</a>`;
+  return `<a href="#" onclick="event.preventDefault(); sgcVerEvidencia(${e.id}, ${v.id})">${escapeHtml(v.nombre || 'Abrir')}</a>`;
+}
+async function sgcVerEvidencia(aid, eid) {
+  const w = window.open('', '_blank');
+  try {
+    const r = await fetch(`${API}/api/sgc/actividades/${aid}/evidencias/${eid}`, { headers: headers(false) });
+    if (!r.ok) throw new Error('No se pudo abrir el archivo');
+    const url = URL.createObjectURL(await r.blob());
+    if (w) w.location = url; else window.open(url, '_blank');
+  } catch (e) { if (w) w.close(); alert(e.message); }
+}
+async function sgcDocx(id, formato, btn) {
+  const t = btn.textContent; btn.disabled = true; btn.textContent = 'Generando…';
+  try {
+    const r = await fetch(`${API}/api/sgc/actividades/${id}/${formato}.docx`, { headers: headers(false) });
+    if (!r.ok) throw new Error('No se pudo generar el documento');
+    const cd = r.headers.get('Content-Disposition') || '', nm = (cd.match(/filename="([^"]+)"/) || [])[1] || `${formato}.docx`;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = nm; document.body.appendChild(a); a.click(); a.remove();
+  } catch (e) { alert(e.message); } finally { btn.disabled = false; btn.textContent = t; }
+}
+
+// ---------- Formulario (crear / editar) ----------
+function sgcEditar(e, fecha) {
+  if (!SGC.gestor) return;
+  SGC.editId = e ? e.id : null; SGC.delArm = false; SGC.genArm = false;
+  const d = e ? JSON.parse(JSON.stringify(e)) : { tipo: 'dif', estatus: 'Programada', fecha: fecha || '', hi: '', hf: '', lugar: '', fac: '', areas: [], personas: [], externos: [], temas: [], docsSel: [], docsExtra: '', notas: '', minuta: {}, acuerdos: [], evidencias: [], ev_na: [] };
+  d.minuta = d.minuta || {}; ['orden', 'puntos'].forEach(k => d.minuta[k] = d.minuta[k] || []); d.minuta.prox = d.minuta.prox || {};
+  d.acuerdos = d.acuerdos || []; d.externos = d.externos || []; d.ev_na = d.ev_na || [];
+  SGC.draft = d;
+  const c = SGC.cat, gruposYAreas = [...Object.keys(c.grupos || {}), ...SGC.personal.areas];
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2 id="sgcFTit" style="border-bottom:3px solid ${sgcTipoC(d.tipo)};padding-bottom:8px">${e ? 'Editar actividad' : 'Nueva actividad'}</h2>
+    ${e ? `<p class="sgc-note">Creada por ${escapeHtml(e.creado_por_nombre || '')}. Es el proyecto #${e.id}: sus convocados son los participantes y sus acuerdos, tareas del proyecto.</p>` : ''}
+    <div class="sgc-fg">
+      <label>Tipo<select id="sgcITipo" onchange="SGC.draft.tipo=this.value; document.getElementById('sgcFTit').style.borderColor=sgcTipoC(this.value); sgcPintarSlots(); sgcAvisoAuto()">${Object.entries(c.tipos).map(([k, n]) => `<option value="${k}" ${d.tipo === k ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></label>
+      <label>Estatus<select id="sgcIEst" onchange="SGC.draft.estatus=this.value; sgcPintarSlots(); sgcPintarPpl()">${c.estatus.map(s => `<option ${d.estatus === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label class="full">Actividad *<input id="sgcITit" maxlength="160" value="${escapeHtml(d.titulo || '')}" placeholder="Ej. Difusión fase 1 · Reglas del trabajo" oninput="sgcAvisoAuto()"></label>
+      <div class="full sgc-row3"><label>Fecha<input id="sgcIFecha" type="date" value="${escapeHtml(d.fecha || '')}" onchange="sgcAvisoAuto()"></label><label>Hora de inicio<input id="sgcIHi" type="time" value="${escapeHtml(d.hi || '')}" onchange="sgcAvisoAuto()"></label><label>Hora de término<input id="sgcIHf" type="time" value="${escapeHtml(d.hf || '')}" onchange="sgcAvisoAuto()"></label></div>
+      <label>Lugar<input id="sgcILugar" maxlength="120" value="${escapeHtml(d.lugar || '')}" placeholder="Sala de juntas del CEDIS" oninput="sgcAvisoAuto()"></label>
+      <label>Facilitador(es)<input id="sgcIFac" maxlength="200" value="${escapeHtml(d.fac || '')}" oninput="sgcAvisoAuto()"></label>
+    </div>
+    <div class="sgc-sec"><h3>Dirigido a</h3><div class="sgc-ck" id="sgcIAreas">${[...new Set(gruposYAreas)].map(a => `<label><input type="checkbox" value="${escapeHtml(a)}" ${d.areas.includes(a) ? 'checked' : ''} onchange="SGC.draft.areas=[...document.querySelectorAll('#sgcIAreas input:checked')].map(x=>x.value); sgcPintarPpl(); sgcAvisoAuto()">${escapeHtml(a)}</label>`).join('')}</div></div>
+    <div class="sgc-sec"><h3>Convocados y asistencia</h3>
+      <p class="sgc-note">Marca a quién convocas (les llega aviso en la app). Después de la actividad indica si cada persona asistió; quien firme la lista en la app queda marcado solo.</p>
+      <div id="sgcPpl"></div><div class="sgc-note" id="sgcPSum" style="margin:8px 0"></div></div>
+    <div class="sgc-sec"><h3>Temas y documentos</h3><div id="sgcTemasF"></div>
+      <div class="sgc-fg" style="margin-top:10px"><label class="full">Documentos extras o no controlados<textarea id="sgcIExtra" maxlength="2000" placeholder="Ej. Excel Levantamiento de procesos de Compras (no controlado)" oninput="sgcAvisoAuto()">${escapeHtml(d.docsExtra || '')}</textarea></label>
+      <label class="full">Notas<textarea id="sgcINotas" maxlength="3000">${escapeHtml(d.notas || '')}</textarea></label></div></div>
+    <div class="sgc-sec"><h3>Aviso</h3><p class="sgc-note">Se arma con los datos de la actividad. Puedes ajustar los textos; la vista previa se actualiza.</p>
+      <div class="sgc-avw"><div class="sgc-fg">
+        ${[['ante', 'Antetítulo', 'input'], ['titulo', 'Título', 'input'], ['ctx', 'Texto de contexto', 'textarea'], ['dir', 'Dirigido a (uno por renglón: Nombre — detalle)', 'textarea'], ['ver', 'Qué veremos (uno por renglón)', 'textarea'], ['hora', 'Horario por lugar (opcional, uno por renglón)', 'textarea'], ['nota', 'Nota', 'input'], ['conv', 'Convoca(n)', 'input']]
+          .map(([k, l, t]) => `<label class="full">${l}${t === 'input' ? `<input id="sgcA_${k}" oninput="sgcAvisoEditado()">` : `<textarea id="sgcA_${k}" oninput="sgcAvisoEditado()"></textarea>`}</label>`).join('')}</div>
+        <canvas id="sgcAPrev" width="1080" height="1398"></canvas></div>
+      <div class="sgc-bar" style="margin-top:10px"><button class="secondary" onclick="SGC.draft.avisoEdit=false; SGC.draft.aviso=null; sgcAvisoLlenar()">Volver a llenar con los datos</button><button class="secondary" onclick="sgcAvisoDescargar('png')">Descargar aviso (PNG)</button><button class="secondary" onclick="sgcAvisoDescargar('pdf')">Descargar aviso (PDF)</button></div></div>
+    <div class="sgc-sec"><h3>Minuta y lista de asistencia</h3><p class="sgc-norma">MARK-EO-FOR-02 Minuta de reunión · MARK-EO-FOR-03 Lista de asistencia · ISO 9001:2026 · 7.5 Información documentada</p>
+      <div class="sgc-fg"><label class="full">Desarrollo de la reunión<textarea id="sgcMDes" style="min-height:120px" maxlength="8000" placeholder="Escribe con tus palabras qué se va a ver o qué se vio: temas, explicaciones, dudas del personal, compromisos, fechas…">${escapeHtml(d.minuta.desarrollo || '')}</textarea></label></div>
+      <div class="sgc-bar"><button class="secondary" id="sgcMGen" onclick="sgcMinutaIa(this)">✨ Desarrollar minuta con IA</button><span class="sgc-note" id="sgcMMsg"></span></div>
+      <div class="sgc-fg"><label class="full">Objetivo<textarea id="sgcMObj" maxlength="1200">${escapeHtml(d.minuta.objetivo || '')}</textarea></label>
+        <label>Convocó<select id="sgcMConv">${(c.firman || []).map(n => `<option ${d.minuta.convoco === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></label>
+        <label>Elaboró la minuta<select id="sgcMElab">${(c.firman || []).map(n => `<option ${d.minuta.elaboro === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></label></div>
+      <div class="sgc-mhd">Orden del día<button class="secondary" onclick="sgcLeerMinuta(); SGC.draft.minuta.orden.push({tema:'',presenta:''}); sgcPintarMinuta()">+ Agregar tema</button></div><div id="sgcMOrd"></div>
+      <div class="sgc-mhd">Puntos tratados<button class="secondary" onclick="sgcLeerMinuta(); SGC.draft.minuta.puntos.push(''); sgcPintarMinuta()">+ Agregar punto</button></div><div id="sgcMPun"></div>
+      <div class="sgc-mhd">Acuerdos (se vuelven tareas del proyecto)<button class="secondary" onclick="sgcLeerMinuta(); SGC.draft.acuerdos.push({acuerdo:'',resp_ids:[],resp_texto:'',fecha:'',cerrado:''}); sgcPintarMinuta()">+ Agregar acuerdo</button></div><div id="sgcMAcu"></div>
+      <div class="sgc-mhd">Próxima reunión</div>
+      <label class="sgc-note" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sgcPxOn" ${d.minuta.prox.on ? 'checked' : ''} onchange="document.getElementById('sgcPxBox').style.display=this.checked?'':'none'" style="width:auto"> Se acordó una próxima reunión</label>
+      <div id="sgcPxBox" style="${d.minuta.prox.on ? '' : 'display:none'}" class="sgc-px"><div class="sgc-fg"><label>Fecha<input id="sgcPxF" type="date" value="${escapeHtml(d.minuta.prox.fecha || '')}"></label><label>Hora<input id="sgcPxH" type="time" value="${escapeHtml(d.minuta.prox.hora || '')}"></label>
+        <label>Lugar<input id="sgcPxL" maxlength="120" value="${escapeHtml(d.minuta.prox.lugar || '')}"></label><label>Tema o propósito<input id="sgcPxT" maxlength="200" value="${escapeHtml(d.minuta.prox.tema || '')}"></label></div>
+        <div class="sgc-bar" style="margin-top:8px"><button class="secondary" onclick="sgcProgramarProxima(this)">Programar en el calendario</button><span class="sgc-note" id="sgcPxMsg">${d.minuta.prox.eventId ? 'Ya está programada en el calendario.' : ''}</span></div></div>
+      <div class="sgc-bar" style="margin-top:14px"><button class="secondary" onclick="sgcGuardar(this, 'lista')">Descargar lista de asistencia (Word)</button><button class="secondary" onclick="sgcGuardar(this, 'minuta')">Descargar minuta (Word)</button><span class="sgc-note">Se guarda primero y luego se descarga.</span></div></div>
+    <div class="sgc-sec"><h3>Evidencias</h3><p class="sgc-norma">ISO 9001:2026 · 7.5 Información documentada</p><div id="sgcSlots"></div>
+      <input type="file" id="sgcFile" accept="application/pdf,image/png,image/jpeg,image/webp" style="display:none" onchange="sgcSubir(this)"></div>
+    <div class="sgc-df"><button class="secondary" id="sgcBorrar" style="${e ? '' : 'display:none'}" onclick="sgcEliminar(this)">Eliminar</button><span id="sgcFMsg" style="color:var(--copper);font-size:13px"></span><span style="flex:1"></span>
+      <button class="secondary" onclick="cerrarModal()">Cancelar</button><button onclick="sgcGuardar(this)">Guardar</button></div>`;
+  abrirModal('admin');
+  sgcPintarPpl(); sgcPintarTemas(); sgcPintarMinuta(); sgcPintarSlots(); sgcAvisoLlenar();
+}
+
+function sgcPool(areas) {
+  return SGC.personal.personas.filter(p => areas.some(a => {
+    const g = sgcGrupoDe(a);
+    if (a === 'Líderes del CEDIS') return g.some(x => sgcNorm(x) === sgcNorm(p.area)) && /l[ií]der|gerente|jef/i.test(p.puesto || '');
+    if (g) return !g.length || g.some(x => sgcNorm(x) === sgcNorm(p.area));
+    return sgcNorm(a) === sgcNorm(p.area);
+  })).sort((a, b) => (a.area || '').localeCompare(b.area || '') || (/l[ií]der/i.test(b.puesto) - /l[ií]der/i.test(a.puesto)) || a.nombre.localeCompare(b.nombre));
+}
+function sgcPintarPpl() {
+  const d = SGC.draft, sel = d.personas, pl = sgcPool(d.areas);
+  const extra = sel.filter(x => !pl.some(p => p.id === x.usuario_id));
+  const groups = {};
+  pl.forEach(p => (groups[p.area || 'Sin área'] = groups[p.area || 'Sin área'] || []).push({ usuario_id: p.id, nombre: p.nombre, area: p.area, puesto: p.puesto }));
+  if (extra.length) groups['Otras personas convocadas'] = extra;
+  const real = d.estatus === 'Realizada';
+  const fila = p => { const s = sel.find(x => x.usuario_id === p.usuario_id), on = !!s, a = on && s.asistio !== false;
+    return `<div class="p ${on ? (a ? '' : 'no') : 'off'}"><input type="checkbox" ${on ? 'checked' : ''} onchange="sgcConvocar(${p.usuario_id}, this.checked)">
+      <span class="nm">${escapeHtml(p.nombre)}<small>${escapeHtml(p.puesto || p.area || '')}${s && s.firmado ? ' · ✍️ firmó en la app' : ''}${s && s.respuesta === 'no_asistire' ? ' · 🙅 avisó que no asistirá' : s && s.respuesta === 'asistire' ? ' · ✅ confirmó' : ''}</small></span>
+      <span class="as">${on ? `<span class="sgc-seg2"><button class="${a ? 'si' : ''}" onclick="sgcAsistio(${p.usuario_id}, true)">✓ Asistió</button><button class="${!a ? 'nop' : ''}" onclick="sgcAsistio(${p.usuario_id}, false)">✗ No asistió</button></span>` : '<span class="sgc-note">No convocado</span>'}</span></div>`; };
+  let h = Object.entries(groups).map(([g, ps]) => `<div class="h"><span>${escapeHtml(g)}</span><span>${g !== 'Otras personas convocadas' ? `<button class="secondary" onclick="sgcConvocarGrupo('${escapeHtml(g).replace(/'/g, "\\'")}')">Convocar a todos</button>` : ''}${ps.some(p => sel.some(x => x.usuario_id === p.usuario_id)) && g !== 'Otras personas convocadas' ? ` <button class="secondary" onclick="sgcTodosAsistieron('${escapeHtml(g).replace(/'/g, "\\'")}')">Todos asistieron</button>` : ''}</span></div>` + ps.map(fila).join('')).join('');
+  const otros = SGC.personal.personas.filter(p => !pl.includes(p) && !sel.some(x => x.usuario_id === p.id));
+  if (otros.length) h += `<div class="h"><select onchange="if(this.value){sgcConvocar(+this.value, true)}" style="flex:1"><option value="">+ Agregar persona de otra área</option>${otros.map(p => `<option value="${p.id}">${escapeHtml(p.nombre)} · ${escapeHtml(p.area || 'sin área')}</option>`).join('')}</select></div>`;
+  h += `<div class="h"><span>Convocados sin usuario en tickets-ti</span><span><button class="secondary" onclick="sgcAgregarExterno()">+ Agregar</button></span></div>` + d.externos.map((x, i) => `<div class="p ${x.asistio !== false ? '' : 'no'}"><span>👤</span><span class="nm">${escapeHtml(x.nombre)}<small>${escapeHtml([x.puesto, x.area].filter(Boolean).join(' · '))}</small></span>
+    <span class="as"><span class="sgc-seg2"><button class="${x.asistio !== false ? 'si' : ''}" onclick="SGC.draft.externos[${i}].asistio=true; sgcPintarPpl()">✓ Asistió</button><button class="${x.asistio === false ? 'nop' : ''}" onclick="SGC.draft.externos[${i}].asistio=false; sgcPintarPpl()">✗ No asistió</button></span> <button class="secondary" title="Quitar" onclick="SGC.draft.externos.splice(${i},1); sgcPintarPpl()">×</button></span></div>`).join('');
+  document.getElementById('sgcPpl').innerHTML = `<div class="sgc-ppl">${h}</div>`;
+  const g = sgcGente(d), a = g.filter(x => x.asistio !== false).length, au = g.filter(x => x.asistio === false).map(x => x.nombre);
+  document.getElementById('sgcPSum').textContent = g.length ? `Convocados: ${g.length} · Asistieron: ${a}${au.length ? ' · No asistieron: ' + au.join(', ') : ''}` : (d.areas.length ? '' : 'Marca arriba a qué áreas va dirigida.');
+}
+function sgcConvocar(uid, on) {
+  const d = SGC.draft;
+  if (on) { const p = SGC.personal.personas.find(x => x.id === uid); if (p && !d.personas.some(x => x.usuario_id === uid)) d.personas.push({ usuario_id: uid, nombre: p.nombre, area: p.area, puesto: p.puesto, asistio: true }); }
+  else d.personas = d.personas.filter(x => x.usuario_id !== uid);
+  sgcPintarPpl(); sgcAvisoAuto();
+}
+function sgcConvocarGrupo(g) { sgcPool(SGC.draft.areas).filter(p => (p.area || 'Sin área') === g).forEach(p => { if (!SGC.draft.personas.some(x => x.usuario_id === p.id)) SGC.draft.personas.push({ usuario_id: p.id, nombre: p.nombre, area: p.area, puesto: p.puesto, asistio: true }); }); sgcPintarPpl(); sgcAvisoAuto(); }
+function sgcTodosAsistieron(g) { SGC.draft.personas.forEach(x => { if ((x.area || 'Sin área') === g) x.asistio = true; }); sgcPintarPpl(); }
+function sgcAsistio(uid, v) { const s = SGC.draft.personas.find(x => x.usuario_id === uid); if (s) s.asistio = v; sgcPintarPpl(); }
+function sgcAgregarExterno() {
+  const nombre = (prompt('Nombre completo de la persona (sin usuario en tickets-ti):') || '').trim(); if (!nombre) return;
+  const area = (prompt('Área:', '') || '').trim(), puesto = (prompt('Puesto:', '') || '').trim();
+  SGC.draft.externos.push({ nombre, area, puesto, asistio: true }); sgcPintarPpl();
+}
+
+function sgcTemaEstado(tid) { const r = SGC.acts.filter(e => e.id !== SGC.editId && (e.temas || []).includes(tid) && e.estatus === 'Realizada'); const a = [...new Set(r.flatMap(e => e.areas || []))]; return a.length ? 'Impartido: ' + a.join(', ') : 'Pendiente'; }
+function sgcPintarTemas() {
+  const d = SGC.draft, D = SGC.cat.docs || {};
+  document.getElementById('sgcTemasF').innerHTML = (SGC.cat.temas || []).map(t => { const on = d.temas.includes(t.id);
+    return `<div class="sgc-tema ${on ? 'on' : ''}"><label><input type="checkbox" ${on ? 'checked' : ''} onchange="sgcTema('${t.id}', this.checked)">${escapeHtml(t.n)}<span class="st">${escapeHtml(sgcTemaEstado(t.id))}</span></label>`
+      + (on ? `<div class="dl">${t.docs.map(c => `<label><input type="checkbox" ${d.docsSel.includes(c) ? 'checked' : ''} onchange="sgcDoc('${c}', this.checked)"><span><b>${escapeHtml(c)}</b> ${escapeHtml(D[c] || '')}</span></label>`).join('')}</div>` : '') + '</div>'; }).join('');
+}
+function sgcTema(id, on) {
+  const d = SGC.draft, t = SGC.cat.temas.find(x => x.id === id);
+  if (on) { d.temas.push(id); t.docs.forEach(c => { if (!d.docsSel.includes(c)) d.docsSel.push(c); }); }
+  else { d.temas = d.temas.filter(x => x !== id); const keep = new Set(SGC.cat.temas.filter(x => d.temas.includes(x.id)).flatMap(x => x.docs)); d.docsSel = d.docsSel.filter(c => keep.has(c)); }
+  sgcPintarTemas(); sgcAvisoAuto();
+}
+function sgcDoc(c, on) { const d = SGC.draft; if (on) { if (!d.docsSel.includes(c)) d.docsSel.push(c); } else d.docsSel = d.docsSel.filter(x => x !== c); sgcAvisoAuto(); }
+
+function sgcPintarMinuta() {
+  const m = SGC.draft.minuta, ac = SGC.draft.acuerdos;
+  const opciones = SGC.personal.personas.map(p => `<option value="${p.id}">${escapeHtml(p.nombre)}</option>`).join('');
+  document.getElementById('sgcMOrd').innerHTML = m.orden.map((o, i) => `<div class="sgc-mrow o" data-i="${i}"><span>${i + 1}</span><input data-f="tema" value="${escapeHtml(o.tema || '')}" placeholder="Tema"><input data-f="presenta" value="${escapeHtml(o.presenta || '')}" placeholder="Presenta"><button class="secondary" onclick="sgcLeerMinuta(); SGC.draft.minuta.orden.splice(${i},1); sgcPintarMinuta()">×</button></div>`).join('') || '<p class="sgc-note">Sin temas.</p>';
+  document.getElementById('sgcMPun').innerHTML = m.puntos.map((p, i) => `<div class="sgc-mrow p" data-i="${i}"><span>${i + 1}</span><textarea data-f=".">${escapeHtml(p || '')}</textarea><button class="secondary" onclick="sgcLeerMinuta(); SGC.draft.minuta.puntos.splice(${i},1); sgcPintarMinuta()">×</button></div>`).join('') || '<p class="sgc-note">Sin puntos.</p>';
+  document.getElementById('sgcMAcu').innerHTML = (ac.length ? '<div class="sgc-mcap"><span></span><span>Acuerdo</span><span>Responsable (usuario y/o texto)</span><span>Compromiso</span><span>Cerrado</span><span></span></div>' : '') + ac.map((a, i) => `<div class="sgc-mrow a" data-i="${i}"><span>${i + 1}</span><textarea data-f="acuerdo">${escapeHtml(a.acuerdo || '')}</textarea>
+      <span style="display:flex;flex-direction:column;gap:4px"><select data-f="resp_id"><option value="">— Usuario —</option>${opciones}</select><input data-f="resp_texto" value="${escapeHtml(a.resp_texto || '')}" placeholder="o puesto / área"></span>
+      <input type="date" data-f="fecha" value="${escapeHtml(a.fecha || '')}"><input type="date" data-f="cerrado" value="${escapeHtml(a.cerrado || '')}"><button class="secondary" onclick="sgcLeerMinuta(); SGC.draft.acuerdos.splice(${i},1); sgcPintarMinuta()">×</button></div>`).join('') || '<p class="sgc-note">Sin acuerdos.</p>';
+  ac.forEach((a, i) => { const s = document.querySelector(`#sgcMAcu .sgc-mrow[data-i="${i}"] select`); if (s) s.value = (a.resp_ids || [])[0] || ''; });
+}
+function sgcLeerMinuta() {
+  const d = SGC.draft, m = d.minuta;
+  document.querySelectorAll('#sgcMOrd .sgc-mrow').forEach(r => { const o = m.orden[+r.dataset.i]; r.querySelectorAll('[data-f]').forEach(x => o[x.dataset.f] = x.value); });
+  document.querySelectorAll('#sgcMPun .sgc-mrow').forEach(r => { m.puntos[+r.dataset.i] = r.querySelector('textarea').value; });
+  document.querySelectorAll('#sgcMAcu .sgc-mrow').forEach(r => { const a = d.acuerdos[+r.dataset.i];
+    r.querySelectorAll('[data-f]').forEach(x => { if (x.dataset.f === 'resp_id') a.resp_ids = x.value ? [+x.value] : []; else a[x.dataset.f] = x.value; }); });
+  m.desarrollo = document.getElementById('sgcMDes').value.trim(); m.objetivo = document.getElementById('sgcMObj').value.trim();
+  m.convoco = document.getElementById('sgcMConv').value; m.elaboro = document.getElementById('sgcMElab').value;
+  m.prox = { ...m.prox, on: document.getElementById('sgcPxOn').checked, fecha: document.getElementById('sgcPxF').value, hora: document.getElementById('sgcPxH').value,
+    lugar: document.getElementById('sgcPxL').value.trim(), tema: document.getElementById('sgcPxT').value.trim() };
+}
+async function sgcMinutaIa(btn) {
+  if (!SGC.editId) { document.getElementById('sgcMMsg').textContent = 'Guarda primero la actividad.'; return; }
+  sgcLeerMinuta(); const m = SGC.draft.minuta;
+  if ((m.desarrollo || '').length < 20) { document.getElementById('sgcMMsg').textContent = 'Escribe primero en "Desarrollo de la reunión" lo que se verá o se vio.'; return; }
+  const lleno = m.objetivo || m.orden.length || m.puntos.length || SGC.draft.acuerdos.length;
+  if (lleno && !SGC.genArm) { SGC.genArm = true; btn.textContent = 'Reemplazar lo capturado · confirmar'; document.getElementById('sgcMMsg').textContent = 'Se sustituirán objetivo, orden del día, puntos y acuerdos.'; return; }
+  SGC.genArm = false; btn.textContent = '✨ Desarrollar minuta con IA'; btn.disabled = true; document.getElementById('sgcMMsg').textContent = 'Redactando la minuta…';
+  try {
+    const r = await api(`/api/sgc/actividades/${SGC.editId}/minuta-ia`, { method: 'POST', body: JSON.stringify({ desarrollo: m.desarrollo }) });
+    m.objetivo = r.objetivo; m.orden = r.orden; m.puntos = r.puntos;
+    SGC.draft.acuerdos = r.acuerdos.map(a => ({ ...a, resp_ids: [], cerrado: '' }));
+    document.getElementById('sgcMObj').value = m.objetivo; sgcPintarMinuta();
+    document.getElementById('sgcMMsg').textContent = 'Listo. Revisa y ajusta lo que haga falta, y luego Guardar.';
+  } catch (e) { document.getElementById('sgcMMsg').textContent = e.message; } finally { btn.disabled = false; }
+}
+async function sgcProgramarProxima(btn) {
+  sgcLeerMinuta(); const d = SGC.draft, p = d.minuta.prox, msg = document.getElementById('sgcPxMsg');
+  if (!p.fecha) { msg.textContent = 'Indica la fecha de la próxima reunión.'; return; }
+  if (p.eventId) { msg.textContent = 'Ya está programada en el calendario.'; return; }
+  btn.disabled = true;
+  try {
+    const n = await api('/api/sgc/actividades', { method: 'POST', body: JSON.stringify({ tipo: 'reu', estatus: 'Programada', titulo: p.tema || ('Seguimiento · ' + (document.getElementById('sgcITit').value || '')), fecha: p.fecha, hi: p.hora || '',
+      lugar: p.lugar || document.getElementById('sgcILugar').value, fac: document.getElementById('sgcIFac').value, areas: d.areas.slice(),
+      personas: d.personas.map(x => ({ usuario_id: x.usuario_id, asistio: true })), externos: d.externos.map(x => ({ ...x, asistio: true })),
+      notas: 'Programada desde la minuta de: ' + (document.getElementById('sgcITit').value || '') + (d.fecha ? ' (' + sgcFmt(d.fecha) + ')' : '') }) });
+    p.eventId = n.id; SGC.acts.push(n); msg.textContent = 'Programada en el calendario. Recuerda Guardar esta actividad.';
+  } catch (e) { msg.textContent = e.message; } finally { btn.disabled = false; }
+}
+
+// Evidencias
+function sgcPintarSlots() {
+  const d = SGC.draft, cont = document.getElementById('sgcSlots'); if (!cont) return;
+  if (!SGC.editId) { cont.innerHTML = '<p class="sgc-note">Guarda la actividad para poder adjuntar la lista firmada, la minuta y la presentación.</p>'; return; }
+  const real = d.estatus === 'Realizada';
+  cont.innerHTML = (SGC.cat.evidencias || []).map(x => {
+    const v = (d.evidencias || []).find(e => e.clave === x.k), na = d.ev_na.includes(x.k), opt = x.k === 'pres' && d.tipo === 'reu';
+    return `<div class="sgc-slot ${v ? 'ok' : (real && !na && !opt ? 'miss' : '')}"><span class="nm">${escapeHtml(x.n)}${x.code ? `<small>${x.code}</small>` : ''}</span>
+      <span class="acts"><button class="secondary" onclick="sgcPedirArchivo('${x.k}')">${v ? 'Reemplazar' : 'Subir archivo'}</button><button class="secondary" onclick="sgcEnlace('${x.k}')">Enlace</button>${v ? `<button class="secondary" onclick="sgcQuitarEv(${v.id})">Quitar</button>` : ''}
+        <label class="sgc-note" style="display:inline-flex;gap:5px;align-items:center"><input type="checkbox" style="width:auto" ${na ? 'checked' : ''} onchange="sgcNa('${x.k}', this.checked)"> No aplica</label></span>
+      <span class="fl">${v ? sgcEvLink(d, v) + (v.tamano ? ` · ${(v.tamano / 1048576).toFixed(1)} MB` : '') + (v.fecha ? ` · cargado ${escapeHtml(sgcFmt(v.fecha))}` : '') : (na ? 'No aplica para esta actividad' : opt ? 'Opcional en reuniones' : 'Sin archivo')}</span></div>`;
+  }).join('') + `<div class="sgc-slot"><span class="nm">Otros anexos</span><span class="acts"><button class="secondary" onclick="sgcPedirArchivo('otros')">Agregar archivo</button></span>
+    <span class="fl">${(d.evidencias || []).filter(v => v.clave === 'otros').map(v => `<span>${sgcEvLink(d, v)} <button class="secondary" style="padding:0 6px" onclick="sgcQuitarEv(${v.id})">×</button></span>`).join(' ') || 'Fotos, guías por área u otros documentos de apoyo'}</span></div>
+    <p class="sgc-note">Archivos: PDF o imagen (PNG, JPG, WEBP), hasta 15 MB. Para PowerPoint o Word, expórtalo a PDF o pega su enlace.</p>`;
+}
+function sgcNa(k, on) { const d = SGC.draft; d.ev_na = d.ev_na.filter(x => x !== k); if (on) d.ev_na.push(k); sgcPintarSlots(); }
+function sgcPedirArchivo(k) { SGC._upKey = k; const f = document.getElementById('sgcFile'); f.value = ''; f.click(); }
+async function sgcSubir(input) {
+  const f = input.files[0]; if (!f) return; const msg = document.getElementById('sgcFMsg');
+  if (f.size > 15 * 1048576) { msg.textContent = 'El archivo pasa de 15 MB.'; return; }
+  const tipo = f.type || (/\.pdf$/i.test(f.name) ? 'application/pdf' : /\.jpe?g$/i.test(f.name) ? 'image/jpeg' : /\.png$/i.test(f.name) ? 'image/png' : '');
+  msg.textContent = 'Subiendo ' + f.name + '…';
+  const b64 = await new Promise((ok, mal) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = mal; r.readAsDataURL(f); });
+  try { const a = await api(`/api/sgc/actividades/${SGC.editId}/evidencias`, { method: 'POST', body: JSON.stringify({ clave: SGC._upKey, nombre: f.name, tipo, archivo_base64: b64 }) });
+    SGC.draft.evidencias = a.evidencias; sgcReemplazarEvidencias(a); msg.textContent = 'Archivo cargado.'; sgcPintarSlots(); }
+  catch (e) { msg.textContent = e.message; }
+}
+async function sgcEnlace(k) {
+  const u = (prompt('Pega el enlace (debe empezar con https://):') || '').trim(); if (!u) return;
+  try { const a = await api(`/api/sgc/actividades/${SGC.editId}/evidencias`, { method: 'POST', body: JSON.stringify({ clave: k, link: u }) }); SGC.draft.evidencias = a.evidencias; sgcReemplazarEvidencias(a); sgcPintarSlots(); }
+  catch (e) { alert(e.message); }
+}
+async function sgcQuitarEv(eid) {
+  try { const a = await api(`/api/sgc/actividades/${SGC.editId}/evidencias/${eid}`, { method: 'DELETE' }); SGC.draft.evidencias = a.evidencias; sgcReemplazarEvidencias(a); sgcPintarSlots(); }
+  catch (e) { alert(e.message); }
+}
+function sgcReemplazarEvidencias(a) { const x = SGC.acts.find(e => e.id === a.id); if (x) x.evidencias = a.evidencias; }
+
+function sgcLeerForm() {
+  const d = SGC.draft, v = id => document.getElementById(id).value;
+  d.tipo = v('sgcITipo'); d.estatus = v('sgcIEst'); d.titulo = v('sgcITit').trim(); d.fecha = v('sgcIFecha'); d.hi = v('sgcIHi'); d.hf = v('sgcIHf');
+  d.lugar = v('sgcILugar').trim(); d.fac = v('sgcIFac').trim(); d.docsExtra = v('sgcIExtra').trim(); d.notas = v('sgcINotas').trim();
+  sgcLeerMinuta(); sgcAvisoLeer();
+  d.minuta.orden = d.minuta.orden.filter(x => (x.tema || '').trim()); d.minuta.puntos = d.minuta.puntos.filter(x => (x || '').trim());
+  d.acuerdos = d.acuerdos.filter(x => (x.acuerdo || '').trim());
+}
+async function sgcGuardar(btn, luego) {
+  const d = SGC.draft, msg = document.getElementById('sgcFMsg');
+  sgcLeerForm();
+  if (!d.titulo) { msg.textContent = 'Escribe el nombre de la actividad.'; return; }
+  if (!d.fecha && d.estatus !== 'Cancelada') { msg.textContent = 'Indica la fecha de la actividad.'; return; }
+  if (d.hi && d.hf && d.hf < d.hi) { msg.textContent = 'La hora de término es anterior a la de inicio.'; return; }
+  btn.disabled = true; msg.textContent = 'Guardando…';
+  const cuerpo = { ...d, personas: d.personas.map(x => ({ usuario_id: x.usuario_id, asistio: x.asistio !== false })) };
+  try {
+    const a = SGC.editId ? await api(`/api/sgc/actividades/${SGC.editId}`, { method: 'PUT', body: JSON.stringify(cuerpo) })
+      : await api('/api/sgc/actividades', { method: 'POST', body: JSON.stringify(cuerpo) });
+    sgcReemplazar(a);
+    if (luego) { SGC.editId = a.id; await sgcDocx(a.id, luego, btn); sgcEditar(a); sgcRender(); return; }
+    if (!SGC.editId) { SGC.editId = a.id; sgcEditar(a); msg && (document.getElementById('sgcFMsg').textContent = 'Guardada. Ya puedes adjuntar evidencias.'); }
+    else cerrarModal();
+    if (a.fecha) { const [y, m] = a.fecha.split('-'); SGC.cur = new Date(+y, +m - 1, 1); }
+    sgcRender();
+  } catch (e) { msg.textContent = e.message; } finally { btn.disabled = false; }
+}
+async function sgcEliminar(btn) {
+  if (!SGC.delArm) { SGC.delArm = true; btn.textContent = 'Confirmar: eliminar definitivamente'; return; }
+  try { await api(`/api/sgc/actividades/${SGC.editId}`, { method: 'DELETE' }); SGC.acts = SGC.acts.filter(x => x.id !== SGC.editId); cerrarModal(); sgcRender(); }
+  catch (e) { document.getElementById('sgcFMsg').textContent = e.message; }
+}
+
+// ---------- Aviso (imagen para difundir) ----------
+const SGC_AVF = ['ante', 'titulo', 'ctx', 'dir', 'ver', 'hora', 'nota', 'conv'];
+function sgcAvisoDefaults() {
+  const d = SGC.draft, c = SGC.cat, tp = document.getElementById('sgcITipo').value, tipo = sgcTipoN(tp), D = c.docs || {};
+  const ts = (c.temas || []).filter(t => d.temas.includes(t.id));
+  const fase = ts.some(t => t.fase === 1) ? ' · FASE 1' : ts.some(t => t.fase === 2) ? ' · FASE 2' : '';
+  const ante = (tp === 'reu' ? 'REUNIÓN DEL SGC' : tipo.toUpperCase() + ' DEL SGC') + fase;
+  const titulo = (tp !== 'reu' && ts.length === 1) ? ts[0].n.replace(/^\d+\s·\s/, '').replace(/^Fase 2 · /, '') : (document.getElementById('sgcITit').value || '');
+  const ctx = document.getElementById('sgcMObj').value || d.minuta.objetivo || '';
+  const g = sgcGente(d);
+  const dir = (g.length && g.length <= 8) ? g.map(p => p.nombre + ' — ' + ((p.puesto || '').split(' · ')[0] || p.area)) : d.areas.map(a => sgcGrupoDe(a) ? a : 'Personal de ' + a);
+  let ver = []; if (d.docsSel.length && d.docsSel.length <= 6) ver = d.docsSel.map(x => x + ' ' + (D[x] || '')); else if (ts.length > 1) ver = ts.map(t => t.n.replace(/^\d+\s·\s/, '')); else if (d.minuta.orden.length) ver = d.minuta.orden.map(o => o.tema); else if (d.docsSel.length) ver = [d.docsSel.length + ' documentos del tema ' + titulo];
+  const extra = document.getElementById('sgcIExtra').value.trim(); if (extra) ver.push(extra);
+  const fac = document.getElementById('sgcIFac').value || '';
+  const conv = [...new Set([document.getElementById('sgcMConv').value, ...(c.firman || []).filter(n => fac.includes(n.split(' ')[0]))].map(n => (c.area_de || {})[n]).filter(Boolean))];
+  return { ante, titulo, ctx, dir: dir.join('\n'), ver: ver.slice(0, 6).join('\n'), hora: '', nota: 'Les pedimos llegar puntuales; la asistencia se registra en lista.', conv: conv.join(' y ') };
+}
+function sgcAvisoLlenar() {
+  const d = SGC.draft; if (!d.aviso || !d.avisoEdit) d.aviso = sgcAvisoDefaults();
+  SGC_AVF.forEach(k => { const el = document.getElementById('sgcA_' + k); if (el) el.value = d.aviso[k] || ''; });
+  sgcAvisoDibujar(document.getElementById('sgcAPrev'));
+}
+function sgcAvisoLeer() { const d = SGC.draft; if (!document.getElementById('sgcA_ante')) return; d.aviso = d.aviso || {}; SGC_AVF.forEach(k => d.aviso[k] = document.getElementById('sgcA_' + k).value); }
+function sgcAvisoEditado() { SGC.draft.avisoEdit = true; sgcAvisoLeer(); clearTimeout(SGC._avT); SGC._avT = setTimeout(() => sgcAvisoDibujar(document.getElementById('sgcAPrev')), 200); }
+function sgcAvisoAuto() { clearTimeout(SGC._avT2); SGC._avT2 = setTimeout(() => { if (!SGC.draft || !document.getElementById('sgcAPrev')) return; if (!SGC.draft.avisoEdit) sgcAvisoLlenar(); else sgcAvisoDibujar(document.getElementById('sgcAPrev')); }, 300); }
+async function sgcLogo() {
+  if (SGC.logo !== null) return SGC.logo;
+  try { const r = await fetch(`${API}/api/sgc/logo`, { headers: headers(false) }); if (!r.ok) throw 0; const url = URL.createObjectURL(await r.blob());
+    SGC.logo = await new Promise(ok => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ok(false); i.src = url; }); }
+  catch (e) { SGC.logo = false; }
+  return SGC.logo;
+}
+function sgcWrap(ctx, text, maxW) { const words = String(text || '').split(/\s+/).filter(Boolean), lines = []; let cur = ''; for (const w of words) { const t = cur ? cur + ' ' + w : w; if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; } if (cur) lines.push(cur); return lines; }
+function sgcTrack(ctx, v) { if ('letterSpacing' in ctx) ctx.letterSpacing = v; }
+function sgcIcon(ctx, x, y, k, red) {
+  ctx.save(); ctx.strokeStyle = red; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 22, 0, 7); ctx.stroke(); ctx.lineWidth = 1.8; ctx.beginPath();
+  if (k === 'f') { ctx.rect(x - 8, y - 6, 16, 14); ctx.moveTo(x - 8, y - 1); ctx.lineTo(x + 8, y - 1); ctx.moveTo(x - 4, y - 9); ctx.lineTo(x - 4, y - 4); ctx.moveTo(x + 4, y - 9); ctx.lineTo(x + 4, y - 4); }
+  else if (k === 'h') { ctx.arc(x, y, 9, 0, 7); ctx.moveTo(x, y - 5); ctx.lineTo(x, y); ctx.lineTo(x + 4, y + 3); }
+  else { ctx.moveTo(x, y + 11); ctx.bezierCurveTo(x - 12, y - 1, x - 8, y - 11, x, y - 11); ctx.bezierCurveTo(x + 8, y - 11, x + 12, y - 1, x, y + 11); ctx.moveTo(x + 3, y - 3); ctx.arc(x, y - 3, 3, 0, 7); }
+  ctx.stroke(); ctx.restore();
+}
+async function sgcAvisoDibujar(cv) {
+  const d = SGC.draft; if (!d) return null; const a = d.aviso || sgcAvisoDefaults(), W = 1080, H = 1398, RED = '#D8192F', DK = '#56575B', GR = '#76747A', LN = '#D9DADC', FF = 'Aptos, "Segoe UI", Arial, sans-serif';
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.textBaseline = 'alphabetic'; const L = 72, R = 1008;
+  const lg = await sgcLogo(); if (lg) x.drawImage(lg, L, 32, 262, 262 * lg.height / lg.width);
+  x.strokeStyle = RED; x.lineWidth = 2; x.strokeRect(877, 34, 130, 40); x.fillStyle = RED; x.font = 'bold 22px ' + FF; sgcTrack(x, '6px'); x.textAlign = 'center'; x.fillText('AVISO', 945, 62);
+  sgcTrack(x, '1px'); x.fillStyle = GR; x.font = '18px ' + FF; x.textAlign = 'right'; x.fillText('Sistema de Gestión de la Calidad', R, 100); x.textAlign = 'left';
+  x.fillStyle = RED; x.fillRect(L, 134, R - L, 4);
+  let y = 176; x.fillRect(L, y, 6, 22); x.font = 'bold 18px ' + FF; sgcTrack(x, '4px'); x.fillText((a.ante || '').toUpperCase(), 92, y + 18); sgcTrack(x, '0px');
+  y += 40; x.fillStyle = DK; x.font = 'bold 48px ' + FF; for (const l of sgcWrap(x, a.titulo, R - L)) { y += 50; x.fillText(l, L, y); }
+  x.fillStyle = GR; x.font = '22px ' + FF; y += 12; for (const l of sgcWrap(x, a.ctx, R - L)) { y += 32; x.fillText(l, L, y); }
+  y += 30; const top = y, v = id => (document.getElementById(id) || {}).value || '';
+  const fF = v('sgcIFecha'), fHi = v('sgcIHi'), fHf = v('sgcIHf'), fL = v('sgcILugar').trim();
+  const cols = [[L, 427, 'f', 'FECHA', sgcFechaLarga(fF), ''], [427, 668, 'h', 'HORA', (a.hora || '').trim() || (fHi ? sgcH12(fHi) : '[Hora por definir]'), (a.hora || '').trim() ? '' : (fHf ? 'a ' + sgcH12(fHf) : '')], [668, R, 'l', 'LUGAR', fL || '[Lugar por definir]', '']];
+  let bottom = top + 110;
+  cols.forEach(([x0, x1, k, lb, val, sub]) => {
+    sgcIcon(x, x0 + (x0 === L ? 24 : 46), top + 46, k, RED); const tx = x0 + (x0 === L ? 60 : 82);
+    x.fillStyle = GR; x.font = 'bold 15px ' + FF; sgcTrack(x, '3px'); x.fillText(lb, tx, top + 38); sgcTrack(x, '0px');
+    x.fillStyle = DK; x.font = 'bold 22px ' + FF; let yy = top + 38;
+    for (const pl of String(val).split('\n').map(t => t.trim()).filter(Boolean)) {
+      const lm = k === 'h' && pl.match(/^([^:]+):\s*(.+)$/);
+      if (lm) { x.fillStyle = GR; x.font = '18px ' + FF; yy += 26; x.fillText(lm[1], tx, yy); x.fillStyle = DK; x.font = 'bold 22px ' + FF; for (const l of sgcWrap(x, lm[2], x1 - tx - 10)) { yy += 27; x.fillText(l, tx, yy); } yy += 4; }
+      else for (const l of sgcWrap(x, pl, x1 - tx - 10)) { yy += 28; x.fillText(l, tx, yy); }
+    }
+    if (sub) { x.fillStyle = GR; x.font = '18px ' + FF; yy += 26; x.fillText(sub, tx, yy); }
+    bottom = Math.max(bottom, yy + 28);
+  });
+  x.fillStyle = LN; x.fillRect(L, top, R - L, 1.5); x.fillRect(L, bottom, R - L, 1.5); x.fillRect(427, top, 1.5, bottom - top); x.fillRect(668, top, 1.5, bottom - top);
+  y = bottom + 50; const cL = [L, 452], cR = [500, R]; x.fillStyle = RED; x.font = 'bold 19px ' + FF; sgcTrack(x, '4px'); x.fillText('DIRIGIDO A', cL[0], y); x.fillText('QUÉ VEREMOS', cR[0], y); sgcTrack(x, '0px');
+  x.fillStyle = LN; x.fillRect(cL[0], y + 24, cL[1] - cL[0], 1.5); x.fillRect(cR[0], y + 24, cR[1] - cR[0], 1.5);
+  let yl = y + 40;
+  for (const ln of String(a.dir || '').split('\n').map(s => s.trim()).filter(Boolean)) { const [t, s] = ln.split(/\s+[—-]\s+/); x.fillStyle = DK; x.font = 'bold 23px ' + FF; for (const l of sgcWrap(x, t, cL[1] - cL[0])) { yl += 30; x.fillText(l, cL[0], yl); } if (s) { x.fillStyle = GR; x.font = '19px ' + FF; for (const l of sgcWrap(x, s, cL[1] - cL[0])) { yl += 25; x.fillText(l, cL[0], yl); } } yl += 14; }
+  let yr = y + 40, n = 0;
+  for (const ln of String(a.ver || '').split('\n').map(s => s.trim()).filter(Boolean)) {
+    n++; const cy = yr + 38; x.strokeStyle = RED; x.lineWidth = 2; x.beginPath(); x.arc(cR[0] + 21, cy, 21, 0, 7); x.stroke(); x.fillStyle = RED; x.font = 'bold 20px ' + FF; x.textAlign = 'center'; x.fillText(String(n), cR[0] + 21, cy + 7); x.textAlign = 'left';
+    const mm = ln.match(/^(MARK-[A-Z]+-[A-Z]+-\d{2}(?:-[A-Z0-9]+)?)\s*(.*)$/), tx = cR[0] + 60, mw = cR[1] - tx; x.font = '21px ' + FF;
+    if (mm) { x.font = 'bold 21px ' + FF; const cw = x.measureText(mm[1] + ' ').width; x.fillStyle = DK; x.fillText(mm[1], tx, yr + 45); x.font = '21px ' + FF; x.fillStyle = GR; const first = sgcWrap(x, mm[2], mw - cw); const rest = first.length > 1 ? sgcWrap(x, first.slice(1).join(' '), mw) : []; if (first[0]) x.fillText(first[0], tx + cw, yr + 45); let yy = yr + 45; for (const l of rest) { yy += 31; x.fillText(l, tx, yy); } yr = yy + 22; }
+    else { x.fillStyle = GR; let yy = yr + 14; for (const l of sgcWrap(x, ln, mw)) { yy += 31; x.fillText(l, tx, yy); } yr = Math.max(yy, yr + 45) + 22; }
+  }
+  y = Math.max(yl, yr) + 30; x.fillStyle = LN; x.fillRect(L, y, R - L, 1.5); x.fillStyle = GR; x.font = '20px ' + FF; y += 4; for (const l of sgcWrap(x, a.nota, R - L)) { y += 30; x.fillText(l, L, y); }
+  x.fillStyle = RED; x.fillRect(L, 1306, R - L, 4); x.fillStyle = GR; x.font = 'bold 15px ' + FF; sgcTrack(x, '3px'); x.fillText(/ y /.test(a.conv || '') ? 'CONVOCAN' : 'CONVOCA', L, 1344); sgcTrack(x, '0px');
+  x.font = '21px ' + FF; x.fillText(a.conv || '', L, 1368); x.textAlign = 'right'; x.fillText(SGC.cat.correo || '', R, 1368); x.textAlign = 'left';
+  if (cv) cv.getContext('2d').drawImage(c, 0, 0);
+  return c;
+}
+async function sgcAvisoDescargar(kind) {
+  sgcAvisoLeer(); const c = await sgcAvisoDibujar(null), d = SGC.draft;
+  const base = 'Aviso_' + String(sgcTipoN(d.tipo) + '_' + ((d.aviso || {}).titulo || document.getElementById('sgcITit').value)).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '_').slice(0, 60) + '_' + (document.getElementById('sgcIFecha').value || 'sin_fecha');
+  let blob;
+  if (kind === 'png') blob = await new Promise(r => c.toBlob(r, 'image/png'));
+  else { const pdf = new window.jspdf.jsPDF({ unit: 'pt', format: 'letter' }); pdf.addImage(c.toDataURL('image/png'), 'PNG', 0, 0, 612, 792); blob = pdf.output('blob'); }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = base + '.' + kind; document.body.appendChild(a); a.click(); a.remove();
 }
 
 let TAREAS_NUEVO_PROYECTO = [];

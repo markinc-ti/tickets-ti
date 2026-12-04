@@ -227,7 +227,7 @@ def _bloque_proyectos(empresa_id, hoy: date):
                (SELECT COUNT(*) FROM proyecto_tareas t WHERE t.proyecto_id = p.id AND t.estado <> 'completada'
                     AND t.fecha_limite IS NOT NULL AND t.fecha_limite <> '' AND t.fecha_limite < %s) AS vencidas
         FROM proyectos p LEFT JOIN users u ON u.id = p.creado_por_id
-        WHERE p.empresa_id = %s
+        WHERE p.empresa_id = %s AND COALESCE(p.tipo, 'proyecto') <> 'sgc'
     """, (hoy.isoformat(), empresa_id))
     activos, completados_mes = [], 0
     for p in proyectos:

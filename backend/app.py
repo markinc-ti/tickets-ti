@@ -30,6 +30,7 @@ import pdfs_laboratorio
 import pdfs_rh
 import rh_formato_pdf
 import rh_ausencias
+import sgc
 import calendario_laboral
 import pdfs_equipos
 import pdfs_cotizaciones
@@ -4461,6 +4462,253 @@ def api_comentar_proyecto(proyecto_id: int, payload: NuevaActualizacionProyecto,
     _avisar_proyecto(usuario, proyecto, f"💬 {usuario.get('nombre', '')} · {proyecto.get('nombre', '')}",
                      (payload.texto or "📎 Archivo adjunto")[:200])
     return db.obtener_proyecto(usuario["empresa_id"], proyecto_id)
+
+
+# ==================== PROYECTOS: CALENDARIO DEL SGC ====================
+# Difusiones, capacitaciones y reuniones del SGC (calendario MARK-EO-PLN-01).
+# Cada actividad es un proyecto con tipo = 'sgc' (ver sgc.py): los convocados
+# son sus participantes y los acuerdos de la minuta son sus tareas.
+
+def _sgc_actividad_o_404(usuario, actividad_id):
+    a = sgc.obtener(usuario["empresa_id"], actividad_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="La actividad no existe")
+    if not _es_gestor_proyectos(usuario) and usuario["id"] != a.get("creado_por_id") \
+            and not any(p["usuario_id"] == usuario["id"] for p in a["personas"]):
+        raise HTTPException(status_code=403, detail="No estás convocado a esta actividad")
+    return a
+
+
+def _sgc_cuando(a):
+    partes = [_cuando(a.get("fecha"), a.get("hi"))]
+    if a.get("lugar"):
+        partes.append(a["lugar"])
+    return " · ".join(p for p in partes if p)
+
+
+def _sgc_logo(empresa_id):
+    empresa = db.obtener_empresa(empresa_id) or {}
+    if empresa.get("logo_base64"):
+        try:
+            return base64.b64decode(empresa["logo_base64"].split(",", 1)[-1])
+        except Exception:  # noqa: BLE001
+            pass
+    ruta = os.path.join(os.path.dirname(__file__), "assets", "logo_mark_inc.png")
+    if "mark" in (empresa.get("nombre") or "").lower() and os.path.exists(ruta):
+        return open(ruta, "rb").read()
+    return None
+
+
+@app.get("/api/sgc/catalogo")
+def api_sgc_catalogo(usuario: dict = Depends(requiere_ver_proyectos)):
+    return {**sgc.catalogo(usuario["empresa_id"]), "gestor": _es_gestor_proyectos(usuario)}
+
+
+@app.get("/api/sgc/logo")
+def api_sgc_logo(usuario: dict = Depends(requiere_ver_proyectos)):
+    logo = _sgc_logo(usuario["empresa_id"])
+    if not logo:
+        raise HTTPException(status_code=404, detail="Sin logo")
+    return Response(content=logo, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@app.get("/api/sgc/personal")
+def api_sgc_personal(usuario: dict = Depends(requiere_gestor_proyectos)):
+    return sgc.personal(usuario["empresa_id"])
+
+
+class SgcPersonaIn(BaseModel):
+    area: Optional[str] = Field(default=None, max_length=80)
+    puesto: Optional[str] = Field(default=None, max_length=100)
+
+
+@app.patch("/api/sgc/personal/{usuario_id}")
+def api_sgc_persona(usuario_id: int, payload: SgcPersonaIn, usuario: dict = Depends(requiere_gestor_proyectos)):
+    """Área y puesto de una persona (los mismos de Administrar → Usuarios)."""
+    if usuario.get("rol") != "admin":
+        raise HTTPException(status_code=403, detail="Solo el administrador cambia el área o el puesto")
+    if not sgc.actualizar_persona(usuario["empresa_id"], usuario_id, (payload.area or "").strip() or None, (payload.puesto or "").strip() or None):
+        raise HTTPException(status_code=404, detail="Persona no encontrada")
+    return {"ok": True}
+
+
+@app.get("/api/sgc/actividades")
+def api_sgc_listar(usuario: dict = Depends(requiere_ver_proyectos)):
+    return sgc.listar(usuario["empresa_id"], None if _es_gestor_proyectos(usuario) else usuario["id"])
+
+
+@app.get("/api/sgc/actividades/{actividad_id}")
+def api_sgc_obtener(actividad_id: int, usuario: dict = Depends(requiere_ver_proyectos)):
+    return _sgc_actividad_o_404(usuario, actividad_id)
+
+
+def _sgc_avisar_convocados(usuario, a, ids, titulo, cuerpo):
+    if ids:
+        avisos.avisar_seguro(ids, titulo, cuerpo[:350], modulo="proyectos", ref=a["id"], excluir=[usuario["id"]])
+
+
+@app.post("/api/sgc/actividades")
+async def api_sgc_crear(request: Request, usuario: dict = Depends(requiere_gestor_proyectos)):
+    datos = await request.json()
+    try:
+        aid, nuevos, _ = sgc.guardar(usuario["empresa_id"], usuario["id"], None, datos)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    a = sgc.obtener(usuario["empresa_id"], aid)
+    tipo = sgc.catalogo(usuario["empresa_id"])["tipos"].get(a["tipo"], "Actividad")
+    _bitacora_proyecto(aid, usuario, f"{tipo} del SGC creada por {usuario.get('nombre', '')}. {_sgc_cuando(a)}")
+    if a["estatus"] in ("Programada", "Reprogramada"):
+        _sgc_avisar_convocados(usuario, a, nuevos, f"📅 Te convocaron: {a['titulo']}", f"{tipo} · {_sgc_cuando(a)}")
+    return a
+
+
+@app.put("/api/sgc/actividades/{actividad_id}")
+async def api_sgc_editar(actividad_id: int, request: Request, usuario: dict = Depends(requiere_gestor_proyectos)):
+    datos = await request.json()
+    antes = sgc.obtener(usuario["empresa_id"], actividad_id)
+    if not antes:
+        raise HTTPException(status_code=404, detail="La actividad no existe")
+    try:
+        aid, nuevos, est_antes = sgc.guardar(usuario["empresa_id"], usuario["id"], actividad_id, datos)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    a = sgc.obtener(usuario["empresa_id"], aid)
+    tipo = sgc.catalogo(usuario["empresa_id"])["tipos"].get(a["tipo"], "Actividad")
+    todos = [p["usuario_id"] for p in a["personas"]]
+    if a["estatus"] != est_antes:
+        _bitacora_proyecto(aid, usuario, f"Estatus: {est_antes or '—'} → {a['estatus']}.")
+        if a["estatus"] == "Cancelada":
+            _sgc_avisar_convocados(usuario, a, todos, f"❌ Se canceló: {a['titulo']}", f"{tipo} · {_sgc_cuando(a)}")
+        elif a["estatus"] == "Reprogramada":
+            _sgc_avisar_convocados(usuario, a, todos, f"🔁 Se reprogramó: {a['titulo']}", f"Nueva fecha: {_sgc_cuando(a)}")
+    elif (antes.get("fecha"), antes.get("hi"), antes.get("lugar")) != (a.get("fecha"), a.get("hi"), a.get("lugar")) \
+            and a["estatus"] in ("Programada", "Reprogramada"):
+        _sgc_avisar_convocados(usuario, a, [i for i in todos if i not in nuevos], f"🕒 Cambió: {a['titulo']}", _sgc_cuando(a))
+    if a["estatus"] in ("Programada", "Reprogramada"):
+        _sgc_avisar_convocados(usuario, a, nuevos, f"📅 Te convocaron: {a['titulo']}", f"{tipo} · {_sgc_cuando(a)}")
+    return a
+
+
+@app.delete("/api/sgc/actividades/{actividad_id}")
+def api_sgc_eliminar(actividad_id: int, usuario: dict = Depends(requiere_gestor_proyectos)):
+    if not sgc.eliminar(usuario["empresa_id"], actividad_id):
+        raise HTTPException(status_code=404, detail="La actividad no existe")
+    return {"ok": True}
+
+
+@app.post("/api/sgc/importar")
+def api_sgc_importar(usuario: dict = Depends(requiere_gestor_proyectos)):
+    return sgc.importar(usuario["empresa_id"], usuario["id"])
+
+
+@app.post("/api/sgc/acuerdos/{tarea_id}/cerrar")
+def api_sgc_cerrar_acuerdo(tarea_id: int, usuario: dict = Depends(requiere_gestor_proyectos)):
+    if not sgc.cerrar_acuerdo(usuario["empresa_id"], tarea_id):
+        raise HTTPException(status_code=404, detail="El acuerdo no existe")
+    return {"ok": True}
+
+
+class SgcEvidenciaIn(BaseModel):
+    clave: Literal["lista", "minuta", "pres", "otros"]
+    nombre: Optional[str] = Field(default=None, max_length=160)
+    archivo_base64: Optional[str] = None
+    tipo: Optional[str] = None
+    link: Optional[str] = Field(default=None, max_length=1000)
+
+
+@app.post("/api/sgc/actividades/{actividad_id}/evidencias")
+def api_sgc_evidencia(actividad_id: int, payload: SgcEvidenciaIn, usuario: dict = Depends(requiere_gestor_proyectos)):
+    _sgc_actividad_o_404(usuario, actividad_id)
+    try:
+        sgc.agregar_evidencia(actividad_id, usuario["id"], payload.clave, payload.nombre, payload.archivo_base64, payload.tipo, payload.link)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return sgc.obtener(usuario["empresa_id"], actividad_id)
+
+
+@app.delete("/api/sgc/actividades/{actividad_id}/evidencias/{evidencia_id}")
+def api_sgc_quitar_evidencia(actividad_id: int, evidencia_id: int, usuario: dict = Depends(requiere_gestor_proyectos)):
+    _sgc_actividad_o_404(usuario, actividad_id)
+    sgc.quitar_evidencia(actividad_id, evidencia_id)
+    return sgc.obtener(usuario["empresa_id"], actividad_id)
+
+
+@app.get("/api/sgc/actividades/{actividad_id}/evidencias/{evidencia_id}")
+def api_sgc_ver_evidencia(actividad_id: int, evidencia_id: int, usuario: dict = Depends(requiere_ver_proyectos)):
+    _sgc_actividad_o_404(usuario, actividad_id)
+    e = sgc.obtener_evidencia(actividad_id, evidencia_id)
+    if not e or not e.get("archivo_base64"):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado")
+    nombre = urllib.parse.quote(e.get("nombre") or "archivo")
+    return Response(content=base64.b64decode(e["archivo_base64"]), media_type=e.get("tipo_mime") or "application/octet-stream",
+                    headers={"Content-Disposition": f"inline; filename*=UTF-8''{nombre}"})
+
+
+class SgcFirmaIn(BaseModel):
+    firma_base64: str = Field(min_length=50)
+    usuario_id: Optional[int] = None  # firma presencial: el gestor pasa el celular a la persona
+
+
+@app.post("/api/sgc/actividades/{actividad_id}/firmar")
+def api_sgc_firmar(actividad_id: int, payload: SgcFirmaIn, usuario: dict = Depends(requiere_ver_proyectos)):
+    """Firma de la lista de asistencia desde la app (marca la asistencia)."""
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    uid = usuario["id"]
+    if payload.usuario_id and payload.usuario_id != usuario["id"]:
+        if not _es_gestor_proyectos(usuario):
+            raise HTTPException(status_code=403, detail="Solo quien organiza puede tomar la firma de otra persona")
+        uid = payload.usuario_id
+    if a["estatus"] == "Cancelada":
+        raise HTTPException(status_code=400, detail="La actividad está cancelada")
+    if a.get("fecha") and a["fecha"] > db.ahora().date().isoformat():
+        raise HTTPException(status_code=400, detail="La lista se firma el día de la actividad")
+    try:
+        ok = sgc.firmar_asistencia(actividad_id, uid, payload.firma_base64, usuario["id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=400, detail="Esa persona no está convocada")
+    return sgc.obtener(usuario["empresa_id"], actividad_id)
+
+
+class SgcRespuestaIn(BaseModel):
+    respuesta: Literal["asistire", "no_asistire"]
+
+
+@app.post("/api/sgc/actividades/{actividad_id}/responder")
+def api_sgc_responder(actividad_id: int, payload: SgcRespuestaIn, usuario: dict = Depends(requiere_ver_proyectos)):
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    if not sgc.responder(actividad_id, usuario["id"], payload.respuesta):
+        raise HTTPException(status_code=400, detail="No estás convocado")
+    if payload.respuesta == "no_asistire":
+        avisos.avisar_seguro([a["creado_por_id"]], f"🙅 No asistirá: {usuario.get('nombre', '')}", a["titulo"][:200],
+                             modulo="proyectos", ref=actividad_id, excluir=[usuario["id"]])
+    return sgc.obtener(usuario["empresa_id"], actividad_id)
+
+
+class SgcMinutaIaIn(BaseModel):
+    desarrollo: str = Field(min_length=20, max_length=8000)
+
+
+@app.post("/api/sgc/actividades/{actividad_id}/minuta-ia")
+def api_sgc_minuta_ia(actividad_id: int, payload: SgcMinutaIaIn, usuario: dict = Depends(requiere_gestor_proyectos)):
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    try:
+        return sgc.minuta_ia(usuario["empresa_id"], a, payload.desarrollo)
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/sgc/actividades/{actividad_id}/{formato}.docx")
+def api_sgc_docx(actividad_id: int, formato: Literal["lista", "minuta"], usuario: dict = Depends(requiere_ver_proyectos)):
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    logo = _sgc_logo(usuario["empresa_id"])
+    contenido = sgc.docx_lista(usuario["empresa_id"], a, logo) if formato == "lista" else sgc.docx_minuta(usuario["empresa_id"], a, logo)
+    pref = "MARK-EO-FOR-03_Lista_de_asistencia" if formato == "lista" else "MARK-EO-FOR-02_Minuta"
+    limpio = re.sub(r"[^A-Za-z0-9]+", "_", unicodedata.normalize("NFD", a["titulo"]).encode("ascii", "ignore").decode())[:50].strip("_")
+    nombre = f"{pref}_{a.get('fecha') or 'sin_fecha'}_{limpio}.docx"
+    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
 
 
 # ==================== RH: CHECADOR DESDE LA APP ====================
