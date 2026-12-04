@@ -642,6 +642,45 @@ def _c_unidades(cfg, p):
                         "filas": [{k: m[k] for k in ("etiqueta", "unidades", "importe")} for m in reversed(r["por_mes"])]}]}
 
 
+def _c_pedidos_pagos(cfg, p):
+    """Pedidos pendientes con lo pagado (anticipos del cliente en Punto de Venta) y su orden de compra."""
+    import microsip_pedidos_pagos as mpp
+    ini, fin, et = rango_periodo(p.get("periodo"), "todo")
+    r = mpp.reporte(cfg, int(p["sucursal_venta"]), ini, fin)
+    ped = r["pedidos"]
+    total = round(sum(x["total"] for x in ped), 2)
+    pagado = round(sum(x["pagado"] for x in ped), 2)
+    filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "total": x["total"], "pagado": x["pagado"],
+              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"]} for x in ped]
+    sub = et
+    if r.get("errores"):
+        sub = f"{et} · Aviso: no se pudo leer " + ", ".join(r["errores"])
+    return {"subtitulo": sub,
+            "resumen": [{"etiqueta": "Pedidos", "valor": len(ped), "formato": "numero"},
+                        {"etiqueta": "Pagados al 100%", "valor": sum(1 for x in ped if x["porcentaje"] >= 100), "formato": "numero"},
+                        {"etiqueta": "Con abono parcial", "valor": sum(1 for x in ped if 0 < x["porcentaje"] < 100), "formato": "numero"},
+                        {"etiqueta": "Sin pago", "valor": sum(1 for x in ped if x["pagado"] <= 0), "formato": "numero"},
+                        {"etiqueta": "Con orden de compra", "valor": sum(1 for x in ped if x["tiene_oc"]), "formato": "numero"},
+                        {"etiqueta": "Total pedidos (con IVA)", "valor": total, "formato": "dinero"},
+                        {"etiqueta": "Pagado", "valor": pagado, "formato": "dinero"},
+                        {"etiqueta": "% pagado", "valor": round(pagado * 100 / total, 1) if total else 0, "formato": "porcentaje"}],
+            "tablas": [{"titulo": "Pedidos", "columnas": [_col("folio", "Pedido"), _col("fecha", "Fecha", "fecha"), _col("cliente", "Cliente"),
+                                                           _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
+                                                           _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
+                                                           _col("oc", "Orden de compra")],
+                        "filas": filas},
+                       {"titulo": "Pagos (anticipos en Punto de Venta)", "columnas": [_col("pedido", "Pedido"), _col("cliente", "Cliente"),
+                                                                                      _col("ticket", "Ticket"), _col("fecha", "Fecha", "fecha"),
+                                                                                      _col("forma", "Forma de cobro"),
+                                                                                      _col("aplicado", "Aplicado", "dinero")],
+                        "filas": [{**x, "fecha": _iso(x["fecha"])} for x in r["pagos"]]},
+                       {"titulo": "Órdenes de compra encontradas", "columnas": [_col("pedido", "Pedido"), _col("oc", "Orden de compra"),
+                                                                               _col("fecha", "Fecha", "fecha"), _col("estatus", "Estatus"),
+                                                                               _col("proveedor", "Proveedor")],
+                        "filas": [{"pedido": x["folio"], "oc": o["folio"], "fecha": _iso(o["fecha"]), "estatus": o["estatus"], "proveedor": o["proveedor"]}
+                                  for x in ped for o in x["ordenes_compra"]]}]}
+
+
 # Consultas que ve el CEO en la app (Dirección → Consultas)
 CONSULTAS = [
     {"clave": "ventas", "titulo": "Ventas por sucursal", "icono": "ventas",
@@ -660,6 +699,11 @@ CONSULTAS = [
      "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta", "etiqueta": "Sucursal", "requerido": True},
                     {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_pedidos},
+    {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado y orden de compra", "icono": "pedidos",
+     "descripcion": "Cuánto lleva pagado cada pedido pendiente (anticipos del cliente) y si ya tiene orden de compra.",
+     "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta", "etiqueta": "Sucursal", "requerido": True},
+                    {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
+                     "permite_rango": True}], "fn": _c_pedidos_pagos},
     {"clave": "descuentos", "titulo": "Descuentos otorgados", "icono": "descuento",
      "descripcion": "Cuánto se descontó por sucursal y los descuentos más altos.",
      "parametros": [{"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "mes"}], "fn": _c_descuentos},
