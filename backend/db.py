@@ -11738,6 +11738,17 @@ def _subtotal_item(item):
     return bruto * (1 - descuento_pct / 100)
 
 
+def cotizacion_lleva_unidad_peymar(items):
+    """¿La cotización trae una unidad dental (sillón) Peymar? Solo a esas se les
+    ofrece mandar la galería de colores de tapicería por WhatsApp."""
+    import unicodedata
+    for i in items or []:
+        n = unicodedata.normalize("NFD", str(i.get("nombre") or "")).encode("ascii", "ignore").decode().upper()
+        if "PEYMAR" in n and ("UNIDAD" in n or "SILLON" in n):
+            return True
+    return False
+
+
 def _enriquecer_cotizacion(cur, cotizacion):
     cur.execute("""
         SELECT id, articulo_id, clave, nombre, cantidad, precio_unitario, descuento_pct, nota
@@ -11745,6 +11756,7 @@ def _enriquecer_cotizacion(cur, cotizacion):
     """, (cotizacion["id"],))
     cotizacion["items"] = [dict(r) for r in cur.fetchall()]
     cotizacion["total"] = sum(_subtotal_item(i) for i in cotizacion["items"])
+    cotizacion["lleva_unidad_peymar"] = cotizacion_lleva_unidad_peymar(cotizacion["items"])
     cur.execute("SELECT 1 FROM cotizacion_imagen_visual WHERE cotizacion_id = %s", (cotizacion["id"],))
     cotizacion["tiene_imagen_visual"] = cur.fetchone() is not None
     cur.execute("SELECT numero_guia, paqueteria FROM estafeta_guias WHERE cotizacion_id = %s ORDER BY id DESC LIMIT 1", (cotizacion["id"],))

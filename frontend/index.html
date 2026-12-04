@@ -21768,8 +21768,10 @@ function cot_imprimirBluetoothActual() {
 
 let COT_WA = null;
 
-function cot_mensajeWhatsApp(cotizacion) {
-  const colores = COT_COLORES && COT_COLORES.imagenes.length
+// conColores: el vendedor decide (casilla) si va la liga de colores; solo se ofrece
+// cuando la cotización trae una unidad dental Peymar.
+function cot_mensajeWhatsApp(cotizacion, conColores = false) {
+  const colores = conColores && COT_COLORES && COT_COLORES.imagenes.length
     ? ` Conoce las opciones de color para tu equipo (${COT_COLORES.titulo || 'colores'}): ${location.origin}${COT_COLORES.ruta}` : '';
   return `Hola ${cotizacion.cliente_nombre}, ¡gracias por cotizar con Mark Inc & Peymar! `
     + `Te compartimos tu cotización ${cotizacion.folio} por un total de $${cot_fmt(cotizacion.total)} (va en el PDF adjunto).`
@@ -21856,7 +21858,11 @@ function cot_numeroWhatsApp(telefono) {
 
 async function cot_abrirWhatsApp(cotizacion) {
   await cot_cargarColores();
-  const texto = cot_mensajeWhatsApp(cotizacion);
+  if (cotizacion.lleva_unidad_peymar === undefined && cotizacion.id) {
+    try { cotizacion = { ...cotizacion, lleva_unidad_peymar: !!(await api(`/api/cotizaciones/${cotizacion.id}`)).lleva_unidad_peymar }; } catch (e) { /* sin la casilla */ }
+  }
+  const ofrecerColores = !!(cotizacion.lleva_unidad_peymar && COT_COLORES && COT_COLORES.imagenes.length);
+  const texto = cot_mensajeWhatsApp(cotizacion, ofrecerColores);
   let archivo;
   try {
     const r = await fetch(`/api/cotizaciones/${cotizacion.id}/pdf`, { headers: headers(false) });
@@ -21867,18 +21873,27 @@ async function cot_abrirWhatsApp(cotizacion) {
     return;
   }
   const compartible = !!(navigator.canShare && navigator.canShare({ files: [archivo] }));
-  COT_WA = { archivo, texto, numero: cot_numeroWhatsApp(cotizacion.cliente_telefono), folio: cotizacion.folio };
+  COT_WA = { archivo, texto, numero: cot_numeroWhatsApp(cotizacion.cliente_telefono), folio: cotizacion.folio, cotizacion };
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2 style="margin-bottom:6px;">💬 Enviar por WhatsApp</h2>
     <p style="font-size:13px; color:var(--muted); margin-top:0;">Cotización <b>${escapeHtml(cotizacion.folio)}</b> — ${escapeHtml(cotizacion.cliente_nombre)} · el PDF va como archivo.</p>
-    <div class="cv-caja" style="font-size:12px; margin-bottom:10px;">${escapeHtml(texto)}</div>
+    ${ofrecerColores ? `<label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:8px; cursor:pointer;">
+      <input type="checkbox" id="cotWaColores" checked style="width:auto; margin:0;" onchange="cot_waColores(this.checked)" />
+      🎨 Mandar también los colores de tapicería (${COT_COLORES.imagenes.length} imágenes)</label>` : ''}
+    <div class="cv-caja" id="cotWaTexto" style="font-size:12px; margin-bottom:10px;">${escapeHtml(texto)}</div>
     ${compartible ? `
       <button class="primary" style="width:100%; padding:14px;" onclick="cot_waCompartir()">📤 Mandar PDF (elige WhatsApp)</button>
       <p style="font-size:11px; color:var(--muted);">Se abre "Compartir": toca WhatsApp y luego el contacto del cliente. El mensaje de agradecimiento también queda copiado: si WhatsApp no lo pone solo, déjalo presionado y pega.</p>` : `
       <button class="primary" style="width:100%; padding:14px;" onclick="cot_waComputadora()">⬇️ Descargar PDF y abrir el chat</button>
       <p style="font-size:11px; color:var(--muted);">En la computadora WhatsApp no deja adjuntar solo: se descarga el PDF y se abre el chat${COT_WA.numero ? ' del cliente' : ''}; arrastra el PDF ahí.</p>`}`;
   abrirModal();
+}
+
+function cot_waColores(on) {
+  if (!COT_WA) return;
+  COT_WA.texto = cot_mensajeWhatsApp(COT_WA.cotizacion, on);
+  document.getElementById('cotWaTexto').textContent = COT_WA.texto;
 }
 
 async function cot_waCompartir() {
