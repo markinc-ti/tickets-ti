@@ -2891,6 +2891,20 @@ A nombre de Productos Dentales Mark Inc S. de R.L. de C.V.'
         );
         CREATE INDEX IF NOT EXISTS idx_sgc_evidencias_proyecto ON proyecto_sgc_evidencias(proyecto_id);
 
+        -- Colores de tapicería que se mandan con la cotización (cotizacion_colores.py)
+        ALTER TABLE empresas ADD COLUMN IF NOT EXISTS colores_token TEXT;
+        ALTER TABLE empresas ADD COLUMN IF NOT EXISTS colores_titulo TEXT;
+        CREATE TABLE IF NOT EXISTS cotizacion_colores (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            titulo TEXT,
+            imagen_base64 TEXT NOT NULL,
+            orden INTEGER NOT NULL DEFAULT 0,
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_cotizacion_colores_empresa ON cotizacion_colores(empresa_id, orden);
+
         CREATE TABLE IF NOT EXISTS videos_subidos (
             id SERIAL PRIMARY KEY,
             empresa_id INTEGER NOT NULL REFERENCES empresas(id),

@@ -21769,9 +21769,79 @@ function cot_imprimirBluetoothActual() {
 let COT_WA = null;
 
 function cot_mensajeWhatsApp(cotizacion) {
+  const colores = COT_COLORES && COT_COLORES.imagenes.length
+    ? ` Conoce las opciones de color para tu equipo (${COT_COLORES.titulo || 'colores'}): ${location.origin}${COT_COLORES.ruta}` : '';
   return `Hola ${cotizacion.cliente_nombre}, ¡gracias por cotizar con Mark Inc & Peymar! `
-    + `Te compartimos tu cotización ${cotizacion.folio} por un total de $${cot_fmt(cotizacion.total)} (va en el PDF adjunto). `
-    + `Te invitamos a visitar nuestra página: www.markinc.com.mx`;
+    + `Te compartimos tu cotización ${cotizacion.folio} por un total de $${cot_fmt(cotizacion.total)} (va en el PDF adjunto).`
+    + colores + ` Te invitamos a visitar nuestra página: www.markinc.com.mx`;
+}
+
+// ---- Colores de tapicería: liga con imágenes que va en el WhatsApp de la cotización ----
+// Las imágenes las administra solo el admin: Cotizaciones → Más opciones → ⚙️ Configuraciones.
+let COT_COLORES = null;
+async function cot_cargarColores() {
+  try { COT_COLORES = await api('/api/cotizaciones/colores'); } catch (e) { COT_COLORES = null; }
+  return COT_COLORES;
+}
+function cot_esAdminColores() { return ['admin', 'superadmin'].includes(SESION.usuario.rol); }
+
+async function cot_configColoresUI() {
+  const c = await cot_cargarColores();
+  if (!c) { alert('No se pudo cargar la configuración.'); return; }
+  const admin = c.es_admin;
+  const img = i => `${c.ruta}/img/${i.id}.jpg`;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2 style="margin-bottom:4px;">⚙️ Configuraciones · imágenes de colores</h2>
+    <p style="font-size:12px; color:var(--muted); margin-top:0;">Estas imágenes se mandan con cada cotización por WhatsApp: el mensaje lleva una liga a esta galería.${admin ? '' : ' Solo un administrador puede cambiarlas.'}</p>
+    <div class="field"><label>Título de la galería (sale en el mensaje y en la página)</label>
+      <div style="display:flex; gap:8px;"><input id="colTitulo" value="${escapeHtml(c.titulo)}" ${admin ? '' : 'disabled'} maxlength="80" />
+      ${admin ? `<button class="secondary" onclick="cot_coloresGuardarTitulo(this)">Guardar</button>` : ''}</div></div>
+    <p style="font-size:12px;">Liga: <a href="${c.ruta}" target="_blank">${escapeHtml(location.origin + c.ruta)}</a> · ${c.imagenes.length} imagen(es)</p>
+    ${admin ? `<div class="field"><label>Agregar imágenes (JPG o PNG; puedes elegir varias)</label><input type="file" id="colArchivos" accept="image/*" multiple onchange="cot_coloresSubir(this)" /><p id="colMsg" style="font-size:12px; color:var(--muted);"></p></div>` : ''}
+    <div style="display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px;">
+      ${c.imagenes.map((i, n) => `
+        <div style="border:1px solid rgba(155,157,159,0.3); border-radius:8px; overflow:hidden; background:var(--panel-2);">
+          <a href="${img(i)}" target="_blank"><img src="${img(i)}" style="width:100%; height:180px; object-fit:cover; display:block;" loading="lazy" /></a>
+          <div style="padding:6px;">
+            <input value="${escapeHtml(i.titulo || '')}" placeholder="Nombre (ej. Almendra)" ${admin ? `onchange="cot_coloresRenombrar(${i.id}, this.value)"` : 'disabled'} style="font-size:12px; padding:5px 8px;" />
+            ${admin ? `<div style="display:flex; gap:4px; margin-top:6px;">
+              <button class="secondary" style="padding:3px 8px; flex:1;" ${n === 0 ? 'disabled' : ''} onclick="cot_coloresMover(${n}, -1)" title="Antes">◀</button>
+              <button class="secondary" style="padding:3px 8px; flex:1;" ${n === c.imagenes.length - 1 ? 'disabled' : ''} onclick="cot_coloresMover(${n}, 1)" title="Después">▶</button>
+              <button class="secondary" style="padding:3px 8px; flex:1;" onclick="cot_coloresQuitar(${i.id}, this)" title="Quitar">🗑️</button></div>` : ''}
+          </div>
+        </div>`).join('') || '<p style="font-size:13px; color:var(--muted);">Todavía no hay imágenes: mientras no haya, el mensaje no lleva la liga.</p>'}
+    </div>`;
+  abrirModal();
+}
+async function cot_coloresSubir(input) {
+  const archivos = [...input.files], msg = document.getElementById('colMsg');
+  for (let k = 0; k < archivos.length; k++) {
+    const f = archivos[k];
+    msg.textContent = `Subiendo ${k + 1} de ${archivos.length}: ${f.name}…`;
+    try {
+      const titulo = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      await api('/api/cotizaciones/colores', { method: 'POST', body: JSON.stringify({ imagen_base64: await leerArchivoComoBase64(f), titulo }) });
+    } catch (e) { alert(`${f.name}: ${e.message}`); }
+  }
+  await cot_configColoresUI();
+}
+async function cot_coloresRenombrar(id, titulo) {
+  try { await api(`/api/cotizaciones/colores/${id}`, { method: 'PATCH', body: JSON.stringify({ titulo }) }); } catch (e) { alert(e.message); }
+}
+async function cot_coloresGuardarTitulo(btn) {
+  btn.disabled = true;
+  try { await api('/api/cotizaciones/colores', { method: 'PUT', body: JSON.stringify({ titulo: document.getElementById('colTitulo').value }) }); mostrarExito('Título guardado'); }
+  catch (e) { alert(e.message); } finally { btn.disabled = false; }
+}
+async function cot_coloresMover(n, d) {
+  const ids = COT_COLORES.imagenes.map(i => i.id); const [x] = ids.splice(n, 1); ids.splice(n + d, 0, x);
+  try { await api('/api/cotizaciones/colores', { method: 'PUT', body: JSON.stringify({ orden: ids }) }); await cot_configColoresUI(); } catch (e) { alert(e.message); }
+}
+async function cot_coloresQuitar(id, btn) {
+  if (!confirm('¿Quitar esta imagen de la galería de colores?')) return;
+  btn.disabled = true;
+  try { await api(`/api/cotizaciones/colores/${id}`, { method: 'DELETE' }); await cot_configColoresUI(); } catch (e) { alert(e.message); btn.disabled = false; }
 }
 
 function cot_copiarTexto(texto) {
@@ -21785,6 +21855,7 @@ function cot_numeroWhatsApp(telefono) {
 }
 
 async function cot_abrirWhatsApp(cotizacion) {
+  await cot_cargarColores();
   const texto = cot_mensajeWhatsApp(cotizacion);
   let archivo;
   try {
@@ -22213,6 +22284,8 @@ async function cot_masOpcionesUI(select, id, folio) {
     await cot_verBitacoraUI(id, folio);
   } else if (opcion === 'eliminar') {
     await cot_eliminarCotizacionUI(id, select);
+  } else if (opcion === 'colores') {
+    await cot_configColoresUI();
   }
 }
 
@@ -22268,6 +22341,7 @@ async function renderCotizacionesRealizadas() {
           <option value="whatsapp">💬 Enviar por WhatsApp</option>
           <option value="bitacora">🕓 Ver bitácora</option>
           <option value="eliminar">🗑️ Eliminar</option>
+          ${cot_esAdminColores() ? '<option value="colores">⚙️ Configuraciones (imágenes de colores)</option>' : ''}
         </select>
       </td>
     </tr>

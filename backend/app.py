@@ -31,6 +31,7 @@ import pdfs_rh
 import rh_formato_pdf
 import rh_ausencias
 import sgc
+import cotizacion_colores
 import calendario_laboral
 import pdfs_equipos
 import pdfs_cotizaciones
@@ -13827,6 +13828,88 @@ def api_listar_cotizaciones(usuario: dict = Depends(requiere_ver_checador_precio
     # todas las de la empresa.
     creado_por_id = usuario["id"] if usuario["rol"] == "usuario" else None
     return db.listar_cotizaciones(usuario["empresa_id"], creado_por_id)
+
+
+# ---- Colores de tapicería que acompañan a la cotización (cotizacion_colores.py) ----
+def _admin_colores(usuario):
+    if usuario.get("rol") not in ("admin", "superadmin"):
+        raise HTTPException(status_code=403, detail="Solo los administradores pueden cambiar las imágenes de colores")
+
+
+@app.get("/api/cotizaciones/colores")
+def api_colores_config(usuario: dict = Depends(requiere_ver_checador_precio)):
+    r = cotizacion_colores.configuracion(usuario["empresa_id"])
+    r["es_admin"] = usuario.get("rol") in ("admin", "superadmin")
+    return r
+
+
+class ColorImagenIn(BaseModel):
+    imagen_base64: str = Field(min_length=100)
+    titulo: Optional[str] = Field(default=None, max_length=80)
+
+
+@app.post("/api/cotizaciones/colores")
+def api_colores_agregar(payload: ColorImagenIn, usuario: dict = Depends(requiere_ver_checador_precio)):
+    _admin_colores(usuario)
+    try:
+        cotizacion_colores.agregar(usuario["empresa_id"], usuario["id"], payload.titulo, payload.imagen_base64)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return api_colores_config(usuario)
+
+
+class ColoresConfigIn(BaseModel):
+    titulo: Optional[str] = Field(default=None, max_length=80)
+    orden: Optional[list[int]] = None
+
+
+@app.put("/api/cotizaciones/colores")
+def api_colores_guardar(payload: ColoresConfigIn, usuario: dict = Depends(requiere_ver_checador_precio)):
+    _admin_colores(usuario)
+    if payload.titulo is not None:
+        cotizacion_colores.guardar_titulo(usuario["empresa_id"], payload.titulo)
+    if payload.orden:
+        cotizacion_colores.ordenar(usuario["empresa_id"], payload.orden)
+    return api_colores_config(usuario)
+
+
+class ColorTituloIn(BaseModel):
+    titulo: str = Field(default="", max_length=80)
+
+
+@app.patch("/api/cotizaciones/colores/{imagen_id}")
+def api_colores_editar(imagen_id: int, payload: ColorTituloIn, usuario: dict = Depends(requiere_ver_checador_precio)):
+    _admin_colores(usuario)
+    if not cotizacion_colores.editar(usuario["empresa_id"], imagen_id, payload.titulo):
+        raise HTTPException(status_code=404, detail="Imagen no encontrada")
+    return api_colores_config(usuario)
+
+
+@app.delete("/api/cotizaciones/colores/{imagen_id}")
+def api_colores_quitar(imagen_id: int, usuario: dict = Depends(requiere_ver_checador_precio)):
+    _admin_colores(usuario)
+    if not cotizacion_colores.quitar(usuario["empresa_id"], imagen_id):
+        raise HTTPException(status_code=404, detail="Imagen no encontrada")
+    return api_colores_config(usuario)
+
+
+@app.get("/colores/{token}")
+def pagina_colores_publica(token: str, request: Request):
+    """Ruta PÚBLICA (sin login): la liga que va en el WhatsApp de la cotización."""
+    host = request.headers.get("host") or ""
+    base = ("http://" if host.startswith(("localhost", "127.")) else "https://") + host if host else ""
+    html_txt = cotizacion_colores.pagina_publica(token, base)
+    if html_txt is None:
+        return Response(content="Esta liga ya no es válida.", media_type="text/plain; charset=utf-8", status_code=404)
+    return Response(content=html_txt, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/colores/{token}/img/{imagen_id}.jpg")
+def imagen_colores_publica(token: str, imagen_id: int):
+    datos = cotizacion_colores.imagen_publica(token, imagen_id)
+    if datos is None:
+        raise HTTPException(status_code=404, detail="Imagen no encontrada")
+    return Response(content=datos, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/api/cotizaciones/{cotizacion_id}")
