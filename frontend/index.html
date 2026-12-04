@@ -21770,9 +21770,12 @@ let COT_WA = null;
 
 // conColores: el vendedor decide (casilla) si va la liga de colores; solo se ofrece
 // cuando la cotización trae una unidad dental Peymar.
-function cot_mensajeWhatsApp(cotizacion, conColores = false) {
-  const colores = conColores && COT_COLORES && COT_COLORES.imagenes.length
+function cot_fraseColores() {
+  return COT_COLORES && COT_COLORES.imagenes.length
     ? ` Conoce las opciones de color para tu equipo (${COT_COLORES.titulo || 'colores'}): ${location.origin}${COT_COLORES.ruta}` : '';
+}
+function cot_mensajeWhatsApp(cotizacion, conColores = false) {
+  const colores = conColores ? cot_fraseColores() : '';
   return `Hola ${cotizacion.cliente_nombre}, ¡gracias por cotizar con Mark Inc & Peymar! `
     + `Te compartimos tu cotización ${cotizacion.folio} por un total de $${cot_fmt(cotizacion.total)} (va en el PDF adjunto).`
     + colores + ` Te invitamos a visitar nuestra página: www.markinc.com.mx`;
@@ -21881,7 +21884,8 @@ async function cot_abrirWhatsApp(cotizacion) {
     ${ofrecerColores ? `<label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:8px; cursor:pointer;">
       <input type="checkbox" id="cotWaColores" style="width:auto; margin:0;" onchange="cot_waColores(this.checked)" />
       🎨 Mandar también los colores de tapicería (${COT_COLORES.imagenes.length} imágenes)</label>` : ''}
-    <div class="cv-caja" id="cotWaTexto" style="font-size:12px; margin-bottom:10px;">${escapeHtml(texto)}</div>
+    <div class="field" style="margin-bottom:10px;"><label>Mensaje (lo puedes editar antes de enviarlo)</label>
+      <textarea id="cotWaTexto" rows="6" style="font-size:13px; text-transform:none;" oninput="if (COT_WA) COT_WA.texto = this.value">${escapeHtml(texto)}</textarea></div>
     ${compartible ? `
       <button class="primary" style="width:100%; padding:14px;" onclick="cot_waCompartir()">📤 Mandar PDF (elige WhatsApp)</button>
       <p style="font-size:11px; color:var(--muted);">Se abre "Compartir": toca WhatsApp y luego el contacto del cliente. El mensaje de agradecimiento también queda copiado: si WhatsApp no lo pone solo, déjalo presionado y pega.</p>` : `
@@ -21890,10 +21894,18 @@ async function cot_abrirWhatsApp(cotizacion) {
   abrirModal();
 }
 
+// Mete o quita la liga de colores sin borrar lo que el vendedor ya escribió.
 function cot_waColores(on) {
   if (!COT_WA) return;
-  COT_WA.texto = cot_mensajeWhatsApp(COT_WA.cotizacion, on);
-  document.getElementById('cotWaTexto').textContent = COT_WA.texto;
+  const ta = document.getElementById('cotWaTexto'), frase = cot_fraseColores();
+  let t = ta.value;
+  if (on && frase && !t.includes(frase.trim())) {
+    const ancla = ' Te invitamos a visitar';
+    t = t.includes(ancla) ? t.replace(ancla, frase + ancla) : t.trimEnd() + frase;
+  } else if (!on) {
+    t = t.replace(frase, '').replace(frase.trim(), '').replace(/  +/g, ' ');
+  }
+  ta.value = t; COT_WA.texto = t;
 }
 
 async function cot_waCompartir() {
@@ -30707,7 +30719,7 @@ document.getElementById('overlay').addEventListener('click', e => { /* Los modal
 // fechas, números, archivos, colores (esos ya quedan fuera por su "type"), y
 // además el usuario/username de login y de creación de cuentas — ese debe
 // quedar exactamente como se escribió, porque así se compara al iniciar sesión.
-const IDS_SIN_MAYUSCULAS_AUTOMATICAS = new Set(['login_user', 'u_username', 'ms_host', 'ms_ruta', 'ms_usuario', 'ms_password']);
+const IDS_SIN_MAYUSCULAS_AUTOMATICAS = new Set(['login_user', 'u_username', 'ms_host', 'ms_ruta', 'ms_usuario', 'ms_password', 'cotWaTexto']);
 document.addEventListener('input', (e) => {
   const el = e.target;
   const esInputDeTexto = el.tagName === 'INPUT' && (el.type === 'text' || el.type === '');
