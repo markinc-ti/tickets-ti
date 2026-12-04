@@ -2041,8 +2041,8 @@ async function abrirDashboard() {
                 <div class="dash-tarjeta-header">
                   <span class="dash-icono">💵</span>
                   <div>
-                    <div class="dash-titulo">Pedidos: % pagado y orden de compra</div>
-                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Cuánto lleva pagado cada pedido y si ya tiene OC</div>
+                    <div class="dash-titulo">Pedidos: % pagado, orden de compra y factura</div>
+                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Cuánto lleva pagado cada pedido (PV y CxC), si tiene OC y factura/remisión</div>
                   </div>
                 </div>
                 <button class="secondary" style="width:100%; margin-top:14px; font-size:11px; padding:7px;" onclick="abrirPedidosPagosDashboard()">🔎 Consultar</button>
@@ -4019,15 +4019,19 @@ const PPAG = { r: null, abierto: null };
 async function abrirPedidosPagosDashboard() {
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
-    <h2>💵 Pedidos: % pagado y orden de compra</h2>
-    <p style="font-size:12px; color:var(--muted);">Pedidos pendientes con lo que el cliente ha pagado en anticipos (Punto de Venta, igual que en su Historial → Auxiliar)
-      y las órdenes de compra que mencionan el folio del pedido en su descripción. Toca un pedido para ver sus pagos.</p>
+    <h2>💵 Pedidos: % pagado, orden de compra y factura</h2>
+    <p style="font-size:12px; color:var(--muted);">Lo que el cliente ha pagado en anticipos — en Punto de Venta (depósitos y pagos en sucursal) y en Cuentas por Cobrar
+      (anticipo + cobro que captura contabilidad) —, las órdenes de compra que mencionan el folio del pedido y si ya tiene factura o remisión. Toca un pedido para ver el detalle.</p>
     <div class="row-2">
       <div class="field"><label>Sucursal</label><select id="ppagSucursal" onchange="cargarPedidosPagos()"><option>Cargando…</option></select></div>
-      <div class="field"><label>Mostrar</label><select id="ppagFiltro" onchange="pintarPedidosPagos()">
-        <option value="">Todos</option><option value="100">Pagados al 100%</option><option value="parcial">Con abono parcial</option>
-        <option value="cero">Sin pago</option><option value="sinoc">Sin orden de compra</option><option value="conoc">Con orden de compra</option></select></div>
+      <div class="field"><label>Pedidos</label><select id="ppagEstado" onchange="cargarPedidosPagos()">
+        <option value="pendientes" selected>Solo pendientes</option><option value="todos">Todos (incluye ya facturados / remisionados)</option></select></div>
     </div>
+    <div class="field"><label>Mostrar</label><select id="ppagFiltro" onchange="pintarPedidosPagos()">
+        <option value="">Todos</option><option value="100">Pagados al 100%</option><option value="parcial">Con abono parcial</option>
+        <option value="cero">Sin pago</option><option value="sinoc">Sin orden de compra</option><option value="conoc">Con orden de compra</option>
+        <option value="confac">Con factura o remisión</option><option value="sinfac">Sin factura ni remisión</option>
+        <option value="pagsinfac">Pagados al 100% sin factura ni remisión</option></select></div>
     <div class="row-2">
       <div class="field"><label>Pedidos desde (opcional)</label><input type="date" id="ppagDesde" onchange="cargarPedidosPagos()" /></div>
       <div class="field"><label>Hasta (opcional)</label><input type="date" id="ppagHasta" onchange="cargarPedidosPagos()" /></div>
@@ -4050,11 +4054,12 @@ async function cargarPedidosPagos() {
   const cont = document.getElementById('ppagContenido');
   if (!cont) return;
   const suc = document.getElementById('ppagSucursal').value;
+  const estado = document.getElementById('ppagEstado').value;
   const d = document.getElementById('ppagDesde').value, h = document.getElementById('ppagHasta').value;
   const periodo = (d || h) ? `${d || '2000-01-01'}..${h || new Date().toISOString().slice(0, 10)}` : 'todo';
   cont.innerHTML = '<p style="font-size:12px; color:var(--muted);">Consultando Microsip…</p>';
   try {
-    PPAG.r = await api(`/api/direccion/consultas/pedidos_pagos?sucursal_venta=${encodeURIComponent(suc)}&periodo=${encodeURIComponent(periodo)}`);
+    PPAG.r = await api(`/api/direccion/consultas/pedidos_pagos?sucursal_venta=${encodeURIComponent(suc)}&estado=${encodeURIComponent(estado)}&periodo=${encodeURIComponent(periodo)}`);
     PPAG.abierto = null;
     pintarPedidosPagos();
   } catch (e) {
@@ -4071,7 +4076,7 @@ function pintarPedidosPagos() {
   const cont = document.getElementById('ppagContenido');
   if (!cont || !PPAG.r) return;
   const r = PPAG.r;
-  const [tPed, tPag, tOc] = r.tablas;
+  const [tPed, tPag, tOc, tFac] = r.tablas;
   const filtro = document.getElementById('ppagFiltro').value;
   const q = (document.getElementById('ppagBuscar').value || '').trim().toUpperCase();
   const filas = tPed.filas.filter(x => {
@@ -4081,24 +4086,34 @@ function pintarPedidosPagos() {
     if (filtro === 'cero') return !x.pagado;
     if (filtro === 'sinoc') return x.oc === 'Sin OC';
     if (filtro === 'conoc') return x.oc !== 'Sin OC';
+    const sinFac = !x.facturacion || x.facturacion.startsWith('Sin ');
+    if (filtro === 'confac') return !sinFac;
+    if (filtro === 'sinfac') return sinFac;
+    if (filtro === 'pagsinfac') return sinFac && x.porcentaje >= 100;
     return true;
   });
+  const verSuc = tPed.columnas.some(c => c.clave === 'sucursal');
+  const verEst = tPed.columnas.some(c => c.clave === 'estatus');
+  const nCol = 8 + (verSuc ? 1 : 0) + (verEst ? 1 : 0);
   const fmt = (c) => c.formato === 'dinero' ? _ppagDinero(c.valor) : c.formato === 'porcentaje' ? `${c.valor}%` : escapeHtml(String(c.valor));
   const color = (p) => p >= 100 ? '#16a34a' : p > 0 ? '#d97706' : '#dc2626';
   const detalle = (folio) => {
     const pagos = tPag.filas.filter(p => p.pedido === folio);
     const ocs = tOc.filas.filter(o => o.pedido === folio);
-    return `<tr><td colspan="${tPed.columnas.some(c => c.clave === 'sucursal') ? 8 : 7}" style="background:var(--bg-2, rgba(0,0,0,.03)); font-size:12px; padding:8px 12px;">
-      <b>Pagos aplicados</b>${pagos.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Ticket</th><th align="left">Fecha</th><th align="left">Forma</th><th align="right">Aplicado</th></tr>
-        ${pagos.map(p => `<tr><td>${escapeHtml(p.ticket)}</td><td>${_ppagFecha(p.fecha)}</td><td>${escapeHtml(p.forma)}</td><td align="right">${_ppagDinero(p.aplicado)}${p.importe > p.aplicado + 0.01 ? ` <span style="color:var(--muted);">(de ${_ppagDinero(p.importe)})</span>` : ''}</td></tr>`).join('')}</table>`
+    const facs = tFac ? tFac.filas.filter(f => f.pedido === folio) : [];
+    return `<tr><td colspan="${nCol}" style="background:var(--bg-2, rgba(0,0,0,.03)); font-size:12px; padding:8px 12px;">
+      <b>Pagos aplicados</b>${pagos.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Origen</th><th align="left">Ticket / cobro</th><th align="left">Fecha</th><th align="left">Forma / concepto</th><th align="right">Aplicado</th></tr>
+        ${pagos.map(p => `<tr><td>${escapeHtml(p.origen || 'Punto de venta')}</td><td>${escapeHtml(p.ticket)}</td><td>${_ppagFecha(p.fecha)}</td><td>${escapeHtml(p.forma)}</td><td align="right">${_ppagDinero(p.aplicado)}${p.importe > p.aplicado + 0.01 ? ` <span style="color:var(--muted);">(de ${_ppagDinero(p.importe)})</span>` : ''}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin:4px 0 8px;">Sin anticipos encontrados.</div>'}
       <b>Órdenes de compra</b>${ocs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">OC</th><th align="left">Fecha</th><th align="left">Estatus</th><th align="left">Proveedor</th></tr>
         ${ocs.map(o => `<tr><td>${escapeHtml(o.oc)}</td><td>${_ppagFecha(o.fecha)}</td><td>${escapeHtml(o.estatus)}</td><td>${escapeHtml(o.proveedor)}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin-top:4px;">Ninguna orden de compra menciona este folio en su descripción.</div>'}
+      <div style="margin-top:8px;"><b>Factura / remisión</b></div>${facs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">Tipo</th><th align="left">Folio</th><th align="left">Fecha</th><th align="right">Total</th></tr>
+        ${facs.map(f => `<tr><td>${escapeHtml(f.tipo)}</td><td>${escapeHtml(f.folio)}</td><td>${_ppagFecha(f.fecha)}</td><td align="right">${_ppagDinero(f.total)}</td></tr>`).join('')}</table>`
+        : '<div style="color:var(--muted); margin-top:4px;">Todavía no tiene factura ni remisión ligada.</div>'}
     </td></tr>`;
   };
-  const verSuc = tPed.columnas.some(c => c.clave === 'sucursal');
-  const nCol = verSuc ? 8 : 7;
+
   const sinPedido = tPag.filas.filter(p => p.pedido.startsWith('Sin pedido'));
   cont.innerHTML = `
     ${r.subtitulo && r.subtitulo.includes('Aviso') ? `<p style="font-size:12px; color:var(--copper);">${escapeHtml(r.subtitulo)}</p>` : ''}
@@ -4111,7 +4126,7 @@ function pintarPedidosPagos() {
       <button class="secondary" style="font-size:11px; padding:5px 10px;" onclick="excelPedidosPagos()">⬇️ Excel</button>
     </div>
     <div style="overflow-x:auto;"><table style="width:100%; font-size:12px; border-collapse:collapse;">
-      <tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Pedido</th><th>Fecha</th><th>Cliente</th>${verSuc ? '<th>Sucursal</th>' : ''}<th align="right">Total c/IVA</th><th align="right">Pagado</th><th style="min-width:110px;">% pagado</th><th>Orden de compra</th></tr>
+      <tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Pedido</th><th>Fecha</th><th>Cliente</th>${verSuc ? '<th>Sucursal</th>' : ''}<th align="right">Total c/IVA</th><th align="right">Pagado</th><th style="min-width:110px;">% pagado</th><th>Orden de compra</th><th>Factura / remisión</th>${verEst ? '<th>Estatus</th>' : ''}</tr>
       ${filas.length ? filas.map(x => `
         <tr style="border-bottom:1px solid var(--border); cursor:pointer;" onclick="verPagosPedido('${escapeHtml(x.folio)}')">
           <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}</td>${verSuc ? `<td>${escapeHtml(x.sucursal || '')}</td>` : ''}
@@ -4121,21 +4136,24 @@ function pintarPedidosPagos() {
             <span style="color:${color(x.porcentaje)}; font-weight:600;">${x.porcentaje}%</span></div>
             ${x.saldo > 0 ? `<div style="font-size:10px; color:var(--muted);">Falta ${_ppagDinero(x.saldo)}</div>` : ''}</td>
           <td>${x.oc === 'Sin OC' ? '<span style="color:var(--muted);">Sin OC</span>' : `✅ ${escapeHtml(x.oc)}`}</td>
+          <td>${!x.facturacion || x.facturacion.startsWith('Sin ') ? '<span style="color:var(--muted);">Sin factura ni remisión</span>' : `🧾 ${escapeHtml(x.facturacion)}`}</td>
+          ${verEst ? `<td>${escapeHtml(x.estatus || '')}</td>` : ''}
         </tr>${PPAG.abierto === x.folio ? detalle(x.folio) : ''}`).join('')
-        : '<tr><td colspan="${nCol}" style="color:var(--muted); padding:10px;">Sin pedidos con ese filtro.</td></tr>'}
+        : `<tr><td colspan="${nCol}" style="color:var(--muted); padding:10px;">Sin pedidos con ese filtro.</td></tr>`}
     </table></div>
     ${sinPedido.length ? `<p style="font-size:11px; color:var(--muted); margin-top:10px;">Hay ${sinPedido.length} anticipo(s) que sobran después de cubrir los pedidos de su cliente (saldo a favor).</p>` : ''}
-    <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente desde 15 días antes del pedido; si el cliente tiene varios pedidos pendientes, los pagos llenan primero el más antiguo.</p>`;
+    <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente (Punto de Venta y Cuentas por Cobrar) desde 15 días antes del pedido; si la descripción del anticipo trae el folio del pedido va directo a ese pedido; si no, con varios pedidos del cliente los pagos llenan primero el más antiguo. Factura / remisión: documentos de Ventas ligados al pedido.</p>`;
 }
 
 function excelPedidosPagos() {
   if (!PPAG.r || typeof XLSX === 'undefined') return;
-  const [tPed, tPag, tOc] = PPAG.r.tablas;
+  const [tPed, tPag, tOc, tFac] = PPAG.r.tablas;
   const hoja = (t) => XLSX.utils.json_to_sheet(t.filas.map(f => Object.fromEntries(t.columnas.map(c => [c.titulo, f[c.clave]]))));
   const libro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(libro, hoja(tPed), 'Pedidos');
   XLSX.utils.book_append_sheet(libro, hoja(tPag), 'Pagos');
   XLSX.utils.book_append_sheet(libro, hoja(tOc), 'Ordenes de compra');
+  if (tFac) XLSX.utils.book_append_sheet(libro, hoja(tFac), 'Facturas y remisiones');
   XLSX.writeFile(libro, `pedidos_pagos_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 

@@ -660,7 +660,8 @@ def _c_pedidos_pagos(cfg, p):
     ini, fin, et = rango_periodo(p.get("periodo"), "todo")
     suc = str(p.get("sucursal_venta") or "").strip()
     todas = suc in ("", "todas")
-    r = mpp.reporte(cfg, None if todas else int(suc), ini, fin)
+    solo_pend = str(p.get("estado") or "pendientes").strip() != "todos"
+    r = mpp.reporte(cfg, None if todas else int(suc), ini, fin, solo_pendientes=solo_pend)
     ped = r["pedidos"]
     total = round(sum(x["total"] for x in ped), 2)
     pagado = round(sum(x["pagado"] for x in ped), 2)
@@ -671,8 +672,9 @@ def _c_pedidos_pagos(cfg, p):
         except Exception:
             pass
     filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "total": x["total"], "pagado": x["pagado"],
-              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"],
-              "sucursal": nombres_suc.get(x.get("sucursal_id"), "")} for x in ped]
+              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"], "facturacion": x["facturacion"],
+              "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), "")} for x in ped]
+    et = et if solo_pend else f"{et} · incluye pedidos ya surtidos"
     sub = f"Todas las sucursales · {et}" if todas else et
     if r.get("errores"):
         sub = f"{et} · Aviso: no se pudo leer " + ", ".join(r["errores"])
@@ -682,6 +684,8 @@ def _c_pedidos_pagos(cfg, p):
                         {"etiqueta": "Con abono parcial", "valor": sum(1 for x in ped if 0 < x["porcentaje"] < 100), "formato": "numero"},
                         {"etiqueta": "Sin pago", "valor": sum(1 for x in ped if x["pagado"] <= 0), "formato": "numero"},
                         {"etiqueta": "Con orden de compra", "valor": sum(1 for x in ped if x["tiene_oc"]), "formato": "numero"},
+                        {"etiqueta": "Con factura", "valor": sum(1 for x in ped if x["tiene_factura"]), "formato": "numero"},
+                        {"etiqueta": "Con remisión", "valor": sum(1 for x in ped if x["tiene_remision"]), "formato": "numero"},
                         {"etiqueta": "Total pedidos (con IVA)", "valor": total, "formato": "dinero"},
                         {"etiqueta": "Pagado", "valor": pagado, "formato": "dinero"},
                         {"etiqueta": "% pagado", "valor": round(pagado * 100 / total, 1) if total else 0, "formato": "porcentaje"}],
@@ -689,18 +693,24 @@ def _c_pedidos_pagos(cfg, p):
                                                            *([_col("sucursal", "Sucursal")] if todas else []),
                                                            _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
-                                                           _col("oc", "Orden de compra")],
+                                                           _col("oc", "Orden de compra"), _col("facturacion", "Factura / remisión"),
+                                                           *([] if solo_pend else [_col("estatus", "Estatus")])],
                         "filas": filas},
-                       {"titulo": "Pagos (anticipos en Punto de Venta)", "columnas": [_col("pedido", "Pedido"), _col("cliente", "Cliente"),
-                                                                                      _col("ticket", "Ticket"), _col("fecha", "Fecha", "fecha"),
-                                                                                      _col("forma", "Forma de cobro"),
+                       {"titulo": "Pagos (anticipos en Punto de Venta y Cuentas por Cobrar)", "columnas": [_col("pedido", "Pedido"), _col("cliente", "Cliente"),
+                                                                                      _col("origen", "Origen"),
+                                                                                      _col("ticket", "Ticket / cobro"), _col("fecha", "Fecha", "fecha"),
+                                                                                      _col("forma", "Forma de cobro / concepto"),
                                                                                       _col("aplicado", "Aplicado", "dinero")],
                         "filas": [{**x, "fecha": _iso(x["fecha"])} for x in r["pagos"]]},
                        {"titulo": "Órdenes de compra encontradas", "columnas": [_col("pedido", "Pedido"), _col("oc", "Orden de compra"),
                                                                                _col("fecha", "Fecha", "fecha"), _col("estatus", "Estatus"),
                                                                                _col("proveedor", "Proveedor")],
                         "filas": [{"pedido": x["folio"], "oc": o["folio"], "fecha": _iso(o["fecha"]), "estatus": o["estatus"], "proveedor": o["proveedor"]}
-                                  for x in ped for o in x["ordenes_compra"]]}]}
+                                  for x in ped for o in x["ordenes_compra"]]},
+                       {"titulo": "Facturas y remisiones", "columnas": [_col("pedido", "Pedido"), _col("tipo", "Tipo"), _col("folio", "Folio"),
+                                                                        _col("fecha", "Fecha", "fecha"), _col("total", "Total", "dinero")],
+                        "filas": [{"pedido": x["folio"], "tipo": f["tipo"], "folio": f["folio"], "fecha": _iso(f["fecha"]), "total": f["total"]}
+                                  for x in ped for f in x["facturas"]]}]}
 
 
 # Consultas que ve el CEO en la app (Dirección → Consultas)
@@ -721,10 +731,11 @@ CONSULTAS = [
      "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta", "etiqueta": "Sucursal", "requerido": True},
                     {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_pedidos},
-    {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado y orden de compra", "icono": "pedidos",
-     "descripcion": "Cuánto lleva pagado cada pedido pendiente (anticipos del cliente) y si ya tiene orden de compra.",
+    {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado, orden de compra y factura", "icono": "pedidos",
+     "descripcion": "Cuánto lleva pagado cada pedido (anticipos en Punto de Venta y en Cuentas por Cobrar), si ya tiene orden de compra y si ya tiene factura o remisión.",
      "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta_todas", "etiqueta": "Sucursal", "requerido": True,
                      "defecto": "todas"},
+                    {"clave": "estado", "tipo": "estado_pedido", "etiqueta": "Pedidos", "defecto": "pendientes"},
                     {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_pedidos_pagos},
     {"clave": "descuentos", "titulo": "Descuentos otorgados", "icono": "descuento",
@@ -772,6 +783,9 @@ def opciones(tipo: str, cfg: dict) -> list:
         return [{"valor": str(s["sucursal_id"]), "etiqueta": s["nombre"]} for s in microsip.listar_sucursales_venta(cfg)]
     if tipo == "sucursal_venta_todas":
         return [{"valor": "todas", "etiqueta": "Todas las sucursales"}] + opciones("sucursal_venta", cfg)
+    if tipo == "estado_pedido":
+        return [{"valor": "pendientes", "etiqueta": "Solo pendientes"},
+                {"valor": "todos", "etiqueta": "Todos (incluye ya facturados / remisionados)"}]
     if tipo == "almacen":
         return [{"valor": str(a["almacen_id"]), "etiqueta": a["nombre"]} for a in microsip.listar_almacenes(cfg)]
     raise KeyError(tipo)
