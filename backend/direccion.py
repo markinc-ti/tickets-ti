@@ -646,13 +646,22 @@ def _c_pedidos_pagos(cfg, p):
     """Pedidos pendientes con lo pagado (anticipos del cliente en Punto de Venta) y su orden de compra."""
     import microsip_pedidos_pagos as mpp
     ini, fin, et = rango_periodo(p.get("periodo"), "todo")
-    r = mpp.reporte(cfg, int(p["sucursal_venta"]), ini, fin)
+    suc = str(p.get("sucursal_venta") or "").strip()
+    todas = suc in ("", "todas")
+    r = mpp.reporte(cfg, None if todas else int(suc), ini, fin)
     ped = r["pedidos"]
     total = round(sum(x["total"] for x in ped), 2)
     pagado = round(sum(x["pagado"] for x in ped), 2)
+    nombres_suc = {}
+    if todas:
+        try:
+            nombres_suc = {s["sucursal_id"]: s["nombre"] for s in microsip.listar_sucursales_venta(cfg)}
+        except Exception:
+            pass
     filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "total": x["total"], "pagado": x["pagado"],
-              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"]} for x in ped]
-    sub = et
+              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"],
+              "sucursal": nombres_suc.get(x.get("sucursal_id"), "")} for x in ped]
+    sub = f"Todas las sucursales · {et}" if todas else et
     if r.get("errores"):
         sub = f"{et} · Aviso: no se pudo leer " + ", ".join(r["errores"])
     return {"subtitulo": sub,
@@ -665,6 +674,7 @@ def _c_pedidos_pagos(cfg, p):
                         {"etiqueta": "Pagado", "valor": pagado, "formato": "dinero"},
                         {"etiqueta": "% pagado", "valor": round(pagado * 100 / total, 1) if total else 0, "formato": "porcentaje"}],
             "tablas": [{"titulo": "Pedidos", "columnas": [_col("folio", "Pedido"), _col("fecha", "Fecha", "fecha"), _col("cliente", "Cliente"),
+                                                           *([_col("sucursal", "Sucursal")] if todas else []),
                                                            _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
                                                            _col("oc", "Orden de compra")],
@@ -701,7 +711,8 @@ CONSULTAS = [
                      "permite_rango": True}], "fn": _c_pedidos},
     {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado y orden de compra", "icono": "pedidos",
      "descripcion": "Cuánto lleva pagado cada pedido pendiente (anticipos del cliente) y si ya tiene orden de compra.",
-     "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta", "etiqueta": "Sucursal", "requerido": True},
+     "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta_todas", "etiqueta": "Sucursal", "requerido": True,
+                     "defecto": "todas"},
                     {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_pedidos_pagos},
     {"clave": "descuentos", "titulo": "Descuentos otorgados", "icono": "descuento",
@@ -745,6 +756,8 @@ def opciones(tipo: str, cfg: dict) -> list:
         return [{"valor": v, "etiqueta": e} for v, e in PERIODOS]
     if tipo == "sucursal_venta":
         return [{"valor": str(s["sucursal_id"]), "etiqueta": s["nombre"]} for s in microsip.listar_sucursales_venta(cfg)]
+    if tipo == "sucursal_venta_todas":
+        return [{"valor": "todas", "etiqueta": "Todas las sucursales"}] + opciones("sucursal_venta", cfg)
     if tipo == "almacen":
         return [{"valor": str(a["almacen_id"]), "etiqueta": a["nombre"]} for a in microsip.listar_almacenes(cfg)]
     raise KeyError(tipo)

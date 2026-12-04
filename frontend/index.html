@@ -3861,9 +3861,8 @@ async function abrirPedidosPagosDashboard() {
   try {
     if (!PEDIDOS_PEND_SUCURSALES_CACHE) PEDIDOS_PEND_SUCURSALES_CACHE = (await api('/api/dashboard/sucursales-venta')).sucursales;
     const sel = document.getElementById('ppagSucursal');
-    if (!PEDIDOS_PEND_SUCURSALES_CACHE.length) { sel.innerHTML = '<option value="">— sin sucursales —</option>'; return; }
-    const elegida = PEDIDOS_PEND_SUCURSAL_SELECCIONADA ?? PEDIDOS_PEND_SUCURSALES_CACHE[0].sucursal_id;
-    sel.innerHTML = PEDIDOS_PEND_SUCURSALES_CACHE.map(s => `<option value="${s.sucursal_id}" ${s.sucursal_id === elegida ? 'selected' : ''}>${escapeHtml(s.nombre)}</option>`).join('');
+    sel.innerHTML = '<option value="todas" selected>— Todas las sucursales —</option>' +
+      PEDIDOS_PEND_SUCURSALES_CACHE.map(s => `<option value="${s.sucursal_id}">${escapeHtml(s.nombre)}</option>`).join('');
     await cargarPedidosPagos();
   } catch (e) {
     document.getElementById('ppagContenido').innerHTML = `<p style="font-size:12px; color:var(--copper);">${escapeHtml(e.message)}</p>`;
@@ -3899,7 +3898,7 @@ function pintarPedidosPagos() {
   const filtro = document.getElementById('ppagFiltro').value;
   const q = (document.getElementById('ppagBuscar').value || '').trim().toUpperCase();
   const filas = tPed.filas.filter(x => {
-    if (q && !(`${x.folio} ${x.cliente}`.toUpperCase().includes(q))) return false;
+    if (q && !(`${x.folio} ${x.cliente} ${x.sucursal || ''}`.toUpperCase().includes(q))) return false;
     if (filtro === '100') return x.porcentaje >= 100;
     if (filtro === 'parcial') return x.porcentaje > 0 && x.porcentaje < 100;
     if (filtro === 'cero') return !x.pagado;
@@ -3912,7 +3911,7 @@ function pintarPedidosPagos() {
   const detalle = (folio) => {
     const pagos = tPag.filas.filter(p => p.pedido === folio);
     const ocs = tOc.filas.filter(o => o.pedido === folio);
-    return `<tr><td colspan="7" style="background:var(--bg-2, rgba(0,0,0,.03)); font-size:12px; padding:8px 12px;">
+    return `<tr><td colspan="${tPed.columnas.some(c => c.clave === 'sucursal') ? 8 : 7}" style="background:var(--bg-2, rgba(0,0,0,.03)); font-size:12px; padding:8px 12px;">
       <b>Pagos aplicados</b>${pagos.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Ticket</th><th align="left">Fecha</th><th align="left">Forma</th><th align="right">Aplicado</th></tr>
         ${pagos.map(p => `<tr><td>${escapeHtml(p.ticket)}</td><td>${_ppagFecha(p.fecha)}</td><td>${escapeHtml(p.forma)}</td><td align="right">${_ppagDinero(p.aplicado)}${p.importe > p.aplicado + 0.01 ? ` <span style="color:var(--muted);">(de ${_ppagDinero(p.importe)})</span>` : ''}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin:4px 0 8px;">Sin anticipos encontrados.</div>'}
@@ -3921,6 +3920,8 @@ function pintarPedidosPagos() {
         : '<div style="color:var(--muted); margin-top:4px;">Ninguna orden de compra menciona este folio en su descripción.</div>'}
     </td></tr>`;
   };
+  const verSuc = tPed.columnas.some(c => c.clave === 'sucursal');
+  const nCol = verSuc ? 8 : 7;
   const sinPedido = tPag.filas.filter(p => p.pedido.startsWith('Sin pedido'));
   cont.innerHTML = `
     ${r.subtitulo && r.subtitulo.includes('Aviso') ? `<p style="font-size:12px; color:var(--copper);">${escapeHtml(r.subtitulo)}</p>` : ''}
@@ -3933,10 +3934,10 @@ function pintarPedidosPagos() {
       <button class="secondary" style="font-size:11px; padding:5px 10px;" onclick="excelPedidosPagos()">⬇️ Excel</button>
     </div>
     <div style="overflow-x:auto;"><table style="width:100%; font-size:12px; border-collapse:collapse;">
-      <tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Pedido</th><th>Fecha</th><th>Cliente</th><th align="right">Total c/IVA</th><th align="right">Pagado</th><th style="min-width:110px;">% pagado</th><th>Orden de compra</th></tr>
+      <tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Pedido</th><th>Fecha</th><th>Cliente</th>${verSuc ? '<th>Sucursal</th>' : ''}<th align="right">Total c/IVA</th><th align="right">Pagado</th><th style="min-width:110px;">% pagado</th><th>Orden de compra</th></tr>
       ${filas.length ? filas.map(x => `
         <tr style="border-bottom:1px solid var(--border); cursor:pointer;" onclick="verPagosPedido('${escapeHtml(x.folio)}')">
-          <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}</td>
+          <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}</td>${verSuc ? `<td>${escapeHtml(x.sucursal || '')}</td>` : ''}
           <td align="right">${_ppagDinero(x.total)}</td><td align="right">${_ppagDinero(x.pagado)}</td>
           <td><div style="display:flex; align-items:center; gap:6px;"><div style="flex:1; height:7px; background:rgba(127,127,127,.2); border-radius:4px;">
             <div style="width:${Math.min(100, x.porcentaje)}%; height:7px; border-radius:4px; background:${color(x.porcentaje)};"></div></div>
@@ -3944,7 +3945,7 @@ function pintarPedidosPagos() {
             ${x.saldo > 0 ? `<div style="font-size:10px; color:var(--muted);">Falta ${_ppagDinero(x.saldo)}</div>` : ''}</td>
           <td>${x.oc === 'Sin OC' ? '<span style="color:var(--muted);">Sin OC</span>' : `✅ ${escapeHtml(x.oc)}`}</td>
         </tr>${PPAG.abierto === x.folio ? detalle(x.folio) : ''}`).join('')
-        : '<tr><td colspan="7" style="color:var(--muted); padding:10px;">Sin pedidos con ese filtro.</td></tr>'}
+        : '<tr><td colspan="${nCol}" style="color:var(--muted); padding:10px;">Sin pedidos con ese filtro.</td></tr>'}
     </table></div>
     ${sinPedido.length ? `<p style="font-size:11px; color:var(--muted); margin-top:10px;">Hay ${sinPedido.length} anticipo(s) que sobran después de cubrir los pedidos de su cliente (saldo a favor).</p>` : ''}
     <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente desde 15 días antes del pedido; si el cliente tiene varios pedidos pendientes, los pagos llenan primero el más antiguo.</p>`;
