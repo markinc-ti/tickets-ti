@@ -17218,6 +17218,57 @@ def agregar_catalogo_soporte(empresa_id, tipo, nombre, usuario_id):
     return nombre
 
 
+CAUSAS_SOPORTE_BASE = ["Mala calidad del material", "Baja calidad", "Equipo o piezas defectuosas", "Métodos de envío", "Otro"]
+
+
+def causas_soporte(empresa_id):
+    """'El problema fue por' (apartado interno): lista de la empresa, que el administrador edita.
+    La primera vez se llena con las de siempre (y queda la marca 'causa_inicial' para no volverlas a poner)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, tipo, nombre FROM soporte_catalogos WHERE empresa_id = %s AND tipo IN ('causa', 'causa_inicial') ORDER BY id",
+                (empresa_id,))
+    filas = cur.fetchall()
+    if not any(f["tipo"] == "causa_inicial" for f in filas):
+        now = ahora().isoformat(timespec="seconds")
+        for n in ["(lista inicial)"]:
+            cur.execute("""INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'causa_inicial', %s, %s)
+                           ON CONFLICT DO NOTHING""", (empresa_id, n, now))
+        for n in CAUSAS_SOPORTE_BASE:
+            cur.execute("""INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'causa', %s, %s)
+                           ON CONFLICT DO NOTHING""", (empresa_id, n, now))
+        conn.commit()
+        cur.execute("SELECT id, tipo, nombre FROM soporte_catalogos WHERE empresa_id = %s AND tipo = 'causa' ORDER BY id", (empresa_id,))
+        filas = cur.fetchall()
+    cur.close(); conn.close()
+    return [f["nombre"] for f in filas if f["tipo"] == "causa"]
+
+
+def agregar_causa_soporte(empresa_id, nombre, usuario_id):
+    nombre = " ".join(str(nombre or "").split())[:150]
+    for x in causas_soporte(empresa_id):
+        if x.lower() == nombre.lower():
+            return causas_soporte(empresa_id)
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_por_id, creado_en) VALUES (%s, 'causa', %s, %s, %s)
+                   ON CONFLICT DO NOTHING""", (empresa_id, nombre, usuario_id, ahora().isoformat(timespec="seconds")))
+    conn.commit()
+    cur.close(); conn.close()
+    return causas_soporte(empresa_id)
+
+
+def quitar_causa_soporte(empresa_id, nombre):
+    """Ya no sale para elegir; los reportes que la tenían la conservan."""
+    causas_soporte(empresa_id)
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM soporte_catalogos WHERE empresa_id = %s AND tipo = 'causa' AND LOWER(nombre) = LOWER(%s)", (empresa_id, nombre))
+    conn.commit()
+    cur.close(); conn.close()
+    return causas_soporte(empresa_id)
+
+
 def es_firma_direccion_soporte(usuario_id):
     conn = get_connection()
     cur = conn.cursor()

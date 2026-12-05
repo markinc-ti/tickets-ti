@@ -18005,7 +18005,13 @@ def _limpiar_soporte(datos: dict):
                 monto = 0
             if concepto or monto:
                 costos.append({"concepto": concepto[:200], "monto": monto})
-        causas = [c for c in (i.get("causas") or []) if c in CAUSAS_SOPORTE]
+        # Selección múltiple de la lista que edita el administrador (se guardan tal cual; si luego quitan una
+        # opción de la lista, los reportes que ya la tenían la conservan).
+        vistas, causas = set(), []
+        for c in (i.get("causas") or [])[:20]:
+            c = " ".join(str(c or "").split())[:150]
+            if c and c.lower() not in vistas:
+                vistas.add(c.lower()); causas.append(c)
         datos["interno"] = {
             "causas": causas, "causa_otro": str(i.get("causa_otro") or "").strip()[:300] or None,
             "causa_falla": str(i.get("causa_falla") or "").strip()[:3000] or None,
@@ -18033,7 +18039,7 @@ def api_soporte_lista(estado: Optional[str] = None, q: Optional[str] = None, des
         r["estado_nombre"] = db.ESTADOS_SOPORTE.get(r["estado"], r["estado"])
         r["costo_total"] = (r.pop("interno", None) or {}).get("costo_total")
     return {"reportes": reportes, "estados": db.ESTADOS_SOPORTE, "tipos": db.TIPOS_SERVICIO_SOPORTE,
-            "causas": CAUSAS_SOPORTE, "tipos_paqueteria": TIPOS_PAQUETERIA_SOPORTE,
+            "causas": db.causas_soporte(usuario["empresa_id"]), "tipos_paqueteria": TIPOS_PAQUETERIA_SOPORTE,
             "paqueterias": PAQUETERIAS_SOPORTE, "sugerencias": db.sugerencias_soporte(usuario["empresa_id"]),
             "listas": db.listar_catalogos_soporte(usuario["empresa_id"]), "veredictos": VEREDICTOS_SOPORTE, "marcas": MARCAS_SOPORTE}
 
@@ -18192,6 +18198,28 @@ def api_soporte_catalogo_agregar(payload: CatalogoSoporteIn, usuario: dict = Dep
         raise HTTPException(status_code=400, detail="Lista desconocida")
     nombre = db.agregar_catalogo_soporte(usuario["empresa_id"], payload.tipo, payload.nombre, usuario["id"])
     return {"nombre": nombre, "listas": db.listar_catalogos_soporte(usuario["empresa_id"])}
+
+
+class CausaSoporteIn(BaseModel):
+    nombre: str = Field(min_length=2, max_length=150)
+
+
+def _solo_admin_soporte(usuario):
+    if usuario.get("rol") not in ("admin", "master"):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede cambiar la lista de problemas.")
+
+
+@app.post("/api/soporte/causas")
+def api_soporte_causa_agregar(payload: CausaSoporteIn, usuario: dict = Depends(requiere_acceso_soporte)):
+    """Apartado interno → "El problema fue por": el administrador agrega una opción."""
+    _solo_admin_soporte(usuario)
+    return {"causas": db.agregar_causa_soporte(usuario["empresa_id"], payload.nombre, usuario["id"])}
+
+
+@app.delete("/api/soporte/causas")
+def api_soporte_causa_quitar(nombre: str, usuario: dict = Depends(requiere_acceso_soporte)):
+    _solo_admin_soporte(usuario)
+    return {"causas": db.quitar_causa_soporte(usuario["empresa_id"], nombre)}
 
 
 @app.post("/api/soporte/leer-serie")

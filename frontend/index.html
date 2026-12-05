@@ -25745,10 +25745,9 @@ function pintarReporteSoporte() {
     `, ['enviado', 'instalado'].includes(r.estado)) : ''}
 
     ${seccionColapsable('sop_interno', '🔒 Apartado interno (solo la empresa — no sale en ningún documento)', `
-      <label style="font-size:12px; font-weight:700;">El problema fue por:</label>
-      <div style="display:flex; flex-wrap:wrap; gap:6px 16px; margin:6px 0 10px;">
-        ${(cat.causas || []).map(c => `<label style="font-size:13px;"><input style="width:auto;" type="checkbox" class="si_causa" value="${escapeHtml(c)}" ${(i.causas || []).includes(c) ? 'checked' : ''} /> ${escapeHtml(c)}</label>`).join('')}
-      </div>
+      <div style="display:flex; align-items:center; gap:8px;"><label style="font-size:12px; font-weight:700;">El problema fue por: <span style="font-weight:400; color:var(--muted);">(puedes marcar varias)</span></label>
+        ${['admin', 'master'].includes(SESION.usuario.rol) && !cerrado ? `<button type="button" class="secondary" title="Agregar o quitar problemas de la lista" style="padding:2px 10px; font-size:16px; font-weight:800;" onclick="sopEditarCausas()">+</button>` : ''}</div>
+      <div id="si_causas" style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 10px;">${_sopCausasHtml(cat.causas || [], i.causas || [])}</div>
       <div class="field"><label>Si es "Otro", ¿cuál?</label><input id="si_otro" value="${escapeHtml(i.causa_otro || '')}" /></div>
       <div class="field"><label>¿Qué causa la falla?</label><textarea id="si_falla" rows="3" placeholder="Causa raíz: lote, proveedor, pieza, instalación, transporte…">${escapeHtml(i.causa_falla || '')}</textarea></div>
       <div class="row-2">
@@ -25759,10 +25758,7 @@ function pintarReporteSoporte() {
         <div class="field"><label>Fecha de compra del equipo</label><input id="si_fcompra" type="date" value="${escapeHtml(i.fecha_compra || '')}" /></div>
         <div class="field"><label>Folio de fábrica</label><input id="si_ffab" value="${escapeHtml(i.folio_fabrica || '')}" /></div>
       </div>
-      <div class="row-2">
-        <div class="field"><label>Empresa de paquetería</label><input id="si_paqnom" list="si_l_paq" value="${escapeHtml(i.paqueteria_nombre || '')}" />${_datalist('si_l_paq', [...(cat.paqueterias || []), ...(sug.paqueteria_nombre || [])])}</div>
-        <div class="field"><label>Tipo de paquetería</label><select id="si_paqtipo"><option value="">—</option>${(cat.tipos_paqueteria || []).map(t => `<option ${i.paqueteria_tipo === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}</select></div>
-      </div>
+      <div class="field"><label>Empresa de paquetería</label><input id="si_paqnom" list="si_l_paq" value="${escapeHtml(i.paqueteria_nombre || '')}" />${_datalist('si_l_paq', [...(cat.paqueterias || []), ...(sug.paqueteria_nombre || [])])}</div>
       <div class="field"><label>Guía</label><div style="font-size:13px; padding:6px 0;">${i.guia ? escapeHtml(i.guia) : '—'} <span style="font-size:11px; color:var(--muted);">(se captura en Envío del diagnóstico; el cliente la ve)</span></div></div>
       <label style="font-size:12px; font-weight:700;">Costos que le salieron a la empresa</label>
       <table class="users" style="font-size:12px;"><thead><tr><th>Concepto</th><th style="width:140px;">Monto</th><th></th></tr></thead>
@@ -25771,7 +25767,9 @@ function pintarReporteSoporte() {
           <td><input class="ct_monto" type="number" min="0" step="0.01" value="${escapeHtml(c.monto ?? '')}" oninput="totalCostosSoporte()" /></td>
           <td><button class="secondary" style="padding:2px 6px;" onclick="this.closest('tr').remove(); totalCostosSoporte();">✕</button></td></tr>`).join('')}</tbody>
         <tfoot><tr><td style="text-align:right; font-weight:800;">Total</td><td id="si_total" style="font-weight:800;">${fmtPesos(i.costo_total || 0)}</td><td></td></tr></tfoot></table>
-      <button class="secondary" style="font-size:12px; margin:4px 0 10px;" onclick="agregarFilaSoporte('si_costos')">+ Costo</button>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin:4px 0 10px;">
+        <button class="secondary" style="font-size:12px;" onclick="agregarFilaSoporte('si_costos')">+ Costo</button>
+        ${cerrado ? '' : '<button class="primary" style="font-size:12px;" onclick="guardarInternoSoporte(this)">💾 Guardar costos</button>'}</div>
       <div class="field"><label>Notas internas</label><textarea id="si_notas" rows="2">${escapeHtml(i.notas || '')}</textarea></div>
       ${cerrado ? '' : '<button class="secondary" onclick="guardarInternoSoporte(this)">🔒 Guardar apartado interno</button>'}
     `, false)}
@@ -25940,14 +25938,75 @@ async function enviarResolucionSoporte(btn) {
 
 function _cuerpoInternoSoporte() {
   return {
-    causas: [...document.querySelectorAll('.si_causa:checked')].map(x => x.value),
+    causas: [...document.querySelectorAll('.si_causa.on')].map(x => x.dataset.v),
     causa_otro: document.getElementById('si_otro').value.trim(), causa_falla: document.getElementById('si_falla').value.trim(),
     distribuidor: document.getElementById('si_dist').value.trim(),
     fecha_compra: document.getElementById('si_fcompra').value, folio_fabrica: document.getElementById('si_ffab').value.trim(), metodo_envio: document.getElementById('si_metodo').value.trim(),
-    paqueteria_nombre: document.getElementById('si_paqnom').value.trim(), paqueteria_tipo: document.getElementById('si_paqtipo').value,
+    paqueteria_nombre: document.getElementById('si_paqnom').value.trim(), paqueteria_tipo: ((SOP.actual || {}).interno || {}).paqueteria_tipo || null,
     guia: (document.getElementById('sd_guia') || {}).value?.trim() ?? ((SOP.actual || {}).interno || {}).guia ?? '', notas: document.getElementById('si_notas').value.trim(),
     costos: [...document.querySelectorAll('#si_costos tr')].map(tr => ({ concepto: tr.querySelector('.ct_conc').value.trim(), monto: tr.querySelector('.ct_monto').value })),
   };
+}
+
+// "El problema fue por": botones que se prenden/apagan (varios a la vez). Las que ya tenía el reporte se conservan aunque
+// el administrador las haya quitado de la lista.
+function _sopCausasHtml(lista, marcadas) {
+  const todas = [...lista, ...marcadas.filter(m => !lista.some(x => x.toLowerCase() === m.toLowerCase()))];
+  return todas.map(c => {
+    const on = marcadas.some(m => m.toLowerCase() === c.toLowerCase());
+    return `<button type="button" class="si_causa ${on ? 'on' : ''}" data-v="${escapeHtml(c)}" onclick="sopToggleCausa(this)"
+      style="font-size:12px; padding:6px 10px; border-radius:16px; border:1px solid ${on ? '#2E9E6B' : 'rgba(155,157,159,.45)'}; background:${on ? 'rgba(46,158,107,.22)' : 'transparent'}; color:var(--text); cursor:pointer;">${on ? '✔ ' : ''}${escapeHtml(c)}</button>`;
+  }).join('') || '<span style="font-size:12px; color:var(--muted);">— la lista está vacía —</span>';
+}
+function sopToggleCausa(b) {
+  if (SOP.actual && SOP.actual.estado === 'cerrado') return;
+  b.classList.toggle('on');
+  const on = b.classList.contains('on');
+  b.style.borderColor = on ? '#2E9E6B' : 'rgba(155,157,159,.45)';
+  b.style.background = on ? 'rgba(46,158,107,.22)' : 'transparent';
+  b.textContent = (on ? '✔ ' : '') + b.dataset.v;
+  b.dispatchEvent(new Event('change', { bubbles: true }));  // dispara el autoguardado
+}
+// Ventana del administrador: agregar o quitar problemas de la lista (no se pierde lo marcado en el reporte).
+function sopEditarCausas() {
+  document.getElementById('sop_mini')?.remove();
+  const capa = document.createElement('div');
+  capa.id = 'sop_mini';
+  capa.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  const pintar = (msg) => {
+    const lst = (SOP.catalogos || {}).causas || [];
+    capa.innerHTML = `<div class="cv-caja" style="background:var(--card, #1d1f21); max-width:420px; width:100%; padding:16px; max-height:85vh; overflow:auto;">
+      <h3 style="margin:0 0 4px;">⚙️ Problemas ("El problema fue por")</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">Quitar uno solo lo saca de la lista; los reportes que ya lo tenían lo conservan.</p>
+      ${lst.map(c => `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px dashed var(--line);">
+        <span style="font-size:13px;">${escapeHtml(c)}</span>
+        <button class="secondary" style="font-size:11px; padding:3px 8px; color:#D8192F;" data-q="${escapeHtml(c)}">Quitar</button></div>`).join('') || '<p style="font-size:12px; color:var(--muted);">Sin opciones.</p>'}
+      <div style="display:flex; gap:6px; margin-top:12px;"><input id="sop_causa_txt" placeholder="Nuevo problema" maxlength="150" style="flex:1;" />
+        <button class="primary" id="sop_causa_add">Agregar</button></div>
+      <div class="error-msg">${msg ? escapeHtml(msg) : ''}</div>
+      <button class="secondary" style="width:100%; margin-top:10px;" id="sop_causa_ok">Listo</button></div>`;
+    const usar = (causas) => {
+      SOP.catalogos = { ...(SOP.catalogos || {}), causas };
+      const marcadas = [...document.querySelectorAll('.si_causa.on')].map(x => x.dataset.v);
+      const cont = document.getElementById('si_causas');
+      if (cont) cont.innerHTML = _sopCausasHtml(causas, marcadas);
+      pintar();
+    };
+    capa.querySelectorAll('[data-q]').forEach(b => b.onclick = async () => {
+      if (!confirm(`¿Quitar "${b.dataset.q}" de la lista?`)) return;
+      try { usar((await api(`/api/soporte/causas?nombre=${encodeURIComponent(b.dataset.q)}`, { method: 'DELETE' })).causas); } catch (e) { pintar(e.message); }
+    });
+    const agregar = async () => {
+      const nombre = document.getElementById('sop_causa_txt').value.trim();
+      if (nombre.length < 2) { pintar('Escribe el problema.'); return; }
+      try { usar((await api('/api/soporte/causas', { method: 'POST', body: JSON.stringify({ nombre }) })).causas); } catch (e) { pintar(e.message); }
+    };
+    document.getElementById('sop_causa_add').onclick = agregar;
+    document.getElementById('sop_causa_txt').addEventListener('keydown', (e) => { if (e.key === 'Enter') agregar(); });
+    document.getElementById('sop_causa_ok').onclick = () => capa.remove();
+  };
+  document.body.appendChild(capa);
+  pintar();
 }
 
 function guardarInternoSoporte(btn) {
