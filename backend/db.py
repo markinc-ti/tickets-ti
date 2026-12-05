@@ -2905,6 +2905,21 @@ A nombre de Productos Dentales Mark Inc S. de R.L. de C.V.'
         );
         CREATE INDEX IF NOT EXISTS idx_cotizacion_colores_empresa ON cotizacion_colores(empresa_id, orden);
 
+        -- Posponer entrega de pedidos (pedidos_posponer.py)
+        CREATE TABLE IF NOT EXISTS pedido_entrega_posposiciones (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            docto_ve_id INTEGER NOT NULL,
+            folio TEXT,
+            fecha_anterior TEXT,
+            fecha_nueva TEXT NOT NULL,
+            motivo TEXT NOT NULL,
+            usuario_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            usuario_nombre TEXT,
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pedido_posp_empresa ON pedido_entrega_posposiciones(empresa_id, docto_ve_id);
+
         CREATE TABLE IF NOT EXISTS videos_subidos (
             id SERIAL PRIMARY KEY,
             empresa_id INTEGER NOT NULL REFERENCES empresas(id),

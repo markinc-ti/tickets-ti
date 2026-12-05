@@ -32,6 +32,7 @@ import rh_formato_pdf
 import rh_ausencias
 import sgc
 import cotizacion_colores
+import pedidos_posponer
 import calendario_laboral
 import pdfs_equipos
 import pdfs_cotizaciones
@@ -1314,14 +1315,38 @@ def api_direccion_opciones(tipo: str, usuario: dict = Depends(requiere_dashboard
 @app.get("/api/direccion/consultas/{clave}")
 def api_direccion_ejecutar(clave: str, request: Request, usuario: dict = Depends(requiere_dashboard)):
     config = _config_microsip_o_error(usuario)
+    params = dict(request.query_params)
+    if clave == "pedidos_pagos":
+        try:
+            params["_pospuestas"] = pedidos_posponer.por_pedido(usuario["empresa_id"])
+        except Exception:
+            params["_pospuestas"] = {}
     try:
-        return direccion.ejecutar(clave, config, dict(request.query_params))
+        return direccion.ejecutar(clave, config, params)
     except KeyError:
         raise HTTPException(status_code=404, detail="Esa consulta ya no existe")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+
+
+class PosponerEntregaIn(BaseModel):
+    docto_ve_id: int
+    folio: str = ""
+    fecha_anterior: Optional[str] = None
+    fecha_nueva: str
+    motivo: str
+
+
+@app.post("/api/direccion/pedidos/posponer-entrega")
+def api_posponer_entrega(datos: PosponerEntregaIn, usuario: dict = Depends(requiere_dashboard)):
+    """Mueve la fecha de entrega de un pedido con su motivo (se guarda en tickets-ti, no en Microsip)."""
+    try:
+        return pedidos_posponer.guardar(usuario["empresa_id"], usuario, datos.docto_ve_id, datos.folio,
+                                        datos.fecha_anterior, datos.fecha_nueva, datos.motivo)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 # ---- Unidades dentales vendidas (Dashboard → tarjeta, y Dirección → Consultas en la app) ----

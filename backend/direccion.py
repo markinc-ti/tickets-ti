@@ -661,7 +661,7 @@ def _c_pedidos_pagos(cfg, p):
     suc = str(p.get("sucursal_venta") or "").strip()
     todas = suc in ("", "todas")
     solo_pend = str(p.get("estado") or "pendientes").strip() != "todos"
-    r = mpp.reporte(cfg, None if todas else int(suc), ini, fin, solo_pendientes=solo_pend)
+    r = mpp.reporte(cfg, None if todas else int(suc), ini, fin, solo_pendientes=solo_pend, pospuestas=p.get("_pospuestas"))
     ped = r["pedidos"]
     total = round(sum(x["total"] for x in ped), 2)
     pagado = round(sum(x["pagado"] for x in ped), 2)
@@ -675,13 +675,16 @@ def _c_pedidos_pagos(cfg, p):
               "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"], "facturacion": x["facturacion"],
               "semaforo": x["semaforo"], "prioridad": x["prioridad"], "entrega": x["entrega"], "fecha_entrega": _iso(x["fecha_entrega"]),
               "dias_habiles": x["dias_habiles"], "urgente_sin_oc": x["urgente_sin_oc"],
+              "docto_ve_id": x["docto_ve_id"], "pospuesta": x["pospuesta"], "posposiciones": x["posposiciones"],
+              "fecha_entrega_microsip": _iso(x["fecha_entrega_microsip"]),
               "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), "")} for x in ped]
     et = et if solo_pend else f"{et} · incluye pedidos ya surtidos"
     # Lo más urgente arriba: urgentes sin OC, urgentes con OC, próximos… y por días hábiles que faltan.
     filas.sort(key=lambda f: (f["prioridad"], not f["urgente_sin_oc"], f["dias_habiles"] if f["dias_habiles"] is not None else 99999))
     sub = f"Todas las sucursales · {et}" if todas else et
-    if not r.get("campo_entrega") and ped:
-        sub += " · Aviso: no encontré la fecha de entrega en los datos particulares del pedido"
+    if "→ entrega" not in (r.get("campo_entrega") or "") and ped:
+        sub += " · Aviso: no encontré la fecha de entrega en los datos particulares del pedido" + (
+            f" ({r['campo_entrega']})" if r.get("campo_entrega") else "")
     if r.get("errores"):
         sub = f"{et} · Aviso: no se pudo leer " + ", ".join(r["errores"])
     return {"subtitulo": sub,
@@ -743,7 +746,7 @@ CONSULTAS = [
                     {"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_pedidos},
     {"clave": "pedidos_pagos", "titulo": "Pedidos: % pagado, orden de compra, factura y entrega", "icono": "pedidos",
-     "descripcion": "Cuánto lleva pagado cada pedido (anticipos en Punto de Venta y en Cuentas por Cobrar), si ya tiene orden de compra y factura o remisión, y semáforo por la fecha de entrega al cliente (urgente a 20 días hábiles o entrega inmediata).",
+     "descripcion": "Cuánto lleva pagado cada pedido (anticipos en Punto de Venta y en Cuentas por Cobrar), si ya tiene orden de compra y factura o remisión, y semáforo por la fecha de entrega al cliente (urgente a 20 días hábiles o entrega inmediata; usa «Fecha estimada de entrega» y «Entrega al doctor» de los datos particulares).",
      "parametros": [{"clave": "sucursal_venta", "tipo": "sucursal_venta_todas", "etiqueta": "Sucursal", "requerido": True,
                      "defecto": "todas"},
                     {"clave": "estado", "tipo": "estado_pedido", "etiqueta": "Pedidos", "defecto": "pendientes"},

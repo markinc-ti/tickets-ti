@@ -46,7 +46,7 @@ import microsip
 DIAS_ANTES = 15
 DIAS_URGENTE = 20      # días hábiles antes de la entrega en que ya debe existir la orden de compra
 DIAS_PROXIMA = 30
-_SEMAFORO = {1: "🔴 Urgente", 2: "🟡 Próxima", 3: "🟢 En tiempo", 4: "⚪ Sin fecha", 5: "✔ Surtido"}
+_SEMAFORO = {1: "🔴 Urgente", 2: "🟡 Próxima", 3: "🟢 En tiempo", 4: "⚪ Sin fecha", 5: "✔ Surtido", 6: "✔ Entregado"}
 IVA = 1.16
 _LOTE = 400
 _EST_PED = {"P": "Pendiente", "F": "Facturado", "R": "Remisionado", "S": "Surtido", "C": "Cancelado"}
@@ -293,12 +293,24 @@ def dias_habiles(desde: date, hasta: date) -> int:
     return signo * n
 
 
-_FECHA_TXT = [(re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})"), "dmy"), (re.compile(r"(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})"), "ymd")]
+_FECHA_TXT = [(re.compile(r"(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})"), "ymd"), (re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})"), "dmy")]
+_MESES = {"ENE": 1, "FEB": 2, "MAR": 3, "ABR": 4, "MAY": 5, "JUN": 6, "JUL": 7, "AGO": 8, "SEP": 9, "SET": 9, "OCT": 10,
+          "NOV": 11, "DIC": 12, "JAN": 1, "APR": 4, "AUG": 8, "DEC": 12}
+_FECHA_MES = re.compile(r"(\d{1,2})\s*[/.\- ]?\s*([A-Z]{3})[A-Z]*\.?\s*[/.\- ]?\s*(\d{2,4})")
 
 
 def _fecha_de_texto(txt):
+    """'15/12/2026', '2026-12-15', '25NOV2026', '25/nov./2026', '25-NOV-26' → date."""
+    t = _t(txt).upper()
+    m = _FECHA_MES.search(t)
+    if m and m.group(2) in _MESES:
+        y = int(m.group(3))
+        try:
+            return date(y + 2000 if y < 100 else y, _MESES[m.group(2)], int(m.group(1)))
+        except ValueError:
+            pass
     for rx, orden in _FECHA_TXT:
-        m = rx.search(txt)
+        m = rx.search(t)
         if not m:
             continue
         a, b, c = (int(x) for x in m.groups())
@@ -312,8 +324,37 @@ def _fecha_de_texto(txt):
     return None
 
 
+def _valor_fecha(v):
+    if isinstance(v, (date, datetime)):
+        return _d(v)
+    return _fecha_de_texto(v) if v not in (None, "") else None
+
+
+def _norm(txt):
+    return re.sub(r"[^A-Z]", "", _t(txt).upper().replace("Ó", "O").replace("Í", "I").replace("É", "E").replace("Á", "A"))
+
+
+def _clasificar_columna(nombre, descripcion):
+    """Qué es cada dato particular del pedido, por su nombre de columna o su etiqueta (RDB$DESCRIPTION).
+    Campos de Mark·Inc: (LOG) FECHA ESTIMADA DE ENTREGA = entrega al cliente; (LOG) ENTREGA AL DOCTOR = ya
+    se entregó; (COMPRAS) FOLIO ORDEN DE COMPRA / FECHA ORDEN DE COMPRA = OC capturada a mano.
+    (COMPRAS) ENTREGA FABRICA es la entrega del proveedor y no se usa para el semáforo."""
+    for n in (_norm(descripcion), _norm(nombre)):
+        if not n:
+            continue
+        if "ENTREG" in n and ("DOCTOR" in n or "DR" == n[-2:] or "REAL" in n):
+            return "entregado"
+        if "ENTREG" in n and ("ESTIMAD" in n or "CLIENT" in n):
+            return "entrega"
+        if "FOLIO" in n and ("ORDEN" in n or "OC" in n) and "COMPR" in n or n.endswith("FOLIOOC") or "FOLIOORDEN" in n:
+            return "folio_oc"
+        if "FECHA" in n and "ORDEN" in n and "COMPR" in n or "FECHAORDEN" in n:
+            return "fecha_oc"
+    return None
+
+
 def _entregas(cur, pedido_ids):
-    """({pedido_id: {"fecha": date|None, "inmediata": bool, "texto": str}}, "TABLA.COLUMNA" usada)."""
+    """({pedido_id: {fecha, inmediata, texto, entregado, folio_oc, fecha_oc}}, descripción de los campos usados)."""
     out = {}
     if not pedido_ids:
         return out, ""
@@ -323,31 +364,50 @@ def _entregas(cur, pedido_ids):
     tabla = next((t for t in tablas if t == "LIBRES_PED_VE"), None) or next((t for t in tablas if "PED" in t), None)
     if not tabla:
         return out, ""
-    cols = sorted((c for c in _cols(cur, tabla) if "ENTREGA" in c), key=lambda c: (0 if "FEC" in c else 1, c))
-    if not cols:
+    cur.execute("SELECT TRIM(RDB$FIELD_NAME), RDB$DESCRIPTION FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME = ? ORDER BY RDB$FIELD_POSITION",
+                (tabla,))
+    todas = [(n, _t(d)) for n, d in cur.fetchall() if n != "DOCTO_VE_ID"]
+    tipo = {n: _clasificar_columna(n, d) for n, d in todas}
+    if "entrega" not in tipo.values():
+        # Respaldo: una columna con FECHA + ENTREGA que no sea de fábrica / proveedor / CEDIS.
+        for n, d in todas:
+            x = _norm(d) + _norm(n)
+            if tipo[n] is None and "ENTREG" in x and "FECH" in x and not any(k in x for k in ("FABRIC", "PROVEE", "CEDIS")):
+                tipo[n] = "entrega"
+                break
+    usadas = [n for n, _ in todas if tipo[n]]
+    if not todas:
         return out, tabla
+    nombres = [n for n, _ in todas]
     for lote in _lotes(pedido_ids):
-        cur.execute(f"""SELECT DOCTO_VE_ID, {', '.join(f'"{c}"' for c in cols)} FROM "{tabla}"
+        cur.execute(f"""SELECT DOCTO_VE_ID, {', '.join(f'"{c}"' for c in nombres)} FROM "{tabla}"
                         WHERE DOCTO_VE_ID IN ({','.join('?' * len(lote))})""", tuple(lote))
         for fila in cur.fetchall():
-            fecha, inmediata, textos = None, False, []
-            for v in fila[1:]:
+            e = {"fecha": None, "inmediata": False, "texto": "", "entregado": None, "folio_oc": "", "fecha_oc": None}
+            for col, v in zip(nombres, fila[1:]):
                 if v is None or v == "":
                     continue
-                if isinstance(v, (date, datetime)):
-                    fecha = fecha or _d(v)
-                    continue
-                t = _t(v)
-                textos.append(t)
-                if "INMEDIAT" in t.upper():
-                    inmediata = True
-                fecha = fecha or _fecha_de_texto(t)
-            out[fila[0]] = {"fecha": fecha, "inmediata": inmediata, "texto": " · ".join(textos)}
-    return out, f"{tabla}.{'/'.join(cols)}"
+                if isinstance(v, str) and "INMEDIAT" in v.upper():
+                    e["inmediata"] = True
+                k = tipo[col]
+                if k == "entrega":
+                    e["fecha"] = e["fecha"] or _valor_fecha(v)
+                    if not isinstance(v, (date, datetime)):
+                        e["texto"] = _t(v)
+                elif k == "entregado":
+                    e["entregado"] = _valor_fecha(v) or _t(v)
+                elif k == "folio_oc":
+                    e["folio_oc"] = _t(v)
+                elif k == "fecha_oc":
+                    e["fecha_oc"] = _valor_fecha(v)
+            out[fila[0]] = e
+    etiquetas = {n: d for n, d in todas}
+    return out, ", ".join(f"{etiquetas[n] or n} → {tipo[n]}" for n in usadas) or f"{tabla} (sin campos de entrega reconocidos: " \
+        + ", ".join(etiquetas[n] or n for n in nombres) + ")"
 
 
 def _semaforo(p, hoy):
-    """Prioridad 1 urgente … 5 surtido, días hábiles que faltan y texto de entrega."""
+    """Prioridad 1 urgente … 5 surtido / 6 entregado al doctor, días hábiles que faltan y texto de entrega."""
     e = p.get("_entrega") or {}
     fecha, inm = e.get("fecha"), e.get("inmediata")
     dh = dias_habiles(hoy, fecha) if fecha else None
@@ -358,7 +418,15 @@ def _semaforo(p, hoy):
         texto += f" · vencida hace {-dh} días háb." if dh < 0 else " · hoy" if dh == 0 else f" · {dh} días háb."
     else:
         texto = e.get("texto") or "Sin fecha"
-    if p.get("estatus") not in ("Pendiente", "—", ""):
+    if e.get("pospuesta"):
+        n = len(p.get("posposiciones") or []) or 1
+        texto += f" · pospuesta{f' {n} veces' if n > 1 else ''}: {e['pospuesta'].get('motivo', '')}"
+    if e.get("entregado"):
+        ent = e["entregado"]
+        pr = 6
+        texto = (fecha.strftime("%d/%m/%Y") + " · " if fecha else "") + "entregado " + (
+            ent.strftime("%d/%m/%Y") if isinstance(ent, date) else _t(ent))
+    elif p.get("estatus") not in ("Pendiente", "—", ""):
         pr = 5
     elif inm or (dh is not None and dh <= DIAS_URGENTE):
         pr = 1
@@ -395,7 +463,7 @@ def _ordenes_compra(cur, claves, desde):
 
 
 def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fecha_fin: str | None, dias_antes: int = DIAS_ANTES,
-            solo_pendientes: bool = True) -> dict:
+            solo_pendientes: bool = True, pospuestas: dict | None = None) -> dict:
     con = microsip._conectar(config)
     try:
         cur = con.cursor()
@@ -471,10 +539,23 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
                             "importe": pago["importe"], "aplicado": round(resto, 2)})
 
     hoy = _hoy()
+    pospuestas = pospuestas or {}
     for p in pedidos:
+        hist = pospuestas.get(p["docto_ve_id"]) or pospuestas.get(str(p["docto_ve_id"])) or []
+        p["posposiciones"] = hist
+        if hist:
+            e = dict(p.get("_entrega") or {})
+            e["fecha_microsip"] = e.get("fecha")
+            e["fecha"] = _fecha_de_texto(hist[-1]["fecha_nueva"]) or e.get("fecha")
+            e["pospuesta"] = hist[-1]
+            p["_entrega"] = e
         p["porcentaje"] = 100.0 if p["total"] <= 0 else min(100.0, round(p["pagado"] * 100 / p["total"], 1))
         p["saldo"] = round(max(0.0, p["total"] - p["pagado"]), 2)
-        lista = ocs.get(p["clave"]) or []
+        lista = list(ocs.get(p["clave"]) or [])
+        e0 = p.get("_entrega") or {}
+        if e0.get("folio_oc") and clave_folio(e0["folio_oc"]) not in {clave_folio(o["folio"]) for o in lista}:
+            lista.append({"folio": folio_visible(e0["folio_oc"]), "fecha": e0.get("fecha_oc"), "estatus": "Datos particulares",
+                          "proveedor": "", "descripcion": "Folio capturado por Compras en los datos particulares del pedido"})
         p["ordenes_compra"] = lista
         p["oc"] = ", ".join(f"{o['folio']} ({o['estatus']})" for o in lista) if lista else "Sin OC"
         p["tiene_oc"] = bool(lista)
@@ -485,6 +566,8 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         p["facturacion"] = ", ".join(f"{f['tipo']} {f['folio']}" for f in fx) if fx else "Sin factura ni remisión"
         e = p.pop("_entrega", None) or {}
         p["fecha_entrega"] = e.get("fecha")
+        p["fecha_entrega_microsip"] = e.get("fecha_microsip", e.get("fecha"))
+        p["pospuesta"] = bool(e.get("pospuesta"))
         p["entrega_inmediata"] = bool(e.get("inmediata"))
         p["prioridad"], p["dias_habiles"], p["entrega"] = _semaforo({**p, "_entrega": e}, hoy)
         p["semaforo"] = _SEMAFORO[p["prioridad"]]

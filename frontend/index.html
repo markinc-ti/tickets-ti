@@ -4072,6 +4072,28 @@ async function cargarPedidosPagos() {
 function _ppagDinero(v) { return '$' + Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function _ppagFecha(v) { return v ? v.split('-').reverse().join('/') : ''; }
 
+function ppagFormPosponer(folio) {
+  const f = document.getElementById('ppagPosp_' + folio);
+  if (f) f.style.display = f.style.display === 'none' ? 'block' : 'none';
+}
+
+async function ppagGuardarPosponer(folio) {
+  const ped = (PPAG.r.tablas[0].filas || []).find(x => x.folio === folio);
+  const fecha = document.getElementById('ppagPospFecha_' + folio).value;
+  const motivo = document.getElementById('ppagPospMotivo_' + folio).value.trim();
+  const msg = document.getElementById('ppagPospMsg_' + folio);
+  if (!fecha) { msg.textContent = 'Escoge la nueva fecha.'; return; }
+  if (motivo.length < 3) { msg.textContent = 'Escribe el motivo.'; return; }
+  try {
+    await api('/api/direccion/pedidos/posponer-entrega', { method: 'POST', body: JSON.stringify({
+      docto_ve_id: ped.docto_ve_id, folio, fecha_anterior: ped.fecha_entrega || null, fecha_nueva: fecha, motivo }) });
+  } catch (e) { msg.textContent = e.message || 'No se pudo guardar.'; return; }
+  PPAG.abierto = folio;
+  await cargarPedidosPagos();
+  PPAG.abierto = folio;
+  pintarPedidosPagos();
+}
+
 function verPagosPedido(folio) { PPAG.abierto = PPAG.abierto === folio ? null : folio; pintarPedidosPagos(); }
 
 function pintarPedidosPagos() {
@@ -4100,7 +4122,7 @@ function pintarPedidosPagos() {
   const verSuc = tPed.columnas.some(c => c.clave === 'sucursal');
   const verEst = tPed.columnas.some(c => c.clave === 'estatus');
   const nCol = 10 + (verSuc ? 1 : 0) + (verEst ? 1 : 0);
-  const colSem = { 1: '#dc2626', 2: '#d97706', 3: '#16a34a', 4: '#9ca3af', 5: '#6b7280' };
+  const colSem = { 1: '#dc2626', 2: '#d97706', 3: '#16a34a', 4: '#9ca3af', 5: '#6b7280', 6: '#16a34a' };
   const fondoSem = (x) => x.urgente_sin_oc ? 'background:rgba(220,38,38,.08);' : '';
   const fmt = (c) => c.formato === 'dinero' ? _ppagDinero(c.valor) : c.formato === 'porcentaje' ? `${c.valor}%` : escapeHtml(String(c.valor));
   const color = (p) => p >= 100 ? '#16a34a' : p > 0 ? '#d97706' : '#dc2626';
@@ -4108,8 +4130,26 @@ function pintarPedidosPagos() {
     const pagos = tPag.filas.filter(p => p.pedido === folio);
     const ocs = tOc.filas.filter(o => o.pedido === folio);
     const facs = tFac ? tFac.filas.filter(f => f.pedido === folio) : [];
+    const ped = tPed.filas.find(x => x.folio === folio) || {};
+    const posp = ped.posposiciones || [];
     return `<tr><td colspan="${nCol}" style="background:var(--bg-2, rgba(0,0,0,.03)); font-size:12px; padding:8px 12px;">
-      <b>Pagos aplicados</b>${pagos.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Origen</th><th align="left">Ticket / cobro</th><th align="left">Fecha</th><th align="left">Forma / concepto</th><th align="right">Aplicado</th></tr>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div><b>Entrega al cliente:</b> ${escapeHtml(ped.entrega || 'Sin fecha')}
+          ${ped.pospuesta && ped.fecha_entrega_microsip ? `<span style="color:var(--muted);"> · en Microsip: ${_ppagFecha(ped.fecha_entrega_microsip)}</span>` : ''}</div>
+        ${ped.docto_ve_id ? `<button class="secondary" style="font-size:12px; padding:5px 10px;" onclick="event.stopPropagation(); ppagFormPosponer('${escapeHtml(folio)}')">📅 Posponer entrega</button>` : ''}
+      </div>
+      <div id="ppagPosp_${escapeHtml(folio)}" style="display:none; margin:6px 0; padding:8px; border:1px solid var(--border); border-radius:8px;" onclick="event.stopPropagation()">
+        <div class="row-2">
+          <div class="field"><label>Nueva fecha de entrega</label><input type="date" id="ppagPospFecha_${escapeHtml(folio)}" value="${escapeHtml(ped.fecha_entrega || '')}"></div>
+          <div class="field"><label>Motivo</label><input type="text" id="ppagPospMotivo_${escapeHtml(folio)}" maxlength="500" placeholder="Ej. el proveedor retrasó la fábrica"></div>
+        </div>
+        <button class="primary" style="font-size:12px; padding:6px 12px;" onclick="conBloqueoDeBoton(this, () => ppagGuardarPosponer('${escapeHtml(folio)}'))">Guardar</button>
+        <button class="secondary" style="font-size:12px; padding:6px 12px;" onclick="ppagFormPosponer('${escapeHtml(folio)}')">Cancelar</button>
+        <span id="ppagPospMsg_${escapeHtml(folio)}" style="margin-left:8px; color:#dc2626;"></span>
+      </div>
+      ${posp.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Pospuesta el</th><th align="left">De</th><th align="left">A</th><th align="left">Motivo</th><th align="left">Quién</th></tr>
+        ${posp.slice().reverse().map(h => `<tr><td>${_ppagFecha(String(h.creado_en || '').slice(0, 10))}</td><td>${h.fecha_anterior ? _ppagFecha(h.fecha_anterior) : 'Sin fecha'}</td><td>${_ppagFecha(h.fecha_nueva)}</td><td>${escapeHtml(h.motivo || '')}</td><td>${escapeHtml(h.usuario || '')}</td></tr>`).join('')}</table>` : ''}
+      <div style="margin-top:6px;"><b>Pagos aplicados</b></div>${pagos.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Origen</th><th align="left">Ticket / cobro</th><th align="left">Fecha</th><th align="left">Forma / concepto</th><th align="right">Aplicado</th></tr>
         ${pagos.map(p => `<tr><td>${escapeHtml(p.origen || 'Punto de venta')}</td><td>${escapeHtml(p.ticket)}</td><td>${_ppagFecha(p.fecha)}</td><td>${escapeHtml(p.forma)}</td><td align="right">${_ppagDinero(p.aplicado)}${p.importe > p.aplicado + 0.01 ? ` <span style="color:var(--muted);">(de ${_ppagDinero(p.importe)})</span>` : ''}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin:4px 0 8px;">Sin anticipos encontrados.</div>'}
       <b>Órdenes de compra</b>${ocs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">OC</th><th align="left">Fecha</th><th align="left">Estatus</th><th align="left">Proveedor</th></tr>
@@ -4153,7 +4193,7 @@ function pintarPedidosPagos() {
     ${sinPedido.length ? `<p style="font-size:11px; color:var(--muted); margin-top:10px;">Hay ${sinPedido.length} anticipo(s) que sobran después de cubrir los pedidos de su cliente (saldo a favor).</p>` : ''}
     <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente (Punto de Venta y Cuentas por Cobrar) desde 15 días antes del pedido; si la descripción del anticipo trae el folio del pedido va directo a ese pedido; si no, con varios pedidos del cliente los pagos llenan primero el más antiguo. Factura / remisión: documentos de Ventas ligados al pedido.
       Prioridad por la fecha de entrega de los datos particulares del pedido${r.campo_entrega ? ` (${escapeHtml(r.campo_entrega)})` : ''}, en días hábiles (lunes a viernes sin festivos oficiales):
-      🔴 entrega inmediata, vencida o a 20 días hábiles o menos — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.</p>`;
+      🔴 entrega inmediata, vencida o a 20 días hábiles o menos — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha; ✔ Entregado = ya tiene fecha en «Entrega al doctor». La orden de compra también se toma del folio que Compras captura en los datos particulares.</p>`;
 }
 
 function excelPedidosPagos() {
