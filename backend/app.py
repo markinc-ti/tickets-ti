@@ -23,6 +23,7 @@ from typing import Optional, List, Literal, Dict
 import auth
 import db
 import geo
+import geo_mx
 import geotab
 import notifications
 import pdfs_reparaciones
@@ -17906,17 +17907,49 @@ class SoporteIn(BaseModel):
     deposito_venta: Optional[str] = Field(default=None, max_length=200)
     ultimo_servicio: Optional[str] = Field(default=None, max_length=60)
     fallas: Optional[List[str]] = None
+    fecha_instalacion: Optional[str] = Field(default=None, max_length=20)  # AAAA-MM-DD o "No sabe"
+    cliente_estado: Optional[str] = Field(default=None, max_length=100)
+    cliente_cp: Optional[str] = Field(default=None, max_length=10)
 
 
 # Datos de la orden de servicio: una vez creado el reporte, nadie los puede cambiar (decisión de David, 30 nov 2026).
 CAMPOS_ORDEN_SOPORTE = ("tipo_servicio", "cliente_nombre", "cliente_telefono", "cliente_email", "cliente_direccion", "cliente_ciudad",
                         "tipo_unidad", "modelo", "numero_serie", "problema", "cliente_tipo", "tecnico_instalo", "deposito_venta",
-                        "ultimo_servicio", "fallas")
+                        "ultimo_servicio", "fallas", "fecha_instalacion", "cliente_estado", "cliente_cp")
+# "¿Cuándo fue el último servicio?": una de estas opciones o la fecha (AAAA-MM-DD).
+ULTIMO_SERVICIO_OPCIONES = ("No aplica", "No sabe", "No lo ha realizado (sabe que debe hacerlo)")
+
+
+def _es_fecha_iso(t):
+    try:
+        date.fromisoformat(str(t or ""))
+        return len(str(t)) == 10
+    except Exception:
+        return False
 VEREDICTOS_SOPORTE = {"ajuste_sencillo": "Ajuste sencillo", "aplica_garantia": "Aplica garantía", "no_aplica_garantia": "No aplica garantía"}
 MARCAS_SOPORTE = ["Peymar", "Otros"]
 
 
 ATENCIONES_SOPORTE = ("envio", "visita", "ambos")
+
+# Página de rastreo de cada paquetería con la guía ya puesta; si no la conocemos, un rastreador que detecta la paquetería.
+_RASTREO_PAQUETERIAS = [
+    (("estafeta",), "https://cs.estafeta.com/es/Tracking/searchByGet?wayBillType=1&isShipmentDetail=True&wayBill={g}"),
+    (("dhl",), "https://www.dhl.com/mx-es/home/rastreo.html?tracking-id={g}&submit=1"),
+    (("fedex", "fed ex"), "https://www.fedex.com/fedextrack/?trknbr={g}"),
+    (("ups",), "https://www.ups.com/track?loc=es_MX&tracknum={g}"),
+]
+
+
+def rastreo_paqueteria_url(paqueteria, guia):
+    g = re.sub(r"\s+", "", str(guia or ""))
+    if not g:
+        return None
+    p = (paqueteria or "").lower()
+    for claves, url in _RASTREO_PAQUETERIAS:
+        if any(re.search(rf"\b{re.escape(k)}\b", p) for k in claves):
+            return url.format(g=urllib.parse.quote(g))
+    return f"https://t.17track.net/es#nums={urllib.parse.quote(g)}"
 
 
 def _limpiar_seguimiento(sg):
@@ -18193,7 +18226,8 @@ def api_soporte_por_serie(serie: str, usuario: dict = Depends(requiere_acceso_so
     if previos:
         u = db.obtener_soporte(usuario["empresa_id"], previos[0]["id"])
         ultimo = {k: u.get(k) for k in ("cliente_nombre", "cliente_telefono", "cliente_email", "cliente_direccion", "cliente_ciudad",
-                                         "tipo_unidad", "modelo", "cliente_tipo", "tecnico_instalo", "deposito_venta")}
+                                         "tipo_unidad", "modelo", "cliente_tipo", "tecnico_instalo", "deposito_venta",
+                                         "cliente_estado", "cliente_cp", "fecha_instalacion")}
         ultimo["ultimo_servicio"] = (u.get("conformidad_en") or u.get("actualizado_en") or "")[:10]
     return {"reportes_previos": previos, "ultimo": ultimo}
 
@@ -18269,6 +18303,7 @@ def _resumen_direccion(r, completo=False):
         x.update({"problema": r.get("problema"), "diagnostico": r.get("diagnostico"), "resolucion": r.get("resolucion"),
                   "refacciones": r.get("refacciones") or [], "cliente_tipo": r.get("cliente_tipo"), "deposito_venta": r.get("deposito_venta"),
                   "tecnico_instalo": r.get("tecnico_instalo"), "ultimo_servicio": r.get("ultimo_servicio"),
+                  "fecha_instalacion": r.get("fecha_instalacion"), "cliente_estado": r.get("cliente_estado"), "cliente_cp": r.get("cliente_cp"),
                   "atencion": soporte_pdf.ATENCION.get(seg.get("atencion") or "envio"),
                   "aprob_nombre": r.get("aprob_nombre"), "aprob_en": r.get("aprob_en"), "aprob_comentario": r.get("aprob_comentario"),
                   "aprob_firma_base64": r.get("aprob_firma_base64"),
@@ -18338,6 +18373,51 @@ def api_soporte_direccion_firmar(reporte_id: int, payload: FirmaDireccionSoporte
     return {"ok": True}
 
 
+def _validar_orden_soporte(datos):
+    """Todo lo de la orden de servicio es obligatorio (pedido de Soporte Peymar, 5 dic 2026): sin huecos en la trazabilidad."""
+    faltan = []
+    tel = "".join(ch for ch in (datos.get("cliente_telefono") or "") if ch.isdigit())
+    if len(tel) < 10:
+        faltan.append("WhatsApp / teléfono (10 dígitos)")
+    for k, nombre in (("cliente_tipo", "tipo de cliente"), ("cliente_estado", "estado"), ("cliente_ciudad", "ciudad"),
+                      ("cliente_direccion", "dirección"), ("tipo_unidad", "marca"), ("modelo", "modelo"),
+                      ("tecnico_instalo", "técnico que lo instaló"), ("deposito_venta", "depósito dental que le vendió")):
+        if not (datos.get(k) or "").strip():
+            faltan.append(nombre)
+    cp = "".join(ch for ch in (datos.get("cliente_cp") or "") if ch.isdigit())
+    if len(cp) != 5:
+        faltan.append("código postal (5 dígitos)")
+    else:
+        datos["cliente_cp"] = cp
+    fi = (datos.get("fecha_instalacion") or "").strip()
+    if not (fi == "No sabe" or _es_fecha_iso(fi)):
+        faltan.append("fecha de instalación (o marca que no la sabe)")
+    us = (datos.get("ultimo_servicio") or "").strip()
+    if not (us in ULTIMO_SERVICIO_OPCIONES or _es_fecha_iso(us)):
+        faltan.append("último servicio (elige una opción o la fecha)")
+    if faltan:
+        raise HTTPException(status_code=400, detail="Falta llenar: " + ", ".join(faltan) + ".")
+    hoy = db.ahora().date().isoformat()
+    for k, nombre in (("fecha_instalacion", "La fecha de instalación"), ("ultimo_servicio", "La fecha del último servicio")):
+        if _es_fecha_iso(datos.get(k)) and datos[k] > hoy:
+            raise HTTPException(status_code=400, detail=f"{nombre} no puede ser en el futuro.")
+
+
+@app.get("/api/geo/mx")
+def api_geo_mx():
+    """Estados y ciudades/municipios de México para capturar direcciones (datos públicos de SEPOMEX)."""
+    return Response(content=json.dumps(geo_mx.catalogo(), ensure_ascii=False), media_type="application/json",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/api/geo/cp/{cp}")
+def api_geo_cp(cp: str):
+    r = geo_mx.buscar_cp(cp)
+    if not r:
+        raise HTTPException(status_code=404, detail="Ese código postal no está en el catálogo de SEPOMEX.")
+    return r
+
+
 @app.post("/api/soporte")
 def api_soporte_crear(payload: SoporteIn, usuario: dict = Depends(requiere_acceso_soporte)):
     datos = _limpiar_soporte(payload.model_dump(exclude_unset=True))
@@ -18348,6 +18428,7 @@ def api_soporte_crear(payload: SoporteIn, usuario: dict = Depends(requiere_acces
     datos["numero_serie"] = datos["numero_serie"].upper()
     if not datos.get("cliente_nombre"):
         raise HTTPException(status_code=400, detail="Falta el nombre del cliente.")
+    _validar_orden_soporte(datos)
     if not datos.get("problema") and not datos.get("fallas"):
         raise HTTPException(status_code=400, detail="Describe cuál es el problema o elige las fallas.")
     if not datos.get("problema"):
@@ -18395,6 +18476,12 @@ def api_soporte_editar(reporte_id: int, payload: SoporteIn, usuario: dict = Depe
         datos.update({"aprob_estado": None, "aprob_en": None, "aprob_nombre": None, "aprob_via": None, "aprob_comentario": None,
                       "aprob_firma_base64": None})
         historial = "Cambiaron las refacciones: la aprobación de Dirección se tiene que pedir otra vez."
+    g_nueva = (datos.get("interno") or {}).get("guia") if datos.get("interno") is not None else None
+    g_previa = (r.get("interno") or {}).get("guia")
+    if datos.get("interno") is not None and (g_nueva or None) != (g_previa or None):
+        txt = f"Guía de envío: {g_nueva} ({datos.get('paqueteria') or r.get('paqueteria') or 'paquetería sin elegir'})." if g_nueva \
+            else f"Se quitó la guía de envío {g_previa}."
+        historial = f"{historial} {txt}" if historial else txt
     db.actualizar_soporte(usuario["empresa_id"], reporte_id, datos, usuario["id"] if historial else None, historial)
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
 
@@ -18403,10 +18490,14 @@ def api_soporte_editar(reporte_id: int, payload: SoporteIn, usuario: dict = Depe
 async def api_soporte_evidencia(reporte_id: int, archivo: UploadFile = File(...), etapa: str = Form("reporte"),
                                 descripcion: str = Form(""), usuario: dict = Depends(requiere_acceso_soporte)):
     """Fotos, videos, audios o PDFs (ej. lo que mandó el cliente por WhatsApp).
-    etapa: reporte | diagnostico | guia (guía de instalación) | aprobacion (PDF firmado por Dirección)."""
-    _soporte_bloqueado(_soporte_o_404(usuario, reporte_id))
-    if etapa not in ("reporte", "diagnostico", "guia", "aprobacion"):
+    etapa: reporte | diagnostico | guia (guía de instalación) | aprobacion (PDF firmado por Dirección)
+           | instalado (foto o video de que ya quedó, antes de pedir la conformidad)."""
+    r_ev = _soporte_o_404(usuario, reporte_id)
+    _soporte_bloqueado(r_ev)
+    if etapa not in ("reporte", "diagnostico", "guia", "aprobacion", "instalado"):
         raise HTTPException(status_code=400, detail="Etapa inválida")
+    if etapa == "instalado" and r_ev["estado"] not in ("enviado", "instalado"):
+        raise HTTPException(status_code=400, detail="La evidencia de que ya quedó se sube cuando la pieza ya se envió o se hizo la visita.")
     datos = await archivo.read()
     if not datos:
         raise HTTPException(status_code=400, detail="El archivo está vacío.")
@@ -18417,6 +18508,8 @@ async def api_soporte_evidencia(reporte_id: int, archivo: UploadFile = File(...)
         # Las apps suben sin tipo: se deduce del nombre (foto.jpg → image/jpeg).
         import mimetypes
         tipo = mimetypes.guess_type(archivo.filename or "")[0] or tipo
+    if etapa == "instalado" and not (tipo.startswith("image") or tipo.startswith("video")):
+        raise HTTPException(status_code=400, detail="La evidencia de que ya quedó tiene que ser foto o video.")
     url, b64 = None, None
     import r2
     if not tipo.startswith("image") and len(datos) > 3 * 1024 * 1024 and r2.configurado():
@@ -18426,6 +18519,9 @@ async def api_soporte_evidencia(reporte_id: int, archivo: UploadFile = File(...)
         b64 = f"data:{tipo};base64," + base64.b64encode(datos).decode()
     eid = db.agregar_evidencia_soporte(reporte_id, etapa, (archivo.filename or "archivo")[:200], tipo,
                                        (descripcion or "").strip()[:300] or None, b64, url, len(datos), usuario["id"])
+    if etapa == "instalado":
+        db.actualizar_soporte(usuario["empresa_id"], reporte_id, {}, usuario["id"],
+                              f"Se subió evidencia de que ya quedó ({'video' if tipo.startswith('video') else 'foto'}: {(archivo.filename or 'archivo')[:80]}).")
     return {"id": eid, "evidencias": db.listar_evidencias_soporte(reporte_id)}
 
 
@@ -18442,7 +18538,11 @@ def api_soporte_ver_evidencia(reporte_id: int, evidencia_id: int, usuario: dict 
 
 @app.delete("/api/soporte/{reporte_id}/evidencias/{evidencia_id}")
 def api_soporte_borrar_evidencia(reporte_id: int, evidencia_id: int, usuario: dict = Depends(requiere_acceso_soporte)):
-    _soporte_bloqueado(_soporte_o_404(usuario, reporte_id))
+    r = _soporte_o_404(usuario, reporte_id)
+    _soporte_bloqueado(r)
+    e = db.obtener_evidencia_soporte(reporte_id, evidencia_id)
+    if e and e.get("etapa") == "instalado" and r["estado"] not in ("enviado",):
+        raise HTTPException(status_code=400, detail="La evidencia de que ya quedó no se puede quitar una vez marcado como instalado (es parte del registro).")
     if not db.borrar_evidencia_soporte(reporte_id, evidencia_id):
         raise HTTPException(status_code=404, detail="No existe")
     return {"evidencias": db.listar_evidencias_soporte(reporte_id)}
@@ -18500,6 +18600,23 @@ def api_soporte_firmar_presencial(reporte_id: int, payload: FirmaSoporteIn, usua
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
 
 
+def _validar_resolucion_soporte(r):
+    """Antes de mandar la resolución al cliente: veredicto, qué se va a hacer, cómo se atiende, y si hay refacciones
+    (o no es un ajuste sencillo) la firma de Dirección y la solicitud de material a almacén."""
+    if not r.get("veredicto"):
+        raise HTTPException(status_code=400, detail="Falta el veredicto de las pruebas.")
+    if not (r.get("resolucion") or "").strip():
+        raise HTTPException(status_code=400, detail="Falta capturar qué se le va a hacer al equipo.")
+    hay_refac = [x for x in (r.get("refacciones") or []) if (x.get("descripcion") or "").strip()]
+    if (hay_refac or r.get("veredicto") != "ajuste_sencillo") and r.get("aprob_estado") != "aprobada":
+        raise HTTPException(status_code=400, detail="Falta la firma de Dirección (🏢 Mandar a Dirección) antes de mandar la resolución al doctor.")
+    if hay_refac and not r.get("material_generado_en"):
+        raise HTTPException(status_code=400, detail="Falta generar la solicitud de material a almacén (F-35) antes de mandar la resolución.")
+    atencion = (r.get("seguimiento") or {}).get("atencion") or "envio"
+    if hay_refac and atencion in ("envio", "ambos") and not (r.get("paqueteria") or "").strip():
+        raise HTTPException(status_code=400, detail="Elige la paquetería con la que se va a mandar la refacción.")
+
+
 @app.post("/api/soporte/{reporte_id}/enviar-resolucion")
 def api_soporte_enviar_resolucion(reporte_id: int, usuario: dict = Depends(requiere_acceso_soporte)):
     """Deja lista la resolución para el cliente (el link ya le muestra el diagnóstico)."""
@@ -18511,6 +18628,7 @@ def api_soporte_enviar_resolucion(reporte_id: int, usuario: dict = Depends(requi
         raise HTTPException(status_code=400, detail="Falta capturar el diagnóstico.")
     if r["estado"] in ("cerrado", "cancelado"):
         raise HTTPException(status_code=400, detail="El reporte está cerrado.")
+    _validar_resolucion_soporte(r)
     cambios = {"resolucion_enviada_en": db.ahora().isoformat(timespec="seconds")}
     if r["estado"] in ("diagnostico", "orden_pendiente_firma"):
         cambios["estado"] = "resolucion_enviada"
@@ -18539,6 +18657,28 @@ def api_soporte_estado(reporte_id: int, payload: EstadoSoporteIn, usuario: dict 
         raise HTTPException(status_code=400, detail="Escribe el motivo de la cancelación.")
     if nuevo == "enviado" and not r.get("resolucion_enviada_en"):
         raise HTTPException(status_code=400, detail="Primero manda la resolución al cliente.")
+    if nuevo == "enviado":
+        seg = r.get("seguimiento") or {}
+        atencion = seg.get("atencion") or "envio"
+        if atencion in ("envio", "ambos"):
+            if not (r.get("paqueteria") or "").strip() or not ((r.get("interno") or {}).get("guia") or "").strip():
+                raise HTTPException(status_code=400, detail="Captura la paquetería y la guía de envío (sección Envío del diagnóstico) antes de marcarlo como enviado: el cliente la ve para rastrear su paquete.")
+            if r.get("ocurre") is None:
+                raise HTTPException(status_code=400, detail="Indica si la entrega es en ocurre o a domicilio.")
+        if atencion in ("visita", "ambos"):
+            v, t = seg.get("visita") or {}, seg.get("tecnico") or {}
+            if not v.get("fecha") or not (t.get("nombre") or "").strip():
+                raise HTTPException(status_code=400, detail="Captura la fecha de la visita y el técnico asignado antes de marcarla como programada.")
+        g = (r.get("interno") or {}).get("guia")
+        if g and not texto:
+            texto = f"{r.get('paqueteria') or 'Paquetería'} guía {g}"
+    if nuevo == "cerrado" and len(texto) < 10:
+        raise HTTPException(status_code=400, detail="Para cerrar sin la firma de conformidad escribe el motivo (mínimo 10 letras).")
+    if nuevo == "cerrado":
+        sin_refac = not [x for x in (r.get("refacciones") or []) if (x.get("descripcion") or "").strip()]
+        ajuste_remoto = r["estado"] == "resolucion_enviada" and r.get("veredicto") == "ajuste_sencillo" and sin_refac
+        if r["estado"] != "instalado" and not ajuste_remoto:
+            raise HTTPException(status_code=400, detail="Para cerrar, primero márcalo como instalado con su evidencia (o, si fue un ajuste sencillo sin refacciones, ciérralo después de mandar la resolución).")
     if nuevo == "diagnostico" and not r.get("firma_en"):
         raise HTTPException(status_code=400, detail="Pasa a diagnóstico solo cuando el cliente firme la orden.")
     cambios = {"estado": nuevo}
@@ -18606,6 +18746,8 @@ def api_soporte_material_pdf(reporte_id: int, usuario: dict = Depends(requiere_a
     r = _soporte_o_404(usuario, reporte_id)
     if not [x for x in (r.get("refacciones") or []) if (x.get("descripcion") or "").strip()]:
         raise HTTPException(status_code=400, detail="No hay refacciones capturadas.")
+    if not r.get("material_generado_en") and r.get("aprob_estado") != "aprobada":
+        raise HTTPException(status_code=400, detail="La solicitud de material se genera cuando Dirección ya aprobó las refacciones.")
     if not r.get("material_generado_en") and not r.get("conformidad_en"):
         db.actualizar_soporte(usuario["empresa_id"], reporte_id, {"material_generado_en": db.ahora().isoformat(timespec="seconds")},
                               usuario["id"], "Se generó la solicitud de material para almacén.")
@@ -18614,8 +18756,8 @@ def api_soporte_material_pdf(reporte_id: int, usuario: dict = Depends(requiere_a
 
 
 class InstaladoSoporteIn(BaseModel):
-    quien: str = Field(default="tecnico")  # doctor | tecnico
-    nota: Optional[str] = Field(default=None, max_length=1000)
+    quien: Optional[str] = None  # doctor | tecnico (obligatorio)
+    nota: Optional[str] = Field(default=None, max_length=1000)  # ya no se pide (se quitó a petición de Soporte)
 
 
 @app.post("/api/soporte/{reporte_id}/instalado")
@@ -18623,20 +18765,25 @@ def api_soporte_instalado(reporte_id: int, payload: InstaladoSoporteIn, usuario:
     """El técnico o el doctor ya cambió la pieza: falta la firma de conformidad del cliente."""
     r = _soporte_o_404(usuario, reporte_id)
     _soporte_bloqueado(r)
-    if r["estado"] not in ("enviado", "resolucion_enviada"):
-        raise HTTPException(status_code=400, detail="Primero manda la resolución / la pieza (estatus Enviado).")
-    quien = "doctor" if payload.quien == "doctor" else "tecnico"
+    if r["estado"] != "enviado":
+        raise HTTPException(status_code=400, detail="Primero marca la pieza como enviada (o la visita como programada).")
+    if payload.quien not in ("doctor", "tecnico"):
+        raise HTTPException(status_code=400, detail="Elige quién hizo el cambio: el técnico o el doctor.")
+    quien = payload.quien
+    evid = [e for e in db.listar_evidencias_soporte(reporte_id) if e["etapa"] == "instalado"]
+    if not evid:
+        raise HTTPException(status_code=400, detail="Sube al menos una foto o video de que ya quedó antes de marcarlo como instalado.")
     seg = {**(r.get("seguimiento") or {}), "instalado": {"en": db.ahora().isoformat(timespec="seconds"), "quien": quien,
-                                                          "nota": (payload.nota or "").strip() or None, "por_id": usuario["id"]}}
+                                                          "por_id": usuario["id"], "evidencias": len(evid)}}
     tecnico = ((r.get("seguimiento") or {}).get("tecnico") or {}).get("nombre")
     texto = f"Ya se instaló / reparó ({'lo hizo el doctor' if quien == 'doctor' else 'lo hizo el técnico' + (f' {tecnico}' if tecnico else '')})"
     db.actualizar_soporte(usuario["empresa_id"], reporte_id, {"estado": "instalado", "seguimiento": seg}, usuario["id"],
-                          texto + (f": {payload.nota.strip()}" if (payload.nota or "").strip() else ".") + " Falta la firma de conformidad.")
+                          texto + f", con {len(evid)} evidencia(s) de que ya quedó. Falta la firma de conformidad.")
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
 
 
 class AvisoSoporteIn(BaseModel):
-    que: str  # guia | conformidad
+    que: str  # guia | conformidad | guia_envio
     a: Optional[str] = None  # cliente | tecnico
 
 
@@ -18645,13 +18792,14 @@ def api_soporte_aviso_enviado(reporte_id: int, payload: AvisoSoporteIn, usuario:
     """Deja constancia de que se abrió el WhatsApp con la guía de instalación o con el link de conformidad."""
     r = _soporte_o_404(usuario, reporte_id)
     _soporte_bloqueado(r)
-    if payload.que not in ("guia", "conformidad"):
+    if payload.que not in ("guia", "conformidad", "guia_envio"):
         raise HTTPException(status_code=400, detail="Aviso inválido")
     ahora_txt = db.ahora().isoformat(timespec="seconds")
     seg = {**(r.get("seguimiento") or {}), f"{payload.que}_enviada_en": ahora_txt}
     a = "al técnico" if payload.a == "tecnico" else "al cliente"
     texto = f"Se mandó la guía de instalación {a} por WhatsApp." if payload.que == "guia" else \
-        "Se le mandó al cliente el link para firmar de conformidad que quedó reparado."
+        f"Se le mandó al cliente por WhatsApp la guía de envío {(r.get('interno') or {}).get('guia') or ''} para rastrear su paquete." \
+        if payload.que == "guia_envio" else "Se le mandó al cliente el link para firmar de conformidad que quedó reparado."
     db.actualizar_soporte(usuario["empresa_id"], reporte_id, {"seguimiento": seg}, usuario["id"], texto)
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
 
@@ -18789,6 +18937,8 @@ def api_soporte_publico(token: str):
             "diagnostico": r.get("diagnostico"), "refacciones": r.get("refacciones") or [], "resolucion": r.get("resolucion"),
             "paqueteria": r.get("paqueteria"), "ocurre": r.get("ocurre"), "fecha": r.get("resolucion_enviada_en"),
             "veredicto": VEREDICTOS_SOPORTE.get(r.get("veredicto")),
+            "guia_envio": (r.get("interno") or {}).get("guia"),
+            "rastreo_url": rastreo_paqueteria_url(r.get("paqueteria"), (r.get("interno") or {}).get("guia")),
         } if resolucion else None,
         # Ya no se muestra la encuesta (se quitó a petición de Soporte).
         "encuesta_pendiente": False, "encuesta_contestada": False,
@@ -18796,6 +18946,9 @@ def api_soporte_publico(token: str):
         "guia": _guia_publica(r) if resolucion else None,
         "conformidad": {"pendiente": r["estado"] == "instalado" and not r.get("conformidad_en"),
                         "nombre": r.get("conformidad_nombre"), "en": r.get("conformidad_en")},
+        # Fotos / videos de que ya quedó (los sube el técnico antes de pedir la conformidad).
+        "instalacion": [{"id": e["id"], "nombre": e.get("descripcion") or e.get("nombre"), "tipo": e.get("tipo")}
+                        for e in db.listar_evidencias_soporte(r["id"]) if e["etapa"] == "instalado"],
     }
 
 
@@ -18816,18 +18969,28 @@ def _guia_publica(r):
     return {"archivos": archivos, "link": seg.get("guia_link"), "notas": seg.get("guia_notas")}
 
 
+def _disposicion_inline(nombre):
+    """Content-Disposition que no truena con acentos ni espacios raros (las capturas de Mac traen un espacio
+    angosto antes de "a.m." y eso tumbaba la página con Internal Server Error)."""
+    nombre = (nombre or "archivo").replace("\r", " ").replace("\n", " ")
+    ascii_ = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode() or "archivo"
+    ascii_ = re.sub(r'[^A-Za-z0-9._() -]', "_", ascii_)
+    return f"inline; filename=\"{ascii_}\"; filename*=UTF-8''{urllib.parse.quote(nombre)}"
+
+
 @app.get("/api/publico/soporte/{token}/guia/{evidencia_id}")
 def api_soporte_publico_guia(token: str, evidencia_id: int):
+    """Archivos que ve el cliente en su link: material de apoyo (guía) y la evidencia de que ya quedó."""
     r = _soporte_publico_o_404(token)
     e = db.obtener_evidencia_soporte(r["id"], evidencia_id)
-    if not e or e.get("etapa") != "guia":
+    if not e or e.get("etapa") not in ("guia", "instalado"):
         raise HTTPException(status_code=404, detail="No existe")
     if e.get("url"):
         from fastapi.responses import RedirectResponse
         return RedirectResponse(e["url"])
     datos = e.get("archivo_base64") or ""
     return Response(content=base64.b64decode(datos.split(",", 1)[1] if "," in datos else datos), media_type=e.get("tipo") or "application/octet-stream",
-                    headers={"Content-Disposition": f'inline; filename="{(e.get("nombre") or "guia").replace(chr(34), "")}"'})
+                    headers={"Content-Disposition": _disposicion_inline(e.get("nombre") or "guia")})
 
 
 @app.post("/api/publico/soporte/{token}/conformidad")

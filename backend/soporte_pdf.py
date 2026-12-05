@@ -222,18 +222,34 @@ class _Doc:
 VEREDICTOS = {"ajuste_sencillo": "Ajuste sencillo", "aplica_garantia": "Aplica garantía", "no_aplica_garantia": "No aplica garantía"}
 
 
+def lugar_cliente(r):
+    """'Puebla, Puebla 72820' con lo que haya (ciudad, estado y código postal)."""
+    txt = ", ".join(x for x in (r.get("cliente_ciudad"), r.get("cliente_estado")) if x)
+    if r.get("cliente_cp"):
+        txt = f"{txt} {r['cliente_cp']}".strip() if txt else f"C.P. {r['cliente_cp']}"
+    return txt or None
+
+
+def _txt_fecha_o(v):
+    v = str(v or "").strip()
+    if len(v) == 10 and v[4] == "-" and v[7] == "-":
+        return _fecha_larga(v)
+    return v or None
+
+
 def _datos_equipo(d, r):
     d.datos([("Número de serie", r.get("numero_serie")), ("Marca", r.get("tipo_unidad")), ("Modelo", r.get("modelo")),
              ("Tipo de servicio", TIPOS.get(r.get("tipo_servicio"), r.get("tipo_servicio")))])
     extra = [("Técnico que lo instaló", r.get("tecnico_instalo")), ("Depósito dental que lo vendió", r.get("deposito_venta")),
-             ("Último servicio", r.get("ultimo_servicio")), ("Tipo de cliente", r.get("cliente_tipo"))]
+             ("Fecha de instalación", _txt_fecha_o(r.get("fecha_instalacion"))), ("Último servicio", _txt_fecha_o(r.get("ultimo_servicio"))),
+             ("Tipo de cliente", r.get("cliente_tipo"))]
     if any(v for _, v in extra):
         d.datos(extra)
 
 
 def _datos_cliente(d, r):
     d.datos([("Cliente", r.get("cliente_nombre")), ("Teléfono", r.get("cliente_telefono")),
-             ("Correo", r.get("cliente_email")), ("Ciudad", r.get("cliente_ciudad")),
+             ("Correo", r.get("cliente_email")), ("Ciudad, estado y C.P.", lugar_cliente(r)),
              ("Dirección", r.get("cliente_direccion"))])
 
 
@@ -329,15 +345,17 @@ def resolucion_pdf(r, empresa, evidencias, liga_encuesta=None):
         d.seccion("Visita a domicilio")
         d.datos([("Fecha", _fecha_larga(v.get("fecha")) if v.get("fecha") else "Por confirmar"), ("Hora aprox.", v.get("hora")),
                  ("Técnico", t.get("nombre")), ("Teléfono del técnico", t.get("telefono")),
-                 ("Dirección", v.get("direccion") or r.get("cliente_direccion")), ("Ciudad", r.get("cliente_ciudad"))])
+                 ("Dirección", v.get("direccion") or r.get("cliente_direccion")), ("Ciudad", lugar_cliente(r))])
         if v.get("notas"):
             d.texto(v.get("notas"))
     if atencion in ("envio", "ambos"):
         d.seccion("Envío de refacciones")
         ocurre = r.get("ocurre")
+        guia = (r.get("interno") or {}).get("guia")
         d.datos([("Paquetería", r.get("paqueteria")),
                  ("Entrega en ocurre", "Sí — se recoge en la sucursal de la paquetería" if ocurre else ("No — entrega a domicilio" if ocurre is False else "")),
-                 ("Dirección", r.get("cliente_direccion")), ("Ciudad", r.get("cliente_ciudad"))])
+                 ("Guía de envío", guia or "Se te avisará en cuanto salga el paquete"), ("Rastreo", "En tu link de seguimiento" if guia else None),
+                 ("Dirección", r.get("cliente_direccion")), ("Ciudad", lugar_cliente(r))])
     if evidencias:
         d.fotos(evidencias, titulo="Material de apoyo")
     # (Ya no lleva encuesta de satisfacción: se quitó a petición de Soporte.)
@@ -398,7 +416,7 @@ def material_pdf(r, empresa, solicita_nombre=None):
         obs.append(f"DIRECCIÓN NO AUTORIZÓ: {r.get('aprob_comentario') or ''}")
     if interno.get("notas"):
         pass  # las notas internas no se imprimen
-    direccion = ", ".join(x for x in (r.get("cliente_direccion"), r.get("cliente_ciudad")) if x)
+    direccion = ", ".join(x for x in (r.get("cliente_direccion"), lugar_cliente(r)) if x)
 
     def txt(x, y, t, size=7, bold=False, color=TINTA, maxw=None):
         t = str(t or "")

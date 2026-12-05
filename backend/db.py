@@ -2687,6 +2687,10 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto_en TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto_por_id INTEGER REFERENCES users(id);
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS aprob_firma_base64 TEXT;
+        -- Soporte (5 dic 2026): fecha de instalación del equipo, estado y código postal del cliente.
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS fecha_instalacion TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS cliente_estado TEXT;
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS cliente_cp TEXT;
         -- Quién firma como Dirección los pendientes de Soporte (lo ve en "✍️ Firmas de Dirección").
         ALTER TABLE users ADD COLUMN IF NOT EXISTS firma_direccion_soporte BOOLEAN NOT NULL DEFAULT FALSE;
         -- RH: faltas del checador que RH quitó (no cuentan: se vuelven "justificadas" en todos lados)
@@ -16973,8 +16977,9 @@ def crear_soporte(empresa_id, datos, usuario_id):
         """INSERT INTO soporte_reportes (empresa_id, folio, tipo_servicio, estado, cliente_nombre, cliente_telefono,
                cliente_email, cliente_direccion, cliente_ciudad, tipo_unidad, modelo, numero_serie, problema, token,
                creado_por_id, creado_en, actualizado_en, cliente_tipo, tecnico_instalo, deposito_venta, ultimo_servicio,
-               fallas_json, interno_json)
-           VALUES (%s, %s, %s, 'orden_pendiente_firma', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               fallas_json, interno_json, fecha_instalacion, cliente_estado, cliente_cp)
+           VALUES (%s, %s, %s, 'orden_pendiente_firma', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                   %s, %s, %s)
            RETURNING id""",
         (empresa_id, folio, datos["tipo_servicio"], datos["cliente_nombre"], datos.get("cliente_telefono"),
          datos.get("cliente_email"), datos.get("cliente_direccion"), datos.get("cliente_ciudad"), datos.get("tipo_unidad"),
@@ -16982,7 +16987,8 @@ def crear_soporte(empresa_id, datos, usuario_id):
          datos.get("cliente_tipo"), datos.get("tecnico_instalo"), datos.get("deposito_venta"), datos.get("ultimo_servicio"),
          json.dumps(datos.get("fallas") or [], ensure_ascii=False),
          # El depósito que le vendió es el distribuidor del apartado interno (análisis por distribuidor).
-         json.dumps({"distribuidor": datos["deposito_venta"]}, ensure_ascii=False) if datos.get("deposito_venta") else None),
+         json.dumps({"distribuidor": datos["deposito_venta"]}, ensure_ascii=False) if datos.get("deposito_venta") else None,
+         datos.get("fecha_instalacion"), datos.get("cliente_estado"), datos.get("cliente_cp")),
     )
     rid = cur.fetchone()["id"]
     cur.execute("INSERT INTO soporte_historial (reporte_id, estado, texto, usuario_id, creado_en) VALUES (%s, %s, %s, %s, %s)",
@@ -17065,7 +17071,7 @@ _CAMPOS_SOPORTE = {"tipo_servicio", "cliente_nombre", "cliente_telefono", "clien
                    "aprob_nombre", "aprob_via", "aprob_comentario", "aprob_marcado_por_id", "material_generado_en",
                    "conformidad_base64", "conformidad_nombre", "conformidad_en", "conformidad_origen", "conformidad_ip",
                    "cliente_tipo", "tecnico_instalo", "deposito_venta", "ultimo_servicio", "veredicto", "veredicto_en",
-                   "veredicto_por_id", "aprob_firma_base64"}
+                   "veredicto_por_id", "aprob_firma_base64", "fecha_instalacion", "cliente_estado", "cliente_cp"}
 
 
 def actualizar_soporte(empresa_id, reporte_id, cambios: dict, usuario_id=None, historial=None):

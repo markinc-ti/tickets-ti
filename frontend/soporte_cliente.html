@@ -42,6 +42,8 @@
   .nps button { padding: 9px 0; font-size: 14px; font-weight: 700; border-radius: 8px; border: 1px solid var(--linea); background: #fff; cursor: pointer; }
   .nps button.on { background: var(--acento); color: #fff; border-color: var(--acento); }
   label.chk { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 10px 0; }
+  .evid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; margin-bottom: 12px; }
+  .evid img, .evid video { width: 100%; height: 140px; object-fit: cover; border-radius: 10px; background: #000; display: block; }
   .pie { text-align: center; font-size: 12px; color: var(--gris); margin-top: 20px; }
   @media (max-width: 420px) { dl { grid-template-columns: 1fr; } dt { padding-top: 6px; } .nps button { font-size: 12px; padding: 8px 0; } }
 </style>
@@ -124,10 +126,11 @@ function pintar() {
   }
   const cf = D.conformidad || {};
   if (cf.en) {
-    html += `<div class="tarjeta"><p class="ok" style="margin:0;">✔ ${esc(cf.nombre || '')} firmó de conformidad el ${fecha(cf.en)}. ¡Gracias! Tu caso quedó cerrado.</p></div>`;
+    html += `<div class="tarjeta"><p class="ok" style="margin:0;">✔ ${esc(cf.nombre || '')} firmó de conformidad el ${fecha(cf.en)}. ¡Gracias! Tu caso quedó cerrado.</p>${evidenciaInstalacion()}</div>`;
   } else if (cf.pendiente) {
     html += `<div class="tarjeta"><h2>✍️ Firma de conformidad</h2>
       <p style="margin-top:0;">Si tu equipo ya quedó reparado y funcionando, confírmalo firmando aquí.</p>
+      ${evidenciaInstalacion()}
       <label style="font-size:13px; color:var(--gris);">Tu nombre completo</label>
       <input type="text" id="nombre" value="${esc(D.cliente_nombre)}" autocomplete="name" />
       <p style="font-size:13px; color:var(--gris); margin:12px 0 6px;">Firma aquí con tu dedo:</p>
@@ -142,6 +145,16 @@ function pintar() {
   if (!D.firmada || cf.pendiente) prepararFirma();
 }
 
+// Fotos / videos que subió el técnico de que el equipo ya quedó (el doctor los puede ver antes de firmar).
+function evidenciaInstalacion() {
+  const ev = D.instalacion || [];
+  if (!ev.length) return '';
+  return `<p style="font-size:14px; margin:12px 0 6px;"><b>📷 Así quedó tu equipo</b> <span style="color:var(--gris); font-size:13px;">(evidencia del técnico)</span></p>
+    <div class="evid">${ev.map(e => (e.tipo || '').startsWith('video')
+      ? `<video src="${API}/guia/${e.id}" controls playsinline preload="metadata"></video>`
+      : `<a href="${API}/guia/${e.id}" target="_blank"><img src="${API}/guia/${e.id}" alt="${esc(e.nombre || 'Evidencia')}" loading="lazy"></a>`).join('')}</div>`;
+}
+
 function atencionHtml(r) {
   const a = D.atencion || { tipo: 'envio' };
   let h = '';
@@ -154,7 +167,9 @@ function atencionHtml(r) {
   }
   if (a.tipo === 'envio' || a.tipo === 'ambos') {
     h += `<h2 style="margin-top:14px;">Envío</h2><dl><dt>Paquetería</dt><dd>${esc(r.paqueteria || 'Por confirmar')}</dd>
-      <dt>Ocurre</dt><dd>${r.ocurre === true ? 'Sí — lo recoges en la sucursal de la paquetería' : r.ocurre === false ? 'No — se entrega en tu domicilio' : 'Por confirmar'}</dd></dl>`;
+      <dt>Ocurre</dt><dd>${r.ocurre === true ? 'Sí — lo recoges en la sucursal de la paquetería' : r.ocurre === false ? 'No — se entrega en tu domicilio' : 'Por confirmar'}</dd>
+      <dt>Guía de envío</dt><dd>${r.guia_envio ? esc(r.guia_envio) : 'Te avisaremos en cuanto salga tu paquete'}</dd></dl>
+      ${r.guia_envio && r.rastreo_url ? `<a class="boton primario" style="margin-top:12px;" href="${esc(r.rastreo_url)}" target="_blank" rel="noopener">📦 Rastrear mi paquete${r.paqueteria ? ' en ' + esc(r.paqueteria) : ''}</a>` : ''}`;
   }
   return h;
 }
