@@ -18255,6 +18255,31 @@ def _previos_serie(reportes, serie):
             for x in reportes if db.serie_normal(x.get("numero_serie")) == db.serie_normal(serie)]
 
 
+class BorrarTodoSoporteIn(BaseModel):
+    confirmacion: str
+
+
+@app.get("/api/soporte/borrar-todo")
+def api_soporte_borrar_todo_resumen(usuario: dict = Depends(requiere_acceso_soporte)):
+    """Cuántos reportes, evidencias y opciones se borrarían (solo el administrador)."""
+    if usuario.get("rol") not in ("admin", "master"):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede borrar la información de soporte.")
+    return db.resumen_borrado_soporte(usuario["empresa_id"])
+
+
+@app.post("/api/soporte/borrar-todo")
+def api_soporte_borrar_todo(payload: BorrarTodoSoporteIn, usuario: dict = Depends(requiere_acceso_soporte)):
+    """Empezar en cero: borra TODOS los reportes de soporte de la empresa con la que entró el administrador
+    (no se puede deshacer). Hay que escribir BORRAR para confirmar."""
+    if usuario.get("rol") not in ("admin", "master"):
+        raise HTTPException(status_code=403, detail="Solo el administrador puede borrar la información de soporte.")
+    if (payload.confirmacion or "").strip().upper() != "BORRAR":
+        raise HTTPException(status_code=400, detail="Para confirmar escribe BORRAR.")
+    borrado = db.borrar_todo_soporte(usuario["empresa_id"])
+    print(f"[soporte] borrar-todo empresa={usuario['empresa_id']} por usuario={usuario['id']}: {borrado}", flush=True)
+    return {"ok": True, "borrado": borrado}
+
+
 @app.get("/api/soporte/por-serie")
 def api_soporte_por_serie(serie: str, usuario: dict = Depends(requiere_acceso_soporte)):
     """Reportes anteriores de la misma serie y los datos del último, para no volver a capturar al cliente."""

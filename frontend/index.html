@@ -25019,7 +25019,30 @@ function pintarSoporte() {
           </tr>`).join('') || '<tr><td colspan="7" class="empty-col">— no hay reportes con este filtro —</td></tr>'}
       </tbody>
     </table>
-    </div>`;
+    </div>
+    ${_sopEsAdmin() ? `<div style="margin-top:28px; text-align:right;">
+      <button class="secondary" style="font-size:11px; color:#D8192F; border-color:#D8192F;" onclick="sopBorrarTodo(this)">🗑️ Borrar toda la información de soporte</button></div>` : ''}`;
+}
+
+// Solo el administrador: deja Soporte en cero para la empresa con la que entró (no se puede deshacer).
+async function sopBorrarTodo(btn) {
+  let r;
+  try { r = await api('/api/soporte/borrar-todo'); } catch (e) { return alert(e.message); }
+  const txt = `⚠️ BORRAR TODA LA INFORMACIÓN DE SOPORTE de ${r.empresa || 'esta empresa'}\n\n`
+    + `Se borran ${r.reportes} reporte(s) con sus ${r.evidencias} foto(s)/video(s), guías, firmas e historial, `
+    + `y las listas de fallas (${r.fallas}) y de "El problema fue por" (${r.causas}).\n`
+    + `El siguiente reporte empezará en el folio 1. Los modelos y las demás empresas no se tocan.\n\n`
+    + `NO SE PUEDE DESHACER. Para confirmar escribe BORRAR:`;
+  const conf = prompt(txt, '');
+  if (conf === null) return;
+  if (conf.trim().toUpperCase() !== 'BORRAR') return alert('No se borró nada (no escribiste BORRAR).');
+  if (btn) btn.disabled = true;
+  try {
+    const out = await api('/api/soporte/borrar-todo', { method: 'POST', body: JSON.stringify({ confirmacion: 'BORRAR' }) });
+    mostrarExito(`Soporte quedó en cero: se borraron ${out.borrado.reportes} reporte(s).`);
+    SOP.filtro = 'abiertos'; SOP.q = ''; SOP.tipo = ''; SOP.desde = SOP.hasta = '';
+    await cargarSoporte();
+  } catch (e) { alert(e.message); if (btn) btn.disabled = false; }
 }
 
 // ---- Datos del Excel histórico (reportes importados) ----

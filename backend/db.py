@@ -17297,6 +17297,51 @@ def agregar_causa_soporte(empresa_id, nombre, usuario_id):
     return causas_soporte(empresa_id)
 
 
+def resumen_borrado_soporte(empresa_id):
+    """Lo que se borraría con "Borrar toda la información de soporte"."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT nombre FROM empresas WHERE id = %s", (empresa_id,))
+    e = cur.fetchone()
+    cur.execute("SELECT COUNT(*) AS n FROM soporte_reportes WHERE empresa_id = %s", (empresa_id,))
+    reportes = cur.fetchone()["n"]
+    cur.execute("""SELECT COUNT(*) AS n FROM soporte_evidencias v JOIN soporte_reportes r ON r.id = v.reporte_id
+                   WHERE r.empresa_id = %s""", (empresa_id,))
+    evidencias = cur.fetchone()["n"]
+    cur.execute("SELECT tipo, COUNT(*) AS n FROM soporte_catalogos WHERE empresa_id = %s AND tipo IN ('falla', 'causa') GROUP BY tipo",
+                (empresa_id,))
+    cat = {f["tipo"]: f["n"] for f in cur.fetchall()}
+    cur.close(); conn.close()
+    return {"empresa": (e or {}).get("nombre") or "", "reportes": reportes, "evidencias": evidencias,
+            "fallas": cat.get("falla", 0), "causas": cat.get("causa", 0)}
+
+
+def borrar_todo_soporte(empresa_id):
+    """Deja Soporte en cero para UNA empresa: borra todos sus reportes (con fotos, videos, guías, firmas e historial,
+    que se van en cascada), así el siguiente folio vuelve a ser 1, y vacía las listas de fallas y de "El problema fue por".
+    No toca modelos, tipos de cliente, técnicos, depósitos, WhatsApp de Dirección ni a las demás empresas."""
+    antes = resumen_borrado_soporte(empresa_id)
+    now = ahora().isoformat(timespec="seconds")
+    conn = get_connection()
+    cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM soporte_reportes WHERE empresa_id = %s", (empresa_id,))
+        cur.execute("DELETE FROM soporte_catalogos WHERE empresa_id = %s AND tipo IN ('falla', 'causa')", (empresa_id,))
+        # Las marcas evitan que se vuelvan a llenar solas (fallas de antes / causas de siempre).
+        for marca, nombre in (("falla_reinicio", "(hecho)"), ("causa_inicial", "(lista inicial)")):
+            cur.execute("SELECT 1 FROM soporte_catalogos WHERE empresa_id = %s AND tipo = %s", (empresa_id, marca))
+            if not cur.fetchone():
+                cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, %s, %s, %s)",
+                            (empresa_id, marca, nombre, now))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cur.close(); conn.close()
+    return antes
+
+
 def quitar_causa_soporte(empresa_id, nombre):
     """Ya no sale para elegir; los reportes que la tenían la conservan."""
     causas_soporte(empresa_id)
