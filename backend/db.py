@@ -2243,6 +2243,19 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS estado_antes_cancelar TEXT;
         -- En qué base de Microsip se registró al aprobarla ('real' | 'pruebas'); NULL = antes del 2 dic 2026.
         ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS microsip_base TEXT;
+        -- Vacaciones manuales (9 dic 2026, Mark Inc): RH/el administrador le asigna a mano a cada empleado los días
+        -- que tiene disponibles (ya no se consultan los periodos de Microsip). Cada asignación queda guardada;
+        -- la vigente es la última. Lo que se apruebe después se descuenta de ahí y se sigue registrando en Microsip.
+        CREATE TABLE IF NOT EXISTS vacaciones_asignaciones (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            usuario_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            dias NUMERIC NOT NULL,
+            nota TEXT,
+            asignado_por_id INTEGER REFERENCES users(id),
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_vac_asig_usuario ON vacaciones_asignaciones (empresa_id, usuario_id, id);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_por_id INTEGER REFERENCES users(id);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_en TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS motivo_cancelacion TEXT;
@@ -12659,6 +12672,77 @@ def resolver_solicitud_vacaciones_microsip(solicitud_id, admin_id, estado, respu
     conn.commit()
     cur.close(); conn.close()
     return ok
+
+
+def asignar_vacaciones_manual(empresa_id, usuario_id, dias, nota, asignado_por_id):
+    """RH le pone a mano los días disponibles a un empleado (desde hoy cuenta lo que se apruebe después)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO vacaciones_asignaciones (empresa_id, usuario_id, dias, nota, asignado_por_id, creado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                (empresa_id, usuario_id, dias, nota, asignado_por_id, ahora().isoformat(timespec="seconds")))
+    nuevo = cur.fetchone()["id"]
+    conn.commit()
+    cur.close(); conn.close()
+    return nuevo
+
+
+def asignaciones_vacaciones(empresa_id, usuario_id=None):
+    """Historial de asignaciones (la más nueva primero)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    q = """SELECT a.*, u.nombre_completo AS asignado_por_nombre FROM vacaciones_asignaciones a
+           LEFT JOIN users u ON u.id = a.asignado_por_id WHERE a.empresa_id = %s"""
+    params = [empresa_id]
+    if usuario_id:
+        q += " AND a.usuario_id = %s"; params.append(usuario_id)
+    cur.execute(q + " ORDER BY a.id DESC", params)
+    filas = [dict(f) for f in cur.fetchall()]
+    cur.close(); conn.close()
+    for f in filas:
+        f["dias"] = float(f["dias"])
+    return filas
+
+
+def _saldo_manual(asignacion, solicitudes):
+    """Disponibles = días asignados − aprobadas DESPUÉS de asignarlos. Las pendientes se apartan (no se pueden volver
+    a pedir) pero no se dan por tomadas hasta que RH las apruebe."""
+    if not asignacion:
+        return {"asignados": None, "asignado_en": None, "nota": None, "asignado_por_nombre": None,
+                "tomados": 0.0, "pendientes": round(sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente"), 2),
+                "disponibles": 0.0, "para_pedir": 0.0}
+    desde = asignacion["creado_en"]
+    tomados = sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "aprobada" and (s.get("resuelto_en") or "") >= desde)
+    pendientes = sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente")
+    disp = asignacion["dias"] - tomados
+    return {"asignados": asignacion["dias"], "asignado_en": desde, "nota": asignacion.get("nota"),
+            "asignado_por_nombre": asignacion.get("asignado_por_nombre"),
+            "tomados": round(tomados, 2), "pendientes": round(pendientes, 2),
+            "disponibles": round(disp, 2), "para_pedir": round(max(disp - pendientes, 0), 2)}
+
+
+def saldo_vacaciones_manual(empresa_id, usuario_id):
+    asig = asignaciones_vacaciones(empresa_id, usuario_id)
+    return _saldo_manual(asig[0] if asig else None, listar_solicitudes_vacaciones_microsip(empresa_id, usuario_id))
+
+
+def saldos_vacaciones_manual(empresa_id):
+    """Para RH → Vacaciones → Días por empleado: todas las personas activas con su saldo."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, nombre_completo, puesto, numero_empleado FROM users
+                   WHERE empresa_id = %s AND activo AND rol <> 'master' ORDER BY nombre_completo""", (empresa_id,))
+    personas = [dict(f) for f in cur.fetchall()]
+    cur.close(); conn.close()
+    ultima = {}
+    for a in asignaciones_vacaciones(empresa_id):
+        ultima.setdefault(a["usuario_id"], a)
+    sols = {}
+    for s in listar_solicitudes_vacaciones_microsip(empresa_id):
+        sols.setdefault(s["usuario_id"], []).append(s)
+    for p in personas:
+        p.update(_saldo_manual(ultima.get(p["id"]), sols.get(p["id"], [])))
+    return personas
 
 
 def marcar_error_solicitud_vacaciones_microsip(solicitud_id, error):

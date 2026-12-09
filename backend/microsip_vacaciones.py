@@ -84,7 +84,7 @@ def _fecha_final(inicio, dias, dias_descanso=(6,)):
         d += timedelta(days=1)
 
 
-def _registrar(esq, empleado_id, fecha_inicio, dias, descripcion, estatus=None, avisos=None):
+def _registrar(esq, empleado_id, fecha_inicio, dias, descripcion, estatus=None, avisos=None, validar_saldo=True):
     avisos = avisos if avisos is not None else []
     cols = esq.columnas("VACACIONES")
     if not cols:
@@ -92,7 +92,7 @@ def _registrar(esq, empleado_id, fecha_inicio, dias, descripcion, estatus=None, 
     inicio = _a_fecha(fecha_inicio)
     hoy = _hoy()
     disponibles = _saldo(esq, empleado_id, inicio if inicio > hoy else hoy)
-    if float(dias) > disponibles + 1e-6:
+    if validar_saldo and float(dias) > disponibles + 1e-6:
         raise mse.ErrorMicrosip("Vacaciones", f"en Microsip solo tiene {disponibles:g} día(s) disponible(s) y se pidieron {float(dias):g}")
 
     plantilla = esq.fila("SELECT FIRST 1 * FROM VACACIONES ORDER BY FECHA_INICIAL DESC") or {}
@@ -130,14 +130,15 @@ def _registrar(esq, empleado_id, fecha_inicio, dias, descripcion, estatus=None, 
             "disponibles_antes": disponibles, "disponibles_despues": round(disponibles - float(dias), 4), "avisos": avisos}
 
 
-def registrar_vacacion(config, *, numero_empleado, fecha_inicio, dias, descripcion, estatus=None, usuario=None, probar=False):
+def registrar_vacacion(config, *, numero_empleado, fecha_inicio, dias, descripcion, estatus=None, usuario=None, probar=False,
+                       validar_saldo=True):
     con = mse._conectar(config)
     try:
         esq = mse._Esquema(con.cursor(), usuario)
         emp = _empleado(esq, numero_empleado)
         if not emp:
             raise mse.ErrorMicrosip("Empleado", f"no existe el empleado número {numero_empleado} en Microsip")
-        r = _registrar(esq, emp["EMPLEADO_ID"], fecha_inicio, dias, descripcion, estatus)
+        r = _registrar(esq, emp["EMPLEADO_ID"], fecha_inicio, dias, descripcion, estatus, validar_saldo=validar_saldo)
         if probar:
             con.rollback()
         else:

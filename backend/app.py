@@ -6250,6 +6250,8 @@ def api_mis_vacaciones(usuario: dict = Depends(requiere_empresa)):
     prueba = db.empleado_prueba_activo_de_usuario(usuario["empresa_id"], usuario["id"])
     if prueba:
         return _mis_vacaciones_prueba(usuario, prueba)
+    if _vacaciones_manuales(usuario["empresa_id"]):
+        return _mis_vacaciones_manual(usuario, persona)
 
     if persona.get("fecha_ingreso_ajustada"):
         dias_consumidos_microsip = 0.0
@@ -6404,6 +6406,8 @@ def api_solicitar_vacacion_ajuste(payload: SolicitudVacacionAjuste, usuario: dic
     prueba = db.empleado_prueba_activo_de_usuario(usuario["empresa_id"], usuario["id"])
     if prueba:
         return _solicitar_vacaciones_prueba(usuario, prueba, payload)
+    if persona and _vacaciones_manuales(usuario["empresa_id"]):
+        return _solicitar_vacaciones_manual(usuario, persona, payload)
     if persona and not persona.get("fecha_ingreso_ajustada"):
         return _solicitar_vacaciones_microsip(usuario, persona, payload)
     if not persona or not persona.get("fecha_ingreso_ajustada"):
@@ -6461,6 +6465,104 @@ def _dias_vigentes_microsip(periodos, desde=None):
                      if p["dias_disponibles"] > 0 and (not p.get("fecha_caducidad") or p["fecha_caducidad"][:10] >= hoy)), 2)
 
 
+# ---- Vacaciones manuales (9 dic 2026): empresas con Microsip (Mark Inc) ----
+# Ya NO se consultan los periodos de Microsip: RH le asigna a mano a cada empleado los días que tiene disponibles
+# (RH → Vacaciones → 📋 Días por empleado). Lo que pide se aparta, RH lo aprueba, se descuenta de lo asignado y se
+# registra en Microsip Nómina (VACACIONES) como siempre. Los empleados en prueba siguen con su ficha.
+
+def _vacaciones_manuales(empresa_id):
+    return not db.config_rh_empresa(empresa_id)["rh_sin_microsip"]
+
+
+def _mis_vacaciones_manual(usuario, persona):
+    eid = usuario["empresa_id"]
+    sal = db.saldo_vacaciones_manual(eid, usuario["id"])
+    solicitudes = db.listar_solicitudes_vacaciones_microsip(eid, usuario["id"])
+    for x in solicitudes:
+        x.update({k: v for k, v in _periodo_vacacion(x["fecha_inicio"], x["dias"] or 0).items() if k != "dias_lista"})
+    aviso = None
+    if sal["asignados"] is None:
+        aviso = "Recursos Humanos todavía no te asigna tus días de vacaciones. En cuanto lo haga, aquí los verás y podrás pedirlos."
+    elif not persona.get("numero_empleado"):
+        aviso = "No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil para poder pedir vacaciones."
+    elif not _vacaciones_microsip_activas(eid):
+        aviso = "Pedir vacaciones desde la app todavía no está activado — pídelas con RH."
+    return {
+        "disponible": True,
+        "tipo": "manual",
+        "saldo": {"dias_otorgados": sal["asignados"] or 0, "dias_consumidos": sal["tomados"], "dias_disponibles": sal["disponibles"]},
+        "asignacion": {k: sal[k] for k in ("asignados", "asignado_en", "nota")},
+        "periodos": [],
+        "saldo_ajustado": None,
+        "puede_solicitar": aviso is None and sal["para_pedir"] > 0,
+        "dias_pendientes": sal["pendientes"],
+        "dias_para_pedir": sal["para_pedir"],
+        "solicitudes": solicitudes,
+        "aviso": aviso,
+    }
+
+
+def _solicitar_vacaciones_manual(usuario, persona, payload):
+    eid = usuario["empresa_id"]
+    if not _vacaciones_microsip_activas(eid):
+        raise HTTPException(status_code=403, detail="Pedir vacaciones desde la app todavía no está activado — pídelas con RH.")
+    if not persona.get("numero_empleado"):
+        raise HTTPException(status_code=400, detail="No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil.")
+    sal = db.saldo_vacaciones_manual(eid, usuario["id"])
+    if sal["asignados"] is None:
+        raise HTTPException(status_code=400, detail="RH todavía no te asigna tus días de vacaciones.")
+    fechas, tramos = _dias_de_vacaciones(payload)
+    inicio, total = fechas[0], float(len(fechas))
+    if total > sal["para_pedir"] + 1e-6:
+        pend = sal["pendientes"]
+        raise HTTPException(status_code=400, detail=f"No tienes suficientes días: te quedan {sal['para_pedir']:g}"
+                                                    f"{f' (y {pend:g} ya pedidos esperando a RH)' if pend else ''}, pediste {total:g}.")
+    desc = _limpio(payload.descripcion)
+    ids = [db.crear_solicitud_vacaciones_microsip(eid, usuario["id"], ini, float(n), _texto_tramo(desc, i, len(tramos), ini, n))
+           for i, (ini, n) in enumerate(tramos)]
+    _avisar_vacaciones_rh(usuario, inicio, total)
+    return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente", "tipo": "manual"}
+
+
+class AsignarVacacionesIn(BaseModel):
+    dias: float = Field(ge=0, le=365)
+    nota: Optional[str] = Field(default=None, max_length=300)
+
+
+@app.get("/api/rh/vacaciones-dias")
+def api_rh_vacaciones_dias(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH → Vacaciones → Días por empleado: lo asignado a mano, lo tomado desde entonces, lo pendiente y lo disponible."""
+    return {"manual": _vacaciones_manuales(usuario["empresa_id"]), "empleados": db.saldos_vacaciones_manual(usuario["empresa_id"])}
+
+
+@app.get("/api/rh/empleado/{usuario_id}/vacaciones-dias")
+def api_rh_vacaciones_dias_historial(usuario_id: int, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if not db.obtener_usuario_por_id(usuario["empresa_id"], usuario_id):
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    return {"saldo": db.saldo_vacaciones_manual(usuario["empresa_id"], usuario_id),
+            "historial": db.asignaciones_vacaciones(usuario["empresa_id"], usuario_id)}
+
+
+@app.put("/api/rh/empleado/{usuario_id}/vacaciones-dias")
+def api_rh_asignar_vacaciones_dias(usuario_id: int, payload: AsignarVacacionesIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Pone los días DISPONIBLES que tiene hoy el empleado (reemplaza lo anterior; queda en el historial).
+    Lo que se apruebe de aquí en adelante se descuenta de estos días."""
+    if not _vacaciones_manuales(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="En esta empresa los días se calculan por ley con la fecha de ingreso.")
+    if not db.obtener_usuario_por_id(usuario["empresa_id"], usuario_id):
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    if payload.dias != round(payload.dias * 2) / 2:
+        raise HTTPException(status_code=400, detail="Usa días completos (o medios días).")
+    db.asignar_vacaciones_manual(usuario["empresa_id"], usuario_id, payload.dias, _limpio(payload.nota), usuario["id"])
+    sal = db.saldo_vacaciones_manual(usuario["empresa_id"], usuario_id)
+    try:
+        avisos.avisar_seguro([usuario_id], "🏖️ Tus días de vacaciones", f"RH te asignó {payload.dias:g} día(s) disponible(s).",
+                             modulo="rh", extra={"pantalla": "vacaciones"})
+    except Exception as e:
+        print(f"[avisos] vacaciones asignadas: {e}")
+    return {"ok": True, "saldo": sal}
+
+
 def _solicitar_vacaciones_microsip(usuario, persona, payload):
     if not _vacaciones_microsip_activas(usuario["empresa_id"]):
         raise HTTPException(status_code=403, detail="Pedir vacaciones desde la app todavía no está activado — pídelas con RH.")
@@ -6498,6 +6600,8 @@ def _tipo_mis_vacaciones(empresa_id, usuario_id):
     """Por qué vía van las vacaciones de esta persona: prueba, ajuste o microsip."""
     if db.empleado_prueba_activo_de_usuario(empresa_id, usuario_id):
         return "prueba"
+    if _vacaciones_manuales(empresa_id):
+        return "microsip"   # días asignados a mano por RH; las solicitudes se guardan igual y se registran en Microsip
     persona = db.obtener_usuario_por_id(empresa_id, usuario_id) or {}
     return "ajuste" if persona.get("fecha_ingreso_ajustada") else "microsip"
 
@@ -6856,7 +6960,9 @@ def api_resolver_vacacion_microsip_rh(solicitud_id: int, payload: ResolverVacaci
         r = microsip_vacaciones.registrar_vacacion(
             cfg, numero_empleado=sol["numero_empleado"], fecha_inicio=sol["fecha_inicio"], dias=sol["dias"],
             descripcion=sol.get("descripcion") or "Vacaciones (pedidas desde la app)",
-            estatus=cfg.get("rh_vac_microsip_estatus"), usuario=cfg.get("rh_vac_microsip_usuario"))
+            estatus=cfg.get("rh_vac_microsip_estatus"), usuario=cfg.get("rh_vac_microsip_usuario"),
+            # Con días asignados a mano por RH, el saldo lo lleva la app: Microsip solo registra la vacación.
+            validar_saldo=not _vacaciones_manuales(usuario["empresa_id"]))
     except microsip_escritura.ErrorMicrosip as e:
         db.marcar_error_solicitud_vacaciones_microsip(solicitud_id, str(e))
         raise HTTPException(status_code=400, detail=f"Microsip no aceptó las vacaciones — {e}")
