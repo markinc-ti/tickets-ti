@@ -17176,20 +17176,59 @@ def borrar_evidencia_soporte(reporte_id, evidencia_id):
 
 # Listas de Soporte que se arman con el botón +. Las de base salen aunque nadie haya agregado nada.
 CATALOGOS_SOPORTE = {"tipo_cliente": "Tipo de cliente", "tecnico": "Técnico que instaló", "deposito": "Depósito dental",
-                     "falla": "Falla"}
+                     "falla": "Falla", "modelo": "Modelo"}
 CATALOGOS_SOPORTE_BASE = {
     "tipo_cliente": ["Doctor / consultorio", "Clínica", "Escuela / universidad", "Hospital / gobierno", "Depósito dental"],
     "tecnico": [], "deposito": [],
-    "falla": ["No enciende", "Fuga de agua", "Fuga de aire", "No sube / no baja el sillón", "Pedal no responde",
-              "Lámpara no enciende", "Ruido extraño", "Escupidera / succión no funciona", "Jeringa triple no funciona"],
+    # Fallas: empiezan en cero (pedido de Soporte, 9 dic 2026) y se van creando con el botón +.
+    "falla": [],
+    # Modelos: los agrega o quita el administrador.
+    "modelo": [],
 }
+
+
+def _preparar_catalogos_soporte(cur, empresa_id):
+    """Una sola vez por empresa: borra las fallas que había (para empezar de cero) y llena los modelos con los que ya
+    se usaron en reportes. Deja una marca para no repetirlo."""
+    cur.execute("SELECT tipo FROM soporte_catalogos WHERE empresa_id = %s AND tipo IN ('falla_reinicio', 'modelo_inicial')", (empresa_id,))
+    hechas = {f["tipo"] for f in cur.fetchall()}
+    now = ahora().isoformat(timespec="seconds")
+    cambio = False
+    if "falla_reinicio" not in hechas:
+        cur.execute("DELETE FROM soporte_catalogos WHERE empresa_id = %s AND tipo = 'falla'", (empresa_id,))
+        cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'falla_reinicio', '(hecho)', %s) ON CONFLICT DO NOTHING",
+                    (empresa_id, now))
+        cambio = True
+    if "modelo_inicial" not in hechas:
+        cur.execute("""SELECT DISTINCT UPPER(TRIM(modelo)) AS m FROM soporte_reportes
+                       WHERE empresa_id = %s AND COALESCE(TRIM(modelo), '') <> '' AND modelo NOT LIKE '%%,%%'""", (empresa_id,))
+        for f in cur.fetchall():
+            cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'modelo', %s, %s) ON CONFLICT DO NOTHING",
+                        (empresa_id, f["m"][:150], now))
+        cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'modelo_inicial', '(hecho)', %s) ON CONFLICT DO NOTHING",
+                    (empresa_id, now))
+        cambio = True
+    return cambio
+
+
+def quitar_catalogo_soporte(empresa_id, tipo, nombre):
+    """Lo saca de la lista para elegir; los reportes que ya lo tenían lo conservan."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM soporte_catalogos WHERE empresa_id = %s AND tipo = %s AND LOWER(nombre) = LOWER(%s)", (empresa_id, tipo, nombre))
+    conn.commit()
+    cur.close(); conn.close()
+    return listar_catalogos_soporte(empresa_id)
 
 
 def listar_catalogos_soporte(empresa_id):
     """{tipo: [nombres]} con las de base + las que agregó la empresa (sin repetir, sin importar mayúsculas)."""
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("SELECT tipo, nombre FROM soporte_catalogos WHERE empresa_id = %s ORDER BY nombre", (empresa_id,))
+    if _preparar_catalogos_soporte(cur, empresa_id):
+        conn.commit()
+    cur.execute("SELECT tipo, nombre FROM soporte_catalogos WHERE empresa_id = %s AND tipo = ANY(%s) ORDER BY nombre",
+                (empresa_id, list(CATALOGOS_SOPORTE)))
     filas = cur.fetchall()
     cur.close(); conn.close()
     out = {t: list(v) for t, v in CATALOGOS_SOPORTE_BASE.items()}

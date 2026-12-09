@@ -25119,9 +25119,89 @@ function _sopSelectMas(id, tipo, valor) {
   return `<div style="display:flex; gap:6px;"><select id="${id}" style="flex:1;">${_sopOpciones(tipo, valor)}</select>
     <button type="button" class="secondary" title="Agregar ${SOP_LISTA_NOMBRE[tipo]}" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="sopAgregarALista('${tipo}', '${id}')">+</button></div>`;
 }
-function _sopFallasHtml(sel) {
-  return (_sopListas().falla || []).map(f => `<label style="font-size:13px; display:inline-flex; gap:5px; align-items:center; margin:2px 12px 2px 0;">
-    <input type="checkbox" class="sn_falla" style="width:auto;" value="${escapeHtml(f)}" ${(sel || []).includes(f) ? 'checked' : ''} /> ${escapeHtml(f)}</label>`).join('');
+// Marca los modelos que coinciden con la lista; si alguno no está, avisa (solo el admin puede agregarlo).
+function _sopMarcarModelos(texto, origen) {
+  const lista = _sopListas().modelo || [];
+  const pedidos = String(texto).split(',').map(x => x.trim()).filter(Boolean);
+  const si = [], no = [];
+  pedidos.forEach(m => { const x = lista.find(l => l.toLowerCase() === m.toLowerCase()); x ? si.push(x) : no.push(m); });
+  _sopRepintarChips('modelo', si);
+  const nota = document.getElementById('sn_modelo_nota');
+  if (nota) nota.textContent = no.length ? `${origen} "${no.join(', ')}" y no está en la lista de modelos${_sopEsAdmin() ? ': agrégalo con el +.' : ': pídele al administrador que lo agregue.'}` : '';
+}
+function _sopEsAdmin() { return !!(SESION && SESION.usuario && ['admin', 'master'].includes(SESION.usuario.rol)); }
+const SOP_CHIP_CLASE = { falla: 'sn_falla', modelo: 'sn_modelo_op' };
+// Botones que se prenden/apagan (selección múltiple) para fallas y modelos del alta.
+function _sopChipsHtml(tipo, sel) {
+  const lista = _sopListas()[tipo] || [];
+  const marcadas = (sel || []).filter(Boolean);
+  const todas = [...lista, ...marcadas.filter(m => !lista.some(x => x.toLowerCase() === m.toLowerCase()))];
+  if (!todas.length) return `<span style="font-size:12px; color:var(--muted);">${tipo === 'modelo'
+    ? (_sopEsAdmin() ? 'Sin modelos: agrégalos con el botón +.' : 'Sin modelos todavía: pídele al administrador que los agregue.')
+    : 'Sin fallas todavía: agrega la primera con el botón +.'}</span>`;
+  return todas.map(c => {
+    const on = marcadas.some(m => m.toLowerCase() === c.toLowerCase());
+    return `<button type="button" class="${SOP_CHIP_CLASE[tipo]} ${on ? 'on' : ''}" data-v="${escapeHtml(c)}" onclick="sopToggleChip(this)" style="${_sopChipEstilo(on)}">${on ? '✔ ' : ''}${escapeHtml(c)}</button>`;
+  }).join('');
+}
+function _sopChipEstilo(on) {
+  return `font-size:12px; padding:6px 10px; border-radius:16px; border:1px solid ${on ? '#2E9E6B' : 'rgba(155,157,159,.45)'}; background:${on ? 'rgba(46,158,107,.22)' : 'transparent'}; color:var(--text); cursor:pointer;`;
+}
+function sopToggleChip(b) {
+  b.classList.toggle('on');
+  const on = b.classList.contains('on');
+  b.style.cssText = _sopChipEstilo(on);
+  b.textContent = (on ? '✔ ' : '') + b.dataset.v;
+}
+function _sopMarcadas(tipo) { return [...document.querySelectorAll(`.${SOP_CHIP_CLASE[tipo]}.on`)].map(x => x.dataset.v); }
+function _sopRepintarChips(tipo, extra) {
+  const cont = document.getElementById(tipo === 'modelo' ? 'sn_modelos' : 'sn_fallas');
+  if (cont) cont.innerHTML = _sopChipsHtml(tipo, [..._sopMarcadas(tipo), ...(extra || [])]);
+}
+// Ventana del administrador: agregar o quitar opciones de una lista (modelos, fallas). Lo ya marcado en reportes se conserva.
+function sopGestionarLista(tipo) {
+  document.getElementById('sop_mini')?.remove();
+  const capa = document.createElement('div');
+  capa.id = 'sop_mini';
+  capa.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  const titulo = tipo === 'modelo' ? 'Modelos' : 'Fallas ("¿Cuál es el problema?")';
+  const pintar = (msg) => {
+    const lst = _sopListas()[tipo] || [];
+    capa.innerHTML = `<div class="cv-caja" style="background:var(--card, #1d1f21); max-width:420px; width:100%; padding:16px; max-height:85vh; overflow:auto;">
+      <h3 style="margin:0 0 4px;">⚙️ ${titulo}</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">Quitar uno solo lo saca de la lista; los reportes que ya lo tenían lo conservan.</p>
+      ${lst.map(c => `<div style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px dashed var(--line);">
+        <span style="font-size:13px;">${escapeHtml(c)}</span>
+        <button class="secondary" style="font-size:11px; padding:3px 8px; color:#D8192F;" data-q="${escapeHtml(c)}">Quitar</button></div>`).join('') || '<p style="font-size:12px; color:var(--muted);">La lista está vacía.</p>'}
+      <div style="display:flex; gap:6px; margin-top:12px;"><input id="sop_lista_txt" placeholder="${tipo === 'modelo' ? 'Nuevo modelo' : 'Nueva falla'}" maxlength="150" style="flex:1;" />
+        <button class="primary" id="sop_lista_add">Agregar</button></div>
+      <div class="error-msg">${msg ? escapeHtml(msg) : ''}</div>
+      <button class="secondary" style="width:100%; margin-top:10px;" id="sop_lista_ok">Listo</button></div>`;
+    capa.querySelectorAll('[data-q]').forEach(b => b.onclick = async () => {
+      if (!confirm(`¿Quitar "${b.dataset.q}" de la lista?`)) return;
+      try {
+        const r = await api(`/api/soporte/catalogos?tipo=${tipo}&nombre=${encodeURIComponent(b.dataset.q)}`, { method: 'DELETE' });
+        SOP.catalogos = { ...(SOP.catalogos || {}), listas: r.listas };
+        _sopRepintarChips(tipo); pintar();
+      } catch (e) { pintar(e.message); }
+    });
+    const agregar = async () => {
+      const nombre = document.getElementById('sop_lista_txt').value.trim();
+      if (nombre.length < 2) { pintar('Escribe el nombre.'); return; }
+      try {
+        const r = await api('/api/soporte/catalogos', { method: 'POST', body: JSON.stringify({ tipo, nombre }) });
+        SOP.catalogos = { ...(SOP.catalogos || {}), listas: r.listas };
+        _sopRepintarChips(tipo, [r.nombre]); pintar();
+        document.getElementById('sop_lista_txt').focus();
+      } catch (e) { pintar(e.message); }
+    };
+    document.getElementById('sop_lista_add').onclick = agregar;
+    document.getElementById('sop_lista_txt').addEventListener('keydown', (e) => { if (e.key === 'Enter') agregar(); });
+    document.getElementById('sop_lista_ok').onclick = () => capa.remove();
+  };
+  document.body.appendChild(capa);
+  pintar();
+  setTimeout(() => document.getElementById('sop_lista_txt')?.focus(), 30);
 }
 // Ventana breve, sin salirte del reporte: agrega la opción a la lista y la deja elegida.
 function sopAgregarALista(tipo, destino) {
@@ -25143,9 +25223,8 @@ function sopAgregarALista(tipo, destino) {
     try {
       const r = await api('/api/soporte/catalogos', { method: 'POST', body: JSON.stringify({ tipo, nombre }) });
       SOP.catalogos = { ...(SOP.catalogos || {}), listas: r.listas };
-      if (tipo === 'falla') {
-        const marcadas = [...document.querySelectorAll('.sn_falla:checked')].map(x => x.value).concat([r.nombre]);
-        document.getElementById(destino).innerHTML = _sopFallasHtml(marcadas);
+      if (tipo === 'falla' || tipo === 'modelo') {
+        _sopRepintarChips(tipo, [r.nombre]);
       } else {
         document.getElementById(destino).innerHTML = _sopOpciones(tipo, r.nombre);
       }
@@ -25203,7 +25282,10 @@ async function abrirNuevoSoporte() {
     ${et('4. Equipo')}
     <div class="row-2">
       <div class="field"><label>Marca *</label><select id="sn_unidad"><option value="">— Elige —</option>${marcas.map(m => `<option>${escapeHtml(m)}</option>`).join('')}</select></div>
-      <div class="field"><label>Modelo *</label><input id="sn_modelo" list="sn_l_modelo" />${_datalist('sn_l_modelo', sg.modelo)}</div>
+      <div class="field"><div style="display:flex; align-items:center; gap:8px;"><label style="margin:0;">Modelo * <span style="font-weight:400; color:var(--muted);">(puedes marcar varios)</span></label>
+          ${_sopEsAdmin() ? `<button type="button" class="secondary" title="Agregar o quitar modelos" style="padding:1px 10px; font-size:15px; font-weight:800;" onclick="sopGestionarLista('modelo')">+</button>` : ''}</div>
+        <div id="sn_modelos" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">${_sopChipsHtml('modelo', [])}</div>
+        <div id="sn_modelo_nota" style="font-size:11px; color:#E6A014; margin-top:3px;"></div></div>
     </div>
     <div class="row-2">
       <div class="field"><label>Técnico que lo instaló *</label>${_sopSelectMas('sn_tecnico', 'tecnico', '')}</div>
@@ -25220,8 +25302,8 @@ async function abrirNuevoSoporte() {
     </div>
     ${et('5. ¿Cuál es el problema? *')}
     <label style="font-size:12px; font-weight:700;">Fallas</label>
-    <div style="display:flex; gap:6px; align-items:flex-start;"><div id="sn_fallas" style="flex:1;">${_sopFallasHtml([])}</div>
-      <button type="button" class="secondary" title="Agregar falla" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="sopAgregarALista('falla', 'sn_fallas')">+</button></div>
+    <div style="display:flex; gap:6px; align-items:flex-start;"><div id="sn_fallas" style="flex:1; display:flex; flex-wrap:wrap; gap:6px;">${_sopChipsHtml('falla', [])}</div>
+      <button type="button" class="secondary" title="${_sopEsAdmin() ? 'Agregar o quitar fallas' : 'Agregar falla'}" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="${_sopEsAdmin() ? "sopGestionarLista('falla')" : "sopAgregarALista('falla', 'sn_fallas')"}">+</button></div>
     <div class="field" style="margin-top:6px;"><textarea id="sn_problema" rows="3" placeholder="Lo que reporta el cliente, con el mayor detalle posible"></textarea></div>
     ${et('6. Evidencia (fotos, videos o audios del WhatsApp)')}
     <p style="font-size:12px; color:var(--muted); margin:4px 0;">En WhatsApp: mantén presionada la foto o video → Guardar / Compartir → y aquí elígelos. En WhatsApp Web: descárgalos y súbelos.</p>
@@ -25330,7 +25412,7 @@ async function sopLeerSerie(input) {
     if (!j.numero_serie) { info.innerHTML = '<span style="color:#E6A014;">No se alcanzó a leer la serie. Escríbela o toma otra foto más cerca y con luz.</span>'; return; }
     document.getElementById('sn_serie').value = j.numero_serie;
     document.getElementById('sn_sinserie').checked = false; document.getElementById('sn_serie').disabled = false;
-    if (j.modelo && !document.getElementById('sn_modelo').value) document.getElementById('sn_modelo').value = j.modelo;
+    if (j.modelo) _sopMarcarModelos(j.modelo, 'La etiqueta dice');
     if (j.marca && /peymar/i.test(j.marca)) document.getElementById('sn_unidad').value = 'Peymar';
     info.innerHTML = `✅ Serie leída de la foto: <b>${escapeHtml(j.numero_serie)}</b>${j.modelo ? ` · modelo ${escapeHtml(j.modelo)}` : ''}${j.confianza === 'baja' ? ' <span style="color:#E6A014;">(revísala, la foto no se ve muy clara)</span>' : ''}. La foto se guarda como evidencia.`;
     sopBuscarSerie(true);
@@ -25355,7 +25437,7 @@ function sopUsarDatosSerie() {
   const u = SOP_NUEVO.ultimo || {};
   const pon = (id, v) => { const el = document.getElementById(id); if (el && v) el.value = v; };
   pon('sn_nombre', u.cliente_nombre); pon('sn_tel', u.cliente_telefono); pon('sn_email', u.cliente_email); pon('sn_ciudad', u.cliente_ciudad);
-  pon('sn_dir', u.cliente_direccion); pon('sn_modelo', u.modelo); pon('sn_estado', u.cliente_estado); pon('sn_cp', u.cliente_cp);
+  pon('sn_dir', u.cliente_direccion); if (u.modelo) _sopMarcarModelos(u.modelo, 'El reporte anterior dice'); pon('sn_estado', u.cliente_estado); pon('sn_cp', u.cliente_cp);
   if (u.fecha_instalacion) { if (u.fecha_instalacion === 'No sabe') { document.getElementById('sn_finst_nosabe').checked = true; document.getElementById('sn_finst').disabled = true; } else pon('sn_finst', u.fecha_instalacion); }
   if (u.tipo_unidad && ['Peymar', 'Otros'].includes(u.tipo_unidad)) pon('sn_unidad', u.tipo_unidad);
   [['sn_ctipo', 'tipo_cliente', u.cliente_tipo], ['sn_tecnico', 'tecnico', u.tecnico_instalo], ['sn_deposito', 'deposito', u.deposito_venta]]
@@ -25400,7 +25482,8 @@ async function crearSoporte(btn) {
   const err = document.getElementById('sn_error'); err.textContent = '';
   const sinSerie = document.getElementById('sn_sinserie').checked;
   const serie = sinSerie ? 'SIN SERIE' : v('sn_serie').toUpperCase();
-  const fallas = [...document.querySelectorAll('.sn_falla:checked')].map(x => x.value);
+  const fallas = _sopMarcadas('falla');
+  const modelos = _sopMarcadas('modelo');
   if (!serie) { err.textContent = 'Primero el número de serie: escríbelo o tómale foto a la etiqueta.'; document.getElementById('sn_serie').focus(); return; }
   if (!tipo) { err.textContent = 'Elige el tipo de servicio: mantenimiento o garantía.'; return; }
   if (!v('sn_nombre')) { err.textContent = 'Falta el nombre del cliente.'; return; }
@@ -25415,7 +25498,7 @@ async function crearSoporte(btn) {
   if (!v('sn_ciudad')) faltan.push('ciudad');
   if (!v('sn_dir')) faltan.push('dirección');
   if (!v('sn_unidad')) faltan.push('marca');
-  if (!v('sn_modelo')) faltan.push('modelo');
+  if (!modelos.length) faltan.push('modelo');
   if (!v('sn_tecnico')) faltan.push('técnico que lo instaló');
   if (!v('sn_deposito')) faltan.push('depósito que le vendió');
   if (!finst) faltan.push('fecha de instalación (o "No la sabe")');
@@ -25428,7 +25511,7 @@ async function crearSoporte(btn) {
       const r = await api('/api/soporte', { method: 'POST', body: JSON.stringify({
         tipo_servicio: tipo, cliente_nombre: v('sn_nombre'), cliente_telefono: v('sn_tel') || null, cliente_email: v('sn_email') || null,
         cliente_ciudad: v('sn_ciudad') || null, cliente_direccion: v('sn_dir') || null, tipo_unidad: v('sn_unidad') || null,
-        modelo: v('sn_modelo') || null, numero_serie: serie, problema: v('sn_problema') || null,
+        modelo: modelos.join(', ') || null, numero_serie: serie, problema: v('sn_problema') || null,
         cliente_tipo: v('sn_ctipo') || null, tecnico_instalo: v('sn_tecnico') || null, deposito_venta: v('sn_deposito') || null,
         ultimo_servicio: ultimo || null, fallas, fecha_instalacion: finst, cliente_estado: v('sn_estado'), cliente_cp: v('sn_cp') }) });
       if (SOP_NUEVO.fotoSerie) await subirEvidenciasSoporte(r.id, [SOP_NUEVO.fotoSerie], 'reporte', document.getElementById('sn_progreso'));
@@ -25574,10 +25657,14 @@ function _telWhatsApp(tel) {
   return d;
 }
 
-function _pasosSoporte(estado) {
+function _pasosSoporte(estado, r) {
   if (estado === 'cancelado') return `<div style="margin:8px 0;">${sopChip('cancelado')}</div>`;
-  const i = SOP_PASOS.indexOf(estado);
-  const nombres = ['Orden / firma', 'Diagnóstico', 'Resolución', 'Enviado / visita', 'Instalado', 'Cerrado'];
+  // Apartado interno = penúltimo paso: después de instalado y antes de cerrar (firma de conformidad).
+  const listo = !!(((r || SOP.actual || {}).seguimiento || {}).interno_listo);
+  let i = SOP_PASOS.indexOf(estado);
+  if (estado === 'instalado') i = listo ? 6 : 5;
+  else if (estado === 'cerrado') i = 6;
+  const nombres = ['Orden / firma', 'Diagnóstico', 'Resolución', 'Enviado / visita', 'Instalado', '🔒 Apartado interno', 'Cerrado'];
   return `<div style="display:flex; gap:4px; margin:10px 0; flex-wrap:wrap;">${nombres.map((n, k) => `
     <div style="flex:1; min-width:90px; text-align:center; font-size:11px; font-weight:700; padding:6px 4px; border-radius:6px;
       background:${k < i ? 'rgba(46,158,107,0.18)' : k === i ? 'rgba(91,155,213,0.25)' : 'rgba(155,157,159,0.12)'};
@@ -25625,7 +25712,10 @@ function pintarReporteSoporte() {
   if (r.estado === 'resolucion_enviada' && r.veredicto === 'ajuste_sencillo' && !(r.refacciones || []).some(x => (x.descripcion || '').trim())) {
     acciones.push(`<button class="secondary" onclick="cambiarEstadoSoporte('cerrado')">Cerrar (ajuste resuelto sin envío)</button>`);
   }
-  if (r.estado === 'instalado') {
+  if (r.estado === 'instalado' && !(r.seguimiento || {}).interno_listo) {
+    acciones.push(`<button class="primary" onclick="sopIrInterno()">🔒 Llenar el apartado interno (penúltimo paso)</button>`);
+  }
+  if (r.estado === 'instalado' && (r.seguimiento || {}).interno_listo) {
     acciones.push(`<button class="primary" onclick="sopWhatsConformidad()">📲 Mandar WhatsApp para firma de conformidad</button>`);
     acciones.push(`<button class="secondary" onclick="abrirFirmaPresencialSoporte('conformidad')">✍️ Conformidad aquí (en persona)</button>`);
     acciones.push(`<button class="secondary" onclick="cambiarEstadoSoporte('cerrado')">Cerrar sin firma (con motivo)</button>`);
@@ -25642,7 +25732,7 @@ function pintarReporteSoporte() {
       <span id="sop_guardado" style="font-size:11px; font-weight:400; color:var(--muted); margin-left:8px;"></span></h2>
     <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">${sopTipo(r.tipo_servicio)} ${sopChip(r.estado)}
       <span style="font-size:11px; color:var(--muted);">Creado ${escapeHtml((r.creado_en || '').replace('T', ' ').slice(0, 16))} por ${escapeHtml(r.creado_por_nombre || '—')}</span></div>
-    ${_pasosSoporte(r.estado)}
+    ${_pasosSoporte(r.estado, r)}
     ${bloqueado ? `<div class="cv-caja" style="border-color:#2E9E6B; font-size:13px; margin-bottom:10px; display:flex; gap:12px; align-items:center;">
         ${r.conformidad_base64 ? `<img src="${r.conformidad_base64}" style="height:46px; background:#fff; border-radius:4px;" />` : ''}
         <div>🔒 <b>Caso cerrado con firma de conformidad</b> de ${escapeHtml(r.conformidad_nombre || '')} el ${escapeHtml((r.conformidad_en || '').replace('T', ' ').slice(0, 16))}
@@ -25744,7 +25834,8 @@ function pintarReporteSoporte() {
       ${sg.instalado ? `<p style="font-size:13px; margin-top:10px;">🔧 Instalado el ${escapeHtml((sg.instalado.en || '').replace('T', ' ').slice(0, 16))} por ${sg.instalado.quien === 'doctor' ? 'el doctor' : 'el técnico'}${sg.instalado.nota ? ` — ${escapeHtml(sg.instalado.nota)}` : ''}.</p>` : ''}
     `, ['enviado', 'instalado'].includes(r.estado)) : ''}
 
-    ${seccionColapsable('sop_interno', '🔒 Apartado interno (solo la empresa — no sale en ningún documento)', `
+    ${!['instalado', 'cerrado'].includes(r.estado) && !(sg.interno_listo) ? `<div class="cv-caja" style="margin:8px 0; font-size:12px; color:var(--muted);">🔒 <b>Apartado interno</b> — se llena al final, como penúltimo paso: cuando el equipo ya quedó instalado / reparado y antes de cerrar el caso.</div>` :
+    seccionColapsable('sop_interno', `🔒 Apartado interno — penúltimo paso${sg.interno_listo ? ' ✔' : ''} (solo la empresa, no sale en ningún documento)`, `
       <div style="display:flex; align-items:center; gap:8px;"><label style="font-size:12px; font-weight:700;">El problema fue por: <span style="font-weight:400; color:var(--muted);">(puedes marcar varias)</span></label>
         ${['admin', 'master'].includes(SESION.usuario.rol) && !cerrado ? `<button type="button" class="secondary" title="Agregar o quitar problemas de la lista" style="padding:2px 10px; font-size:16px; font-weight:800;" onclick="sopEditarCausas()">+</button>` : ''}</div>
       <div id="si_causas" style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 10px;">${_sopCausasHtml(cat.causas || [], i.causas || [])}</div>
@@ -25753,10 +25844,6 @@ function pintarReporteSoporte() {
       <div class="row-2">
         <div class="field"><label>Distribuidor que vendió la unidad / equipo</label><input id="si_dist" list="si_l_dist" value="${escapeHtml(i.distribuidor || '')}" />${_datalist('si_l_dist', sug.distribuidor)}</div>
         <div class="field"><label>Método de envío</label><input id="si_metodo" value="${escapeHtml(i.metodo_envio || '')}" placeholder="ej. Paquetería, flete propio, entrega directa" /></div>
-      </div>
-      <div class="row-2">
-        <div class="field"><label>Fecha de compra del equipo</label><input id="si_fcompra" type="date" value="${escapeHtml(i.fecha_compra || '')}" /></div>
-        <div class="field"><label>Folio de fábrica</label><input id="si_ffab" value="${escapeHtml(i.folio_fabrica || '')}" /></div>
       </div>
       <div class="field"><label>Empresa de paquetería</label><input id="si_paqnom" list="si_l_paq" value="${escapeHtml(i.paqueteria_nombre || '')}" />${_datalist('si_l_paq', [...(cat.paqueterias || []), ...(sug.paqueteria_nombre || [])])}</div>
       <div class="field"><label>Guía</label><div style="font-size:13px; padding:6px 0;">${i.guia ? escapeHtml(i.guia) : '—'} <span style="font-size:11px; color:var(--muted);">(se captura en Envío del diagnóstico; el cliente la ve)</span></div></div>
@@ -25767,12 +25854,16 @@ function pintarReporteSoporte() {
           <td><input class="ct_monto" type="number" min="0" step="0.01" value="${escapeHtml(c.monto ?? '')}" oninput="totalCostosSoporte()" /></td>
           <td><button class="secondary" style="padding:2px 6px;" onclick="this.closest('tr').remove(); totalCostosSoporte();">✕</button></td></tr>`).join('')}</tbody>
         <tfoot><tr><td style="text-align:right; font-weight:800;">Total</td><td id="si_total" style="font-weight:800;">${fmtPesos(i.costo_total || 0)}</td><td></td></tr></tfoot></table>
-      <div style="display:flex; gap:8px; flex-wrap:wrap; margin:4px 0 10px;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin:4px 0 10px; align-items:center;">
         <button class="secondary" style="font-size:12px;" onclick="agregarFilaSoporte('si_costos')">+ Costo</button>
-        ${cerrado ? '' : '<button class="primary" style="font-size:12px;" onclick="guardarInternoSoporte(this)">💾 Guardar costos</button>'}</div>
+        ${cerrado ? '' : '<button class="primary" style="font-size:12px;" onclick="guardarInternoSoporte(this)">💾 Guardar costos</button>'}
+        <label style="font-size:12px; display:inline-flex; gap:6px; align-items:center;"><input type="checkbox" id="si_sincostos" style="width:auto;" ${i.sin_costos ? 'checked' : ''} /> No hubo costos para la empresa</label></div>
       <div class="field"><label>Notas internas</label><textarea id="si_notas" rows="2">${escapeHtml(i.notas || '')}</textarea></div>
-      ${cerrado ? '' : '<button class="secondary" onclick="guardarInternoSoporte(this)">🔒 Guardar apartado interno</button>'}
-    `, false)}
+      ${cerrado ? '' : `<div style="display:flex; gap:8px; flex-wrap:wrap;"><button class="secondary" onclick="guardarInternoSoporte(this)">🔒 Guardar apartado interno</button>
+        ${r.estado === 'instalado' && !sg.interno_listo ? '<button class="primary" onclick="sopTerminarInterno(this)">✅ Terminar apartado interno</button>' : ''}</div>`}
+      ${sg.interno_listo ? `<p style="font-size:12px; color:#2E9E6B; margin:8px 0 0;">✔ Terminado el ${escapeHtml((sg.interno_listo.en || '').replace('T', ' ').slice(0, 16))}. Ya se puede pedir la firma de conformidad.</p>` : ''}
+      <div id="si_msg" class="error-msg"></div>
+    `, r.estado === 'instalado' && !sg.interno_listo)}
 
     ${enc ? seccionColapsable('sop_enc', '⭐ Encuesta de satisfacción', `
       <table class="users" style="font-size:13px;">
@@ -25849,7 +25940,7 @@ function _cuerpoCompletoSoporte() {
   const c = {};
   if (document.getElementById('sd_nombre')) Object.assign(c, _cuerpoDatosSoporte());
   if (document.getElementById('sd_diag')) Object.assign(c, _cuerpoDiagnostico());
-  if (document.getElementById('si_falla')) c.interno = _cuerpoInternoSoporte();
+  if (document.getElementById('si_falla') || document.getElementById('sd_guia') || document.getElementById('si_fcompra')) c.interno = _cuerpoInternoSoporte();
   const sgc = _cuerpoSeguimientoSoporte();
   if (sgc) c.seguimiento = sgc;
   return c;
@@ -25936,16 +26027,42 @@ async function enviarResolucionSoporte(btn) {
   });
 }
 
+// Lo que ya tenía el apartado interno + lo que está en pantalla (las piezas viven en distintas secciones:
+// guía en Envío, fecha de compra y folio de fábrica junto al F-35, y el resto en el apartado interno, que sale al final).
 function _cuerpoInternoSoporte() {
+  const prev = (SOP.actual || {}).interno || {};
+  const el = (id) => document.getElementById(id);
+  const val = (id, k) => el(id) ? el(id).value.trim() : (prev[k] ?? '');
+  const enPantalla = !!el('si_falla');
   return {
-    causas: [...document.querySelectorAll('.si_causa.on')].map(x => x.dataset.v),
-    causa_otro: document.getElementById('si_otro').value.trim(), causa_falla: document.getElementById('si_falla').value.trim(),
-    distribuidor: document.getElementById('si_dist').value.trim(),
-    fecha_compra: document.getElementById('si_fcompra').value, folio_fabrica: document.getElementById('si_ffab').value.trim(), metodo_envio: document.getElementById('si_metodo').value.trim(),
-    paqueteria_nombre: document.getElementById('si_paqnom').value.trim(), paqueteria_tipo: ((SOP.actual || {}).interno || {}).paqueteria_tipo || null,
-    guia: (document.getElementById('sd_guia') || {}).value?.trim() ?? ((SOP.actual || {}).interno || {}).guia ?? '', notas: document.getElementById('si_notas').value.trim(),
-    costos: [...document.querySelectorAll('#si_costos tr')].map(tr => ({ concepto: tr.querySelector('.ct_conc').value.trim(), monto: tr.querySelector('.ct_monto').value })),
+    ...prev,
+    causas: enPantalla ? [...document.querySelectorAll('.si_causa.on')].map(x => x.dataset.v) : (prev.causas || []),
+    causa_otro: val('si_otro', 'causa_otro'), causa_falla: val('si_falla', 'causa_falla'),
+    distribuidor: val('si_dist', 'distribuidor'), metodo_envio: val('si_metodo', 'metodo_envio'),
+    fecha_compra: val('si_fcompra', 'fecha_compra'), folio_fabrica: val('si_ffab', 'folio_fabrica'),
+    paqueteria_nombre: val('si_paqnom', 'paqueteria_nombre'), paqueteria_tipo: prev.paqueteria_tipo || null,
+    guia: val('sd_guia', 'guia'), notas: val('si_notas', 'notas'),
+    sin_costos: el('si_sincostos') ? el('si_sincostos').checked : !!prev.sin_costos,
+    costos: enPantalla ? [...document.querySelectorAll('#si_costos tr')].map(tr => ({ concepto: tr.querySelector('.ct_conc').value.trim(), monto: tr.querySelector('.ct_monto').value }))
+      : (prev.costos || []),
   };
+}
+
+function sopIrInterno() {
+  const cont = document.getElementById('cont_sec_sop_interno');
+  if (cont && cont.style.display === 'none') alternarSeccionColapsable('sop_interno');
+  (document.getElementById('si_causas') || cont)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+async function sopTerminarInterno(btn) {
+  if (!(await sopFlush())) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      SOP.actual = await api(`/api/soporte/${SOP.actual.id}/interno-listo`, { method: 'POST' });
+      pintarReporteSoporte();
+      if (confirm('Apartado interno terminado. ¿Le mandas ahora al cliente el WhatsApp para que firme de conformidad?')) sopWhatsConformidad();
+    } catch (e) { const m = document.getElementById('si_msg'); if (m) m.textContent = e.message; else alert(e.message); }
+  });
 }
 
 // "El problema fue por": botones que se prenden/apagan (varios a la vez). Las que ya tenía el reporte se conservan aunque
@@ -26158,6 +26275,7 @@ function _htmlSeguimientoSoporte(r) {
     paso(!!sg.guia_enviada_en, 'Guía de instalación enviada', f(sg.guia_enviada_en)),
     paso((r.evidencias || []).some(e => e.etapa === 'instalado'), 'Evidencia de que ya quedó (foto / video)', (n => n ? `${n} archivo(s)` : '')((r.evidencias || []).filter(e => e.etapa === 'instalado').length)),
     paso(!!sg.instalado, 'Pieza instalada / equipo reparado', sg.instalado ? `${sg.instalado.quien === 'doctor' ? 'el doctor' : 'el técnico'} · ${f(sg.instalado.en)}` : ''),
+    paso(!!sg.interno_listo, 'Apartado interno terminado (penúltimo paso)', sg.interno_listo ? f(sg.interno_listo.en) : ''),
     paso(!!r.conformidad_en, 'Firma de conformidad del cliente', r.conformidad_en ? `${escapeHtml(r.conformidad_nombre || '')} · ${f(r.conformidad_en)}` : (sg.conformidad_enviada_en ? `link enviado ${f(sg.conformidad_enviada_en)}` : '')),
   ];
   return seccionColapsable('sop_seg', '📍 Cómo va el proceso', `<div>${pasos.join('')}</div>`, false);
@@ -26261,8 +26379,12 @@ function _htmlAprobacionSoporte(r) {
       <button class="secondary" style="font-size:12px;" onclick="sopConfigDireccion()">⚙️ WhatsApp de Dirección${cfg.whatsapp_direccion ? '' : ' (sin capturar)'}</button>
       ${SESION && SESION.usuario && SESION.usuario.rol === 'admin' ? '<button class="secondary" style="font-size:12px;" onclick="sopQuienFirma()">✍️ ¿Quién firma como Dirección?</button>' : ''}
     </div>`;
+  const it = r.interno || {};
+  const datosF35 = `<div class="row-2" style="margin-top:8px;">
+      <div class="field"><label>Fecha de compra del equipo (para el F-35)</label><input id="si_fcompra" type="date" value="${escapeHtml(it.fecha_compra || '')}" ${cerrado ? 'disabled' : ''} /></div>
+      <div class="field"><label>Folio de fábrica (para el F-35)</label><input id="si_ffab" value="${escapeHtml(it.folio_fabrica || '')}" ${cerrado ? 'disabled' : ''} /></div></div>`;
   return `<div class="cv-caja" style="margin:4px 0 12px; font-size:13px; border-color:${ap === 'aprobada' ? '#2E9E6B' : ap === 'rechazada' ? '#D8192F' : ap === 'pendiente' ? '#E6A014' : 'var(--line)'};">
-    <b>🏢 Aprobación de Dirección y material de almacén</b>${estado}${botones}</div>`;
+    <b>🏢 Aprobación de Dirección y material de almacén</b>${estado}${datosF35}${botones}</div>`;
 }
 
 async function sopConfigDireccion() {
@@ -26408,6 +26530,7 @@ async function sopWhatsGuia(a) {
 
 async function sopWhatsConformidad() {
   const r = SOP.actual;
+  if (!(r.seguimiento || {}).interno_listo) { alert('Primero termina el 🔒 Apartado interno (penúltimo paso).'); return; }
   const empresa = META.empresa_nombre || '';
   const texto = `Hola ${r.cliente_nombre}, te saluda Soporte Técnico de ${empresa}. Nos da gusto que tu equipo ya quedó reparado (orden ${r.folio_txt}). Por favor confírmanos firmando de conformidad aquí: ${sopLiga(r)}`;
   window.open(`https://wa.me/${_telWhatsApp(r.cliente_telefono)}?text=${encodeURIComponent(texto)}`, '_blank');

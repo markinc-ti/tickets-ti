@@ -403,6 +403,9 @@ def material_pdf(r, empresa, solicita_nombre=None):
     if (seg.get("atencion") or "envio") != "envio" and (seg.get("visita") or {}).get("fecha"):
         envio += f" · visita {fdmy(seg['visita']['fecha'])} {seg['visita'].get('hora') or ''}".rstrip()
     causa = ", ".join(interno.get("causas") or []) + (f": {interno.get('causa_otro')}" if interno.get("causa_otro") else "")
+    if not causa:  # el apartado interno se llena al final; mientras, va el veredicto
+        causa = {"ajuste_sencillo": "Ajuste sencillo", "aplica_garantia": "Aplica garantía",
+                 "no_aplica_garantia": "No aplica garantía"}.get(r.get("veredicto") or "", "")
     aprobado = r.get("aprob_estado") == "aprobada"
     autorizo = ""
     obs = []
@@ -519,7 +522,7 @@ def material_pdf(r, empresa, solicita_nombre=None):
         rtxt(rx + 3.6 * cm, y, "Folio de Fábrica:", 7.4); valor(rx + 3.75 * cm, y, 2.25 * cm, interno.get("folio_fabrica"))
         y -= 0.42 * cm
         rtxt(x0 + 3.1 * cm, y, "Cliente:", 7.4); valor(x0 + 3.25 * cm, y, 7.2 * cm, (r.get("cliente_nombre") or "").upper(), centro=False)
-        rtxt(rx + 0.6 * cm, y, "Distribuidor:", 7.4); valor(rx + 0.75 * cm, y, 5.25 * cm, (interno.get("distribuidor") or "").upper(), centro=False)
+        rtxt(rx + 0.6 * cm, y, "Distribuidor:", 7.4); valor(rx + 0.75 * cm, y, 5.25 * cm, (interno.get("distribuidor") or r.get("deposito_venta") or "").upper(), centro=False)
         y -= 0.5 * cm
         rtxt(x0 + 3.1 * cm, y, "Dirección:", 7.4)
         caja(x0 + 3.25 * cm, y - 0.32 * cm, ANCH - 3.25 * cm, 0.62 * cm, borde=0.5)

@@ -18021,6 +18021,7 @@ def _limpiar_soporte(datos: dict):
             "paqueteria_nombre": str(i.get("paqueteria_nombre") or "").strip()[:120] or None,
             "distribuidor": str(i.get("distribuidor") or "").strip()[:200] or None,
             "fecha_compra": str(i.get("fecha_compra") or "").strip()[:10] or None,
+            "sin_costos": bool(i.get("sin_costos")),
             "folio_fabrica": str(i.get("folio_fabrica") or "").strip()[:80] or None,
             "costos": costos, "costo_total": round(sum(c["monto"] for c in costos), 2),
             "notas": str(i.get("notas") or "").strip()[:3000] or None,
@@ -18196,8 +18197,19 @@ def api_soporte_catalogo_agregar(payload: CatalogoSoporteIn, usuario: dict = Dep
     """Botón + del reporte: agrega un tipo de cliente, técnico, depósito dental o falla y ya queda para elegirlo."""
     if payload.tipo not in db.CATALOGOS_SOPORTE:
         raise HTTPException(status_code=400, detail="Lista desconocida")
+    if payload.tipo == "modelo" and usuario.get("rol") not in ("admin", "master"):
+        raise HTTPException(status_code=403, detail="Solo el administrador agrega modelos.")
     nombre = db.agregar_catalogo_soporte(usuario["empresa_id"], payload.tipo, payload.nombre, usuario["id"])
     return {"nombre": nombre, "listas": db.listar_catalogos_soporte(usuario["empresa_id"])}
+
+
+@app.delete("/api/soporte/catalogos")
+def api_soporte_catalogo_quitar(tipo: str, nombre: str, usuario: dict = Depends(requiere_acceso_soporte)):
+    """Solo el administrador quita opciones de las listas (modelos, fallas…)."""
+    if tipo not in db.CATALOGOS_SOPORTE:
+        raise HTTPException(status_code=400, detail="Lista desconocida")
+    _solo_admin_soporte(usuario)
+    return {"listas": db.quitar_catalogo_soporte(usuario["empresa_id"], tipo, nombre)}
 
 
 class CausaSoporteIn(BaseModel):
@@ -18510,6 +18522,12 @@ def api_soporte_editar(reporte_id: int, payload: SoporteIn, usuario: dict = Depe
         txt = f"Guía de envío: {g_nueva} ({datos.get('paqueteria') or r.get('paqueteria') or 'paquetería sin elegir'})." if g_nueva \
             else f"Se quitó la guía de envío {g_previa}."
         historial = f"{historial} {txt}" if historial else txt
+    if datos.get("interno") is not None and (r.get("seguimiento") or {}).get("interno_listo") and _faltantes_interno_soporte({"interno": datos["interno"]}):
+        seg = dict(datos.get("seguimiento") or r.get("seguimiento") or {})
+        seg.pop("interno_listo", None)
+        datos["seguimiento"] = seg
+        txt = "El apartado interno quedó incompleto: hay que volver a terminarlo antes de la conformidad."
+        historial = f"{historial} {txt}" if historial else txt
     db.actualizar_soporte(usuario["empresa_id"], reporte_id, datos, usuario["id"] if historial else None, historial)
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
 
@@ -18702,6 +18720,8 @@ def api_soporte_estado(reporte_id: int, payload: EstadoSoporteIn, usuario: dict 
             texto = f"{r.get('paqueteria') or 'Paquetería'} guía {g}"
     if nuevo == "cerrado" and len(texto) < 10:
         raise HTTPException(status_code=400, detail="Para cerrar sin la firma de conformidad escribe el motivo (mínimo 10 letras).")
+    if nuevo == "cerrado" and r["estado"] == "instalado":
+        _requiere_interno_listo(r)
     if nuevo == "cerrado":
         sin_refac = not [x for x in (r.get("refacciones") or []) if (x.get("descripcion") or "").strip()]
         ajuste_remoto = r["estado"] == "resolucion_enviada" and r.get("veredicto") == "ajuste_sencillo" and sin_refac
@@ -18832,11 +18852,55 @@ def api_soporte_aviso_enviado(reporte_id: int, payload: AvisoSoporteIn, usuario:
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
 
 
+def _faltantes_interno_soporte(r):
+    """Lo que falta del apartado interno (penúltimo paso: se llena con el caso instalado, antes de cerrarlo)."""
+    i = r.get("interno") or {}
+    faltan = []
+    if not i.get("causas"):
+        faltan.append('"El problema fue por"')
+    elif any(str(c).strip().lower() == "otro" for c in i["causas"]) and not (i.get("causa_otro") or "").strip():
+        faltan.append('cuál es el "Otro"')
+    if not (i.get("causa_falla") or "").strip():
+        faltan.append("qué causa la falla")
+    if not (i.get("distribuidor") or "").strip():
+        faltan.append("distribuidor")
+    if not (i.get("metodo_envio") or "").strip():
+        faltan.append("método de envío")
+    if not i.get("sin_costos") and not [c for c in (i.get("costos") or []) if (c.get("concepto") or "").strip() and float(c.get("monto") or 0) > 0]:
+        faltan.append('los costos (o marca "No hubo costos")')
+    return faltan
+
+
+def _requiere_interno_listo(r):
+    if not ((r.get("seguimiento") or {}).get("interno_listo")):
+        raise HTTPException(status_code=400, detail="Antes de cerrar el caso termina el 🔒 Apartado interno (penúltimo paso) y dale ✅ Terminar apartado interno.")
+
+
+@app.post("/api/soporte/{reporte_id}/interno-listo")
+def api_soporte_interno_listo(reporte_id: int, usuario: dict = Depends(requiere_acceso_soporte)):
+    r = _soporte_o_404(usuario, reporte_id)
+    _soporte_bloqueado(r)
+    if r["estado"] != "instalado":
+        raise HTTPException(status_code=400, detail="El apartado interno se termina cuando el equipo ya quedó instalado / reparado.")
+    faltan = _faltantes_interno_soporte(r)
+    if faltan:
+        raise HTTPException(status_code=400, detail="Falta en el apartado interno: " + ", ".join(faltan) + ".")
+    i = r.get("interno") or {}
+    seg = {**(r.get("seguimiento") or {}), "interno_listo": {"en": db.ahora().isoformat(timespec="seconds"), "por_id": usuario["id"]}}
+    db.actualizar_soporte(usuario["empresa_id"], reporte_id, {"seguimiento": seg}, usuario["id"],
+                          f"Apartado interno terminado: {', '.join(i.get('causas') or [])}; costo para la empresa "
+                          f"${float(i.get('costo_total') or 0):,.2f}. Ya se puede pedir la firma de conformidad.")
+    return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], reporte_id))
+
+
 def _firmar_conformidad(r, firma_base64, nombre, origen, ip, usuario_id=None):
     if r.get("conformidad_en"):
         raise HTTPException(status_code=400, detail="Ya está firmada la conformidad. ¡Gracias!")
     if r["estado"] != "instalado":
         raise HTTPException(status_code=400, detail="La conformidad se firma cuando ya quedó instalada la pieza.")
+    if not ((r.get("seguimiento") or {}).get("interno_listo")):
+        raise HTTPException(status_code=400, detail="Todavía estamos cerrando tu caso. En cuanto esté listo te avisamos para que firmes." if origen == "link"
+                            else "Antes de la conformidad termina el 🔒 Apartado interno (✅ Terminar apartado interno).")
     ahora_txt = db.ahora().isoformat(timespec="seconds")
     db.actualizar_soporte(r["empresa_id"], r["id"],
                           {"conformidad_base64": firma_base64, "conformidad_nombre": nombre, "conformidad_en": ahora_txt,
@@ -18972,7 +19036,8 @@ def api_soporte_publico(token: str):
         "encuesta_pendiente": False, "encuesta_contestada": False,
         "atencion": _atencion_publica(r) if resolucion else None,
         "guia": _guia_publica(r) if resolucion else None,
-        "conformidad": {"pendiente": r["estado"] == "instalado" and not r.get("conformidad_en"),
+        "conformidad": {"pendiente": r["estado"] == "instalado" and not r.get("conformidad_en")
+                        and bool((r.get("seguimiento") or {}).get("interno_listo")),
                         "nombre": r.get("conformidad_nombre"), "en": r.get("conformidad_en")},
         # Fotos / videos de que ya quedó (los sube el técnico antes de pedir la conformidad).
         "instalacion": [{"id": e["id"], "nombre": e.get("descripcion") or e.get("nombre"), "tipo": e.get("tipo")}
