@@ -26788,7 +26788,7 @@ function _vacTabDias() {
 let VAC_DIAS = { lista: [], q: '', editando: null, abierto: null, importar: null };
 async function renderVacacionesDiasRH() {
   const cont = document.getElementById('rhContenido');
-  try { VAC_DIAS.lista = (await api('/api/rh/vacaciones-dias')).empleados; }
+  try { const r = await api('/api/rh/vacaciones-dias'); VAC_DIAS.lista = r.empleados; if (r.visibles_predeterminados) VAC_VISIBLES_DEF = r.visibles_predeterminados; }
   catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
   cont.innerHTML = `
     <p style="font-size:12px; color:var(--muted); margin-bottom:12px;">Aquí le asignas a cada empleado los <b>días de vacaciones que tiene disponibles</b> (ya no se toman de Microsip).
@@ -26834,9 +26834,9 @@ function _vacDiasPintar() {
           <td>${p.pendientes || '—'}</td>
           <td>${p.asignados === null ? '—' : `<b style="color:${p.disponibles > 0 ? '#2E9E6B' : '#D8192F'};">${p.disponibles}</b>`}</td>
           <td style="white-space:nowrap;"><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="VAC_DIAS.editando=${p.id}; _vacDiasPintar(); setTimeout(() => { const x = document.getElementById('vd_dias'); if (x) x.focus(); }, 0);">✏️ Asignar días</button>
-            ${p.detalle ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Datos del control de vacaciones (Excel)" onclick="VAC_DIAS.abierto = VAC_DIAS.abierto === ${p.id} ? null : ${p.id}; _vacDiasPintar();">📄 Datos RH</button>` : ''}
+            ${p.asignados !== null ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Datos del control de vacaciones: editar y elegir qué ve el empleado" onclick="VAC_DIAS.editandoCtl=null; VAC_DIAS.abierto = VAC_DIAS.abierto === ${p.id} ? null : ${p.id}; _vacDiasPintar();">📄 Datos RH</button>` : ''}
             ${p.asignados !== null ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Historial de asignaciones" onclick="_vacDiasHistorial(${p.id})">🕘</button>` : ''}</td></tr>
-        ${VAC_DIAS.abierto === p.id && p.detalle ? `<tr><td colspan="7" style="background:rgba(255,255,255,0.03);">${_vacDetalleRH(p.detalle)}</td></tr>` : ''}`).join('')
+        ${VAC_DIAS.abierto === p.id && p.asignados !== null ? `<tr><td colspan="7" style="background:rgba(255,255,255,0.03);">${_vacDetalleRH(p)}</td></tr>` : ''}`).join('')
         || '<tr><td colspan="7" class="empty-col">— nadie con ese nombre —</td></tr>'}</tbody>
     </table>`;
 }
@@ -26860,43 +26860,129 @@ function _vacArea(det) {
 }
 function _vacF(f) { return f ? fmtFechaCorta(f) : '—'; }
 function _vacN(n) { return (n === null || n === undefined || n === '') ? '—' : n; }
-// Todo el renglón, solo para RH.
-function _vacDetalleRH(d) {
-  const dato = (t, v) => `<div style="min-width:150px;"><div style="font-size:10px; color:var(--muted); text-transform:uppercase;">${t}</div><div style="font-size:13px;">${v}</div></div>`;
+// Datos del control de vacaciones: etiqueta, tipo. 👁️ = lo ve el empleado (RH lo elige al editar).
+const VAC_CAMPOS = [
+  ['area', 'Sucursal / área', 'texto'],
+  ['fecha_ingreso', 'Fecha de ingreso', 'fecha'],
+  ['antiguedad', 'Antigüedad (años)', 'num'],
+  ['dias_ley', 'Días por ley (periodo actual)', 'num'],
+  ['aniversario', 'Aniversario vigente', 'fecha'],
+  ['vence_actual', 'Vencen periodo actual', 'fecha'],
+  ['pendientes_anterior', 'Días del periodo anterior', 'num'],
+  ['vence_anterior', 'Vencen periodo anterior', 'fecha'],
+  ['disfrutadas', 'Disfrutadas', 'num'],
+  ['acumuladas', 'Acumuladas (anterior + vigente)', 'num'],
+  ['dias_por_vencer_nuevo', 'Días para vencer periodo nuevo', 'num'],
+  ['total_quincenas', 'Total tomados (quincenas)', 'num'],
+  ['corte', 'Datos al (fecha de corte)', 'fecha'],
+  ['quincenas', 'Tomados por quincena', 'quincenas'],
+  ['notas', 'Notas', 'notas'],
+];
+let VAC_VISIBLES_DEF = ['corte', 'fecha_ingreso', 'antiguedad', 'aniversario', 'vence_actual', 'pendientes_anterior', 'vence_anterior'];
+function _vacVisibles(d) { return (d && Array.isArray(d.visibles)) ? d.visibles : VAC_VISIBLES_DEF; }
+function _vacValorTexto(k, tipo, v) {
+  if (tipo === 'fecha') return _vacF(v);
+  if (tipo === 'quincenas') return (v || []).length ? v.map(q => `${escapeHtml(q.periodo)}: ${q.dias}`).join(' · ') : '—';
+  if (tipo === 'notas') return (v || []).length ? v.map(escapeHtml).join(' · ') : '—';
+  if (k === 'area') return escapeHtml(_vacArea({ area: v }) || '—');
+  if (k === 'antiguedad') return v !== null && v !== undefined && v !== '' ? v + ' año(s)' : '—';
+  return escapeHtml(String(_vacN(v)));
+}
+// 📄 Datos RH de una persona (ver o editar).
+function _vacDetalleRH(p) {
+  const d = p.detalle || {}, vis = _vacVisibles(d);
+  if (VAC_DIAS.editandoCtl === p.id) return _vacDetalleRHEditar(p);
+  const dato = (k, t, tipo) => `<div style="min-width:170px; ${tipo === 'quincenas' || tipo === 'notas' ? 'flex-basis:100%;' : ''}"><div style="font-size:10px; color:var(--muted); text-transform:uppercase;">${vis.includes(k) ? '👁️ ' : ''}${t}</div><div style="font-size:13px;">${_vacValorTexto(k, tipo, d[k])}</div></div>`;
   return `
-    <div style="font-size:11px; color:var(--muted); margin-bottom:6px;">📄 Control de vacaciones${d.corte ? ' · actualizado al ' + _vacF(d.corte) : ''} — <b>👁️ lo marcado lo ve el empleado</b>; lo demás solo RH.</div>
-    <div style="display:flex; flex-wrap:wrap; gap:10px 18px;">
-      ${dato('Sucursal / área', escapeHtml(_vacArea(d) || '—'))}
-      ${dato('👁️ Fecha de ingreso', _vacF(d.fecha_ingreso))}
-      ${dato('👁️ Antigüedad', d.antiguedad !== null && d.antiguedad !== undefined ? d.antiguedad + ' año(s)' : '—')}
-      ${dato('Días por ley (periodo actual)', _vacN(d.dias_ley))}
-      ${dato('👁️ Aniversario vigente', _vacF(d.aniversario))}
-      ${dato('👁️ Vencen periodo actual', _vacF(d.vence_actual))}
-      ${dato('👁️ Pendientes periodo anterior', _vacN(d.pendientes_anterior))}
-      ${dato('👁️ Vencen periodo anterior', _vacF(d.vence_anterior))}
-      ${dato('Disfrutadas', _vacN(d.disfrutadas))}
-      ${dato('Acumuladas (anterior + vigente)', _vacN(d.acumuladas))}
-      ${dato('Días para vencer periodo nuevo', _vacN(d.dias_por_vencer_nuevo))}
-      ${dato('Total del Excel (quincenas)', _vacN(d.total_quincenas))}
-      ${dato('👁️ Disponibles REALES', _vacN(d.disponibles))}
+    <div style="display:flex; justify-content:space-between; gap:8px; align-items:center; margin-bottom:6px; flex-wrap:wrap;">
+      <div style="font-size:11px; color:var(--muted);">📄 Control de vacaciones — <b>👁️ lo ve el empleado</b>; lo demás solo RH.${d.editado_en ? ` Editado por ${escapeHtml(d.editado_por || '')} el ${fmtFechaCorta(d.editado_en)}.` : ''}</div>
+      <button class="primary" style="padding:5px 12px; font-size:11px;" onclick="VAC_DIAS.editandoCtl=${p.id}; _vacDiasPintar();">✏️ Editar datos</button>
     </div>
-    ${(d.quincenas || []).length ? `<div style="margin-top:8px; font-size:12px;"><b>Tomados por quincena:</b> ${d.quincenas.map(q => `${escapeHtml(q.periodo)}: ${q.dias}`).join(' · ')}</div>` : ''}
-    ${(d.notas || []).length ? `<div style="margin-top:6px; font-size:12px;"><b>Notas:</b> ${d.notas.map(escapeHtml).join(' · ')}</div>` : ''}
+    <div style="display:flex; flex-wrap:wrap; gap:10px 18px;">
+      <div style="min-width:170px;"><div style="font-size:10px; color:var(--muted); text-transform:uppercase;">👁️ Días disponibles (hoy)</div><div style="font-size:13px;"><b>${p.disponibles}</b></div></div>
+      ${VAC_CAMPOS.map(([k, t, tipo]) => dato(k, t, tipo)).join('')}
+    </div>
     ${(d.conciliacion || []).length ? `<div style="margin-top:6px; font-size:12px;"><b>🔧 Conciliado:</b> ${d.conciliacion.map(escapeHtml).join(' · ')}</div>` : ''}`;
 }
-// Lo que ve el empleado en 🏖️ Mis vacaciones.
+function _vacDetalleRHEditar(p) {
+  const d = p.detalle || {}, vis = _vacVisibles(d);
+  const ojo = k => `<label style="font-size:10px; display:flex; align-items:center; gap:4px; cursor:pointer; white-space:nowrap;"><input type="checkbox" class="vc_vis" data-k="${k}" ${vis.includes(k) ? 'checked' : ''} style="width:auto; margin:0;"> 👁️ lo ve</label>`;
+  const campo = ([k, t, tipo]) => {
+    let inp;
+    if (tipo === 'fecha') inp = `<input type="date" id="vc_${k}" value="${escapeHtml(d[k] || '')}" style="margin:0;">`;
+    else if (tipo === 'num') inp = `<input type="number" step="0.5" id="vc_${k}" value="${d[k] ?? ''}" style="margin:0;">`;
+    else if (tipo === 'texto') inp = `<input id="vc_${k}" value="${escapeHtml(d[k] || '')}" style="margin:0;">`;
+    else if (tipo === 'quincenas') inp = `<textarea id="vc_${k}" rows="3" style="margin:0;" placeholder="del 1 al 15 de nov: 1">${escapeHtml((d.quincenas || []).map(q => `${q.periodo}: ${q.dias}`).join('\n'))}</textarea><div style="font-size:10px; color:var(--muted);">Una por renglón: periodo: días</div>`;
+    else inp = `<textarea id="vc_${k}" rows="2" style="margin:0;" placeholder="Una nota por renglón">${escapeHtml((d.notas || []).join('\n'))}</textarea>`;
+    return `<div style="flex:1 1 ${tipo === 'quincenas' || tipo === 'notas' ? '100%' : '200px'}; min-width:180px;">
+      <div style="display:flex; justify-content:space-between; gap:6px; align-items:center;"><span style="font-size:10px; color:var(--muted); text-transform:uppercase;">${t}</span>${ojo(k)}</div>${inp}</div>`;
+  };
+  return `
+    <div style="font-size:11px; color:var(--muted); margin-bottom:8px;">✏️ Edita los datos y marca con <b>👁️ lo ve</b> lo que el empleado verá en 🏖️ Mis vacaciones. Lo que no marques solo lo ve RH.</div>
+    <div style="display:flex; flex-wrap:wrap; gap:10px 14px;">
+      <div style="flex:1 1 200px; min-width:180px;"><div style="font-size:10px; color:var(--muted); text-transform:uppercase;">Días disponibles hoy (siempre los ve)</div>
+        <input type="number" step="0.5" min="0" id="vc_dias" value="${p.disponibles}" style="margin:0;"></div>
+      ${VAC_CAMPOS.map(campo).join('')}
+    </div>
+    <div id="vc_err" class="error-msg"></div>
+    <div style="display:flex; gap:8px; margin-top:10px;">
+      <button class="secondary" style="flex:1;" onclick="VAC_DIAS.editandoCtl=null; _vacDiasPintar();">Cancelar</button>
+      <button class="secondary" style="flex:1;" onclick="document.querySelectorAll('.vc_vis').forEach(c => c.checked = VAC_VISIBLES_DEF.includes(c.dataset.k));">👁️ Lo de siempre</button>
+      <button class="primary" style="flex:2;" onclick="_vacControlGuardar(${p.id}, this)">💾 Guardar</button>
+    </div>`;
+}
+async function _vacControlGuardar(id, btn) {
+  const err = document.getElementById('vc_err'); err.textContent = '';
+  const det = {};
+  for (const [k, , tipo] of VAC_CAMPOS) {
+    const el = document.getElementById('vc_' + k); if (!el) continue;
+    const v = el.value.trim();
+    if (tipo === 'quincenas') {
+      det.quincenas = [];
+      for (const linea of v.split('\n').map(x => x.trim()).filter(Boolean)) {
+        const m = linea.match(/^(.*?)[:=]\s*(-?\d+(?:\.\d+)?)\s*$/);
+        if (!m) { err.textContent = `No entendí la quincena "${linea}". Escríbela así: del 1 al 15 de nov: 1`; return; }
+        det.quincenas.push({ periodo: m[1].trim(), dias: Number(m[2]) });
+      }
+    } else if (tipo === 'notas') det.notas = v.split('\n').map(x => x.trim()).filter(Boolean);
+    else if (tipo === 'num') det[k] = v === '' ? null : Number(v);
+    else det[k] = v || null;
+  }
+  det.visibles = [...document.querySelectorAll('.vc_vis')].filter(c => c.checked).map(c => c.dataset.k);
+  const dias = document.getElementById('vc_dias').value;
+  if (dias === '' || isNaN(Number(dias)) || Number(dias) < 0) { err.textContent = 'Escribe los días disponibles (0 o más).'; return; }
+  btn.disabled = true;
+  try {
+    await api(`/api/rh/empleado/${id}/vacaciones-control`, { method: 'PUT', body: JSON.stringify({ detalle: det, dias: Number(dias) }) });
+    VAC_DIAS.editandoCtl = null;
+    mostrarExito('Datos de vacaciones guardados');
+    const r = await api('/api/rh/vacaciones-dias'); VAC_DIAS.lista = r.empleados;
+    _vacDiasPintar();
+  } catch (e) { err.textContent = e.message; btn.disabled = false; }
+}
+// Lo que ve el empleado en 🏖️ Mis vacaciones: solo lo que RH marcó con 👁️.
 function _vacControlEmpleado(c) {
-  const fila = (t, v) => `<div style="display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.06);"><span style="color:var(--muted);">${t}</span><b>${v}</b></div>`;
+  const fila = (t, v) => `<div style="display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.06);"><span style="color:var(--muted);">${t}</span><b style="text-align:right;">${v}</b></div>`;
+  const vis = c.visibles || VAC_VISIBLES_DEF, ve = k => vis.includes(k) && c[k] !== null && c[k] !== undefined && c[k] !== '';
   const hoy = new Date().toISOString().slice(0, 10);
-  const anteriorVivo = c.pendientes_anterior > 0 && c.vence_anterior && c.vence_anterior >= hoy;
+  const anteriorVivo = ve('pendientes_anterior') && c.pendientes_anterior > 0 && (!c.vence_anterior || c.vence_anterior >= hoy);
+  const filas = [];
+  if (ve('area')) filas.push(fila('Sucursal / área', _vacValorTexto('area', 'texto', c.area)));
+  if (ve('fecha_ingreso')) filas.push(fila('Fecha de ingreso', _vacF(c.fecha_ingreso)));
+  if (ve('antiguedad')) filas.push(fila('Antigüedad', c.antiguedad + ' año(s)'));
+  if (ve('dias_ley')) filas.push(fila('Días por ley (periodo actual)', c.dias_ley));
+  if (ve('aniversario') && ve('vence_actual')) filas.push(fila('Periodo vigente', `${_vacF(c.aniversario)} al ${_vacF(c.vence_actual)}`));
+  else { if (ve('aniversario')) filas.push(fila('Aniversario', _vacF(c.aniversario))); if (ve('vence_actual')) filas.push(fila('Tus días vencen el', _vacF(c.vence_actual))); }
+  if (anteriorVivo) filas.push(fila('⚠️ Días del periodo anterior', `${c.pendientes_anterior}${ve('vence_anterior') ? ' — vencen el ' + _vacF(c.vence_anterior) : ''}`));
+  for (const k of ['disfrutadas', 'acumuladas', 'dias_por_vencer_nuevo', 'total_quincenas']) if (ve(k)) filas.push(fila(VAC_CAMPOS.find(x => x[0] === k)[1], c[k]));
+  if (ve('quincenas') && c.quincenas.length) filas.push(fila('Tomados por quincena', _vacValorTexto('quincenas', 'quincenas', c.quincenas)));
+  if (ve('notas') && c.notas.length) filas.push(fila('Notas de RH', _vacValorTexto('notas', 'notas', c.notas)));
+  if (!filas.length) return '';
   return `
     <div class="card" style="margin:10px 0; font-size:13px;">
       <div style="font-size:11px; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">📅 Tu periodo de vacaciones</div>
-      ${fila('Fecha de ingreso', _vacF(c.fecha_ingreso))}
-      ${fila('Antigüedad', c.antiguedad !== null && c.antiguedad !== undefined ? c.antiguedad + ' año(s)' : '—')}
-      ${fila('Periodo vigente', `${_vacF(c.aniversario)} al ${_vacF(c.vence_actual)}`)}
-      ${anteriorVivo ? fila(`⚠️ Días del periodo anterior`, `${c.pendientes_anterior} — vencen el ${_vacF(c.vence_anterior)}`) : ''}
-      ${c.vence_actual ? `<p style="font-size:11px; color:var(--muted); margin:6px 0 0;">Tus días vencen el <b>${_vacF(c.vence_actual)}</b>. ${c.corte ? 'Datos de RH al ' + _vacF(c.corte) + '.' : ''}</p>` : ''}
+      ${filas.join('')}
+      ${ve('vence_actual') || ve('corte') ? `<p style="font-size:11px; color:var(--muted); margin:6px 0 0;">${ve('vence_actual') ? `Tus días vencen el <b>${_vacF(c.vence_actual)}</b>. ` : ''}${ve('corte') ? 'Datos de RH al ' + _vacF(c.corte) + '.' : ''}</p>` : ''}
     </div>`;
 }
 // 📥 Paso 1: subir el Excel y revisar con quién se emparejó cada renglón.

@@ -12691,6 +12691,17 @@ def asignar_vacaciones_manual(empresa_id, usuario_id, dias, nota, asignado_por_i
     return nuevo
 
 
+def actualizar_detalle_asignacion(asignacion_id, detalle):
+    """Cambia los datos del control (lo que RH editó a mano) sin crear otra asignación: los días tomados se siguen
+    contando desde la misma fecha."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE vacaciones_asignaciones SET detalle = %s WHERE id = %s",
+                (json.dumps(detalle, ensure_ascii=False) if detalle else None, asignacion_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
 def asignaciones_vacaciones(empresa_id, usuario_id=None):
     """Historial de asignaciones (la más nueva primero)."""
     conn = get_connection()

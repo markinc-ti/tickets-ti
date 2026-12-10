@@ -269,8 +269,64 @@ def emparejar(filas, personas):
     return filas
 
 
+# Datos del control que RH puede editar a mano (RH → Días por empleado → 📄 Datos RH → ✏️ Editar).
+CAMPOS_TEXTO = ("area",)
+CAMPOS_FECHA = ("corte", "fecha_ingreso", "aniversario", "vence_actual", "vence_anterior")
+CAMPOS_NUMERO = ("antiguedad", "dias_ley", "pendientes_anterior", "disfrutadas", "acumuladas", "dias_por_vencer_nuevo",
+                 "total_quincenas")
+CAMPOS_LISTA = ("quincenas", "notas")
+CAMPOS_VISIBLES = CAMPOS_TEXTO + CAMPOS_FECHA + CAMPOS_NUMERO + CAMPOS_LISTA
+
+
+def limpiar_edicion(nuevo, previo):
+    """Valida lo que RH editó a mano y lo junta con lo que ya había (conserva la conciliación del Excel).
+    nuevo["visibles"]: los campos que verá el empleado (si no viene, se queda lo de antes o lo de siempre)."""
+    det = dict(previo or {})
+    for k in CAMPOS_TEXTO:
+        if k in nuevo:
+            v = str(nuevo[k] or "").strip()[:150]
+            det[k] = v or None
+    for k in CAMPOS_FECHA:
+        if k in nuevo:
+            v = str(nuevo[k] or "").strip()
+            if v:
+                try:
+                    datetime.date.fromisoformat(v)
+                except ValueError:
+                    raise ValueError(f"Fecha inválida en {k}: {v}")
+            det[k] = v or None
+    for k in CAMPOS_NUMERO:
+        if k in nuevo:
+            v = nuevo[k]
+            if v in (None, ""):
+                det[k] = None
+                continue
+            n = _num(v)
+            if n is None or n < -400 or n > 400:
+                raise ValueError(f"Número inválido en {k}: {v}")
+            det[k] = n
+    if "quincenas" in nuevo:
+        qs = []
+        for q in (nuevo["quincenas"] or [])[:30]:
+            periodo = str((q or {}).get("periodo") or "").strip()[:80]
+            dias = _num((q or {}).get("dias"))
+            if periodo and dias:
+                qs.append({"periodo": periodo, "dias": dias})
+        det["quincenas"] = qs
+    if "notas" in nuevo:
+        det["notas"] = [str(n).strip()[:400] for n in (nuevo["notas"] or [])[:15] if str(n or "").strip()]
+    if "visibles" in nuevo:
+        det["visibles"] = [k for k in (nuevo["visibles"] or []) if k in CAMPOS_VISIBLES]
+    return det
+
+
 def para_empleado(detalle):
-    """Solo la parte del renglón que ve el empleado."""
+    """Solo la parte del renglón que ve el empleado: la que RH marcó con 👁️ (o la de siempre)."""
     if not detalle:
         return None
-    return {k: detalle.get(k) for k in CAMPOS_EMPLEADO}
+    visibles = detalle.get("visibles")
+    if visibles is None:
+        visibles = CAMPOS_EMPLEADO
+    salida = {k: detalle.get(k) for k in visibles if k in CAMPOS_VISIBLES}
+    salida["visibles"] = [k for k in visibles if k in CAMPOS_VISIBLES]
+    return salida

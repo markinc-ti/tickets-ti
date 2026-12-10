@@ -6535,7 +6535,45 @@ class AsignarVacacionesIn(BaseModel):
 @app.get("/api/rh/vacaciones-dias")
 def api_rh_vacaciones_dias(usuario: dict = Depends(requiere_datos_empleado_rh)):
     """RH → Vacaciones → Días por empleado: lo asignado a mano, lo tomado desde entonces, lo pendiente y lo disponible."""
-    return {"manual": _vacaciones_manuales(usuario["empresa_id"]), "empleados": db.saldos_vacaciones_manual(usuario["empresa_id"])}
+    return {"manual": _vacaciones_manuales(usuario["empresa_id"]), "empleados": db.saldos_vacaciones_manual(usuario["empresa_id"]),
+            "visibles_predeterminados": list(vacaciones_excel.CAMPOS_EMPLEADO)}
+
+
+class EditarControlVacacionesIn(BaseModel):
+    detalle: dict
+    dias: Optional[float] = Field(default=None, ge=0, le=365)
+
+
+@app.put("/api/rh/empleado/{usuario_id}/vacaciones-control")
+def api_rh_editar_control_vacaciones(usuario_id: int, payload: EditarControlVacacionesIn,
+                                     usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """📄 Datos RH → ✏️ Editar: RH corrige a mano los datos del control y elige con 👁️ qué ve el empleado.
+    Si también cambia los días disponibles, se guarda como una asignación nueva (queda en el historial 🕘)."""
+    eid = usuario["empresa_id"]
+    if not _vacaciones_manuales(eid):
+        raise HTTPException(status_code=400, detail="En esta empresa los días se calculan por ley con la fecha de ingreso.")
+    if not db.obtener_usuario_por_id(eid, usuario_id):
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    previas = db.asignaciones_vacaciones(eid, usuario_id)
+    if not previas:
+        raise HTTPException(status_code=400, detail="Primero asígnale sus días disponibles (✏️ Asignar días).")
+    if len(json.dumps(payload.detalle)) > 20000:
+        raise HTTPException(status_code=400, detail="Demasiados datos.")
+    try:
+        det = vacaciones_excel.limpiar_edicion(payload.detalle, previas[0].get("detalle"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    det["editado_por"] = usuario.get("nombre") or usuario.get("nombre_completo") or usuario.get("username")
+    det["editado_en"] = db.ahora().isoformat(timespec="seconds")
+    sal = db.saldo_vacaciones_manual(eid, usuario_id)
+    if payload.dias is not None and abs(payload.dias - sal["disponibles"]) > 1e-6:
+        if payload.dias != round(payload.dias * 2) / 2:
+            raise HTTPException(status_code=400, detail="Usa días completos (o medios días).")
+        det["disponibles"] = payload.dias
+        db.asignar_vacaciones_manual(eid, usuario_id, payload.dias, "Editado en Datos RH", usuario["id"], detalle=det)
+    else:
+        db.actualizar_detalle_asignacion(previas[0]["id"], det)
+    return {"ok": True, "saldo": db.saldo_vacaciones_manual(eid, usuario_id)}
 
 
 @app.post("/api/rh/vacaciones-dias/importar")
