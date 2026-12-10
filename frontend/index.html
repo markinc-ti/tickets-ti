@@ -25021,30 +25021,7 @@ function pintarSoporte() {
           </tr>`).join('') || '<tr><td colspan="7" class="empty-col">— no hay reportes con este filtro —</td></tr>'}
       </tbody>
     </table>
-    </div>
-    ${_sopEsAdmin() ? `<div style="margin-top:28px; text-align:right;">
-      <button class="secondary" style="font-size:11px; color:#D8192F; border-color:#D8192F;" onclick="sopBorrarTodo(this)">🗑️ Borrar toda la información de soporte</button></div>` : ''}`;
-}
-
-// Solo el administrador: deja Soporte en cero para la empresa con la que entró (no se puede deshacer).
-async function sopBorrarTodo(btn) {
-  let r;
-  try { r = await api('/api/soporte/borrar-todo'); } catch (e) { return alert(e.message); }
-  const txt = `⚠️ BORRAR TODA LA INFORMACIÓN DE SOPORTE de ${r.empresa || 'esta empresa'}\n\n`
-    + `Se borran ${r.reportes} reporte(s) con sus ${r.evidencias} foto(s)/video(s), guías, firmas e historial, `
-    + `y las listas de fallas (${r.fallas}) y de "El problema fue por" (${r.causas}).\n`
-    + `El siguiente reporte empezará en el folio 1. Los modelos y las demás empresas no se tocan.\n\n`
-    + `NO SE PUEDE DESHACER. Para confirmar escribe BORRAR:`;
-  const conf = prompt(txt, '');
-  if (conf === null) return;
-  if (conf.trim().toUpperCase() !== 'BORRAR') return alert('No se borró nada (no escribiste BORRAR).');
-  if (btn) btn.disabled = true;
-  try {
-    const out = await api('/api/soporte/borrar-todo', { method: 'POST', body: JSON.stringify({ confirmacion: 'BORRAR' }) });
-    mostrarExito(`Soporte quedó en cero: se borraron ${out.borrado.reportes} reporte(s).`);
-    SOP.filtro = 'abiertos'; SOP.q = ''; SOP.tipo = ''; SOP.desde = SOP.hasta = '';
-    await cargarSoporte();
-  } catch (e) { alert(e.message); if (btn) btn.disabled = false; }
+    </div>`;
 }
 
 // ---- Datos del Excel histórico (reportes importados) ----
@@ -26808,7 +26785,7 @@ function mostrarAsistenteFlotante() {
 function _vacTabDias() {
   return rhSinMicrosip() ? '' : `<button class="admin-tab ${VACACIONES_AJUSTE_FILTRO === 'dias' ? 'active' : ''}" onclick="VACACIONES_AJUSTE_FILTRO='dias'; renderVacacionesAjusteRH();">📋 Días por empleado</button>`;
 }
-let VAC_DIAS = { lista: [], q: '', editando: null };
+let VAC_DIAS = { lista: [], q: '', editando: null, abierto: null, importar: null };
 async function renderVacacionesDiasRH() {
   const cont = document.getElementById('rhContenido');
   try { VAC_DIAS.lista = (await api('/api/rh/vacaciones-dias')).empleados; }
@@ -26821,7 +26798,12 @@ async function renderVacacionesDiasRH() {
       ${['pendiente', 'aprobada', 'rechazada', 'cancelada', 'todas'].map(k => `<button class="admin-tab" onclick="VACACIONES_AJUSTE_FILTRO='${k}'; renderVacacionesAjusteRH();">${{ pendiente: '⏳ Pendientes', aprobada: '✅ Aprobadas', rechazada: '❌ Rechazadas', cancelada: '🚫 Canceladas', todas: 'Todas' }[k]}</button>`).join('')}
       ${_vacTabDias()}
     </div>
-    <input id="vd_buscar" placeholder="Buscar nombre o número de empleado…" value="${escapeHtml(VAC_DIAS.q)}" oninput="VAC_DIAS.q=this.value; _vacDiasPintar();" style="margin-bottom:8px;" />
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+      <input id="vd_buscar" placeholder="Buscar nombre o número de empleado…" value="${escapeHtml(VAC_DIAS.q)}" oninput="VAC_DIAS.q=this.value; _vacDiasPintar();" style="flex:1; min-width:220px; margin:0;" />
+      <label class="secondary" style="padding:8px 12px; font-size:12px; cursor:pointer; border:1px solid var(--border, #444); border-radius:6px;">📥 Subir Excel de control de vacaciones
+        <input type="file" accept=".xlsx" style="display:none;" onchange="_vacExcelSubir(this)"></label>
+    </div>
+    <div id="vd_import"></div>
     <div id="vd_tabla"></div>`;
   _vacDiasPintar();
 }
@@ -26845,14 +26827,16 @@ function _vacDiasPintar() {
             <div id="vd_err" class="error-msg"></div></td>
           <td style="white-space:nowrap;"><button class="primary" style="padding:5px 10px; font-size:11px;" onclick="_vacDiasGuardar(${p.id}, this)">💾 Guardar</button>
             <button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="VAC_DIAS.editando=null; _vacDiasPintar();">Cancelar</button></td></tr>` : `
-        <tr><td>${escapeHtml(p.nombre_completo)}<div style="font-size:11px; color:var(--muted);">${escapeHtml(p.puesto || '')}</div></td>
+        <tr><td>${escapeHtml(p.nombre_completo)}<div style="font-size:11px; color:var(--muted);">${escapeHtml([p.puesto, _vacArea(p.detalle)].filter(Boolean).join(' · '))}</div></td>
           <td>${escapeHtml(p.numero_empleado || '—')}</td>
           <td>${p.asignados === null ? '<span style="color:#B7791F;">sin asignar</span>' : `<b>${p.asignados}</b><div style="font-size:10px; color:var(--muted);">${fmtFechaCorta(p.asignado_en)}${p.asignado_por_nombre ? ' · ' + escapeHtml(p.asignado_por_nombre) : ''}${p.nota ? '<br>' + escapeHtml(p.nota) : ''}</div>`}</td>
           <td>${p.asignados === null ? '—' : p.tomados}</td>
           <td>${p.pendientes || '—'}</td>
           <td>${p.asignados === null ? '—' : `<b style="color:${p.disponibles > 0 ? '#2E9E6B' : '#D8192F'};">${p.disponibles}</b>`}</td>
           <td style="white-space:nowrap;"><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="VAC_DIAS.editando=${p.id}; _vacDiasPintar(); setTimeout(() => { const x = document.getElementById('vd_dias'); if (x) x.focus(); }, 0);">✏️ Asignar días</button>
-            ${p.asignados !== null ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Historial de asignaciones" onclick="_vacDiasHistorial(${p.id})">🕘</button>` : ''}</td></tr>`).join('')
+            ${p.detalle ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Datos del control de vacaciones (Excel)" onclick="VAC_DIAS.abierto = VAC_DIAS.abierto === ${p.id} ? null : ${p.id}; _vacDiasPintar();">📄 Datos RH</button>` : ''}
+            ${p.asignados !== null ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Historial de asignaciones" onclick="_vacDiasHistorial(${p.id})">🕘</button>` : ''}</td></tr>
+        ${VAC_DIAS.abierto === p.id && p.detalle ? `<tr><td colspan="7" style="background:rgba(255,255,255,0.03);">${_vacDetalleRH(p.detalle)}</td></tr>` : ''}`).join('')
         || '<tr><td colspan="7" class="empty-col">— nadie con ese nombre —</td></tr>'}</tbody>
     </table>`;
 }
@@ -26868,6 +26852,126 @@ async function _vacDiasGuardar(id, btn) {
     VAC_DIAS.lista = (await api('/api/rh/vacaciones-dias')).empleados;
     _vacDiasPintar();
   } catch (e) { err.textContent = e.message; btn.disabled = false; }
+}
+// ---- Control de vacaciones (Excel de RH) ----
+function _vacArea(det) {
+  const a = det && det.area; if (!a) return '';
+  return /^\d+$/.test(String(a).trim()) ? `Sucursal ${a}` : String(a);
+}
+function _vacF(f) { return f ? fmtFechaCorta(f) : '—'; }
+function _vacN(n) { return (n === null || n === undefined || n === '') ? '—' : n; }
+// Todo el renglón, solo para RH.
+function _vacDetalleRH(d) {
+  const dato = (t, v) => `<div style="min-width:150px;"><div style="font-size:10px; color:var(--muted); text-transform:uppercase;">${t}</div><div style="font-size:13px;">${v}</div></div>`;
+  return `
+    <div style="font-size:11px; color:var(--muted); margin-bottom:6px;">📄 Control de vacaciones${d.corte ? ' · actualizado al ' + _vacF(d.corte) : ''} — <b>👁️ lo marcado lo ve el empleado</b>; lo demás solo RH.</div>
+    <div style="display:flex; flex-wrap:wrap; gap:10px 18px;">
+      ${dato('Sucursal / área', escapeHtml(_vacArea(d) || '—'))}
+      ${dato('👁️ Fecha de ingreso', _vacF(d.fecha_ingreso))}
+      ${dato('👁️ Antigüedad', d.antiguedad !== null && d.antiguedad !== undefined ? d.antiguedad + ' año(s)' : '—')}
+      ${dato('Días por ley (periodo actual)', _vacN(d.dias_ley))}
+      ${dato('👁️ Aniversario vigente', _vacF(d.aniversario))}
+      ${dato('👁️ Vencen periodo actual', _vacF(d.vence_actual))}
+      ${dato('👁️ Pendientes periodo anterior', _vacN(d.pendientes_anterior))}
+      ${dato('👁️ Vencen periodo anterior', _vacF(d.vence_anterior))}
+      ${dato('Disfrutadas', _vacN(d.disfrutadas))}
+      ${dato('Acumuladas (anterior + vigente)', _vacN(d.acumuladas))}
+      ${dato('Días para vencer periodo nuevo', _vacN(d.dias_por_vencer_nuevo))}
+      ${dato('Total del Excel (quincenas)', _vacN(d.total_quincenas))}
+      ${dato('👁️ Disponibles REALES', _vacN(d.disponibles))}
+    </div>
+    ${(d.quincenas || []).length ? `<div style="margin-top:8px; font-size:12px;"><b>Tomados por quincena:</b> ${d.quincenas.map(q => `${escapeHtml(q.periodo)}: ${q.dias}`).join(' · ')}</div>` : ''}
+    ${(d.notas || []).length ? `<div style="margin-top:6px; font-size:12px;"><b>Notas:</b> ${d.notas.map(escapeHtml).join(' · ')}</div>` : ''}
+    ${(d.conciliacion || []).length ? `<div style="margin-top:6px; font-size:12px;"><b>🔧 Conciliado:</b> ${d.conciliacion.map(escapeHtml).join(' · ')}</div>` : ''}`;
+}
+// Lo que ve el empleado en 🏖️ Mis vacaciones.
+function _vacControlEmpleado(c) {
+  const fila = (t, v) => `<div style="display:flex; justify-content:space-between; gap:12px; padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.06);"><span style="color:var(--muted);">${t}</span><b>${v}</b></div>`;
+  const hoy = new Date().toISOString().slice(0, 10);
+  const anteriorVivo = c.pendientes_anterior > 0 && c.vence_anterior && c.vence_anterior >= hoy;
+  return `
+    <div class="card" style="margin:10px 0; font-size:13px;">
+      <div style="font-size:11px; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">📅 Tu periodo de vacaciones</div>
+      ${fila('Fecha de ingreso', _vacF(c.fecha_ingreso))}
+      ${fila('Antigüedad', c.antiguedad !== null && c.antiguedad !== undefined ? c.antiguedad + ' año(s)' : '—')}
+      ${fila('Periodo vigente', `${_vacF(c.aniversario)} al ${_vacF(c.vence_actual)}`)}
+      ${anteriorVivo ? fila(`⚠️ Días del periodo anterior`, `${c.pendientes_anterior} — vencen el ${_vacF(c.vence_anterior)}`) : ''}
+      ${c.vence_actual ? `<p style="font-size:11px; color:var(--muted); margin:6px 0 0;">Tus días vencen el <b>${_vacF(c.vence_actual)}</b>. ${c.corte ? 'Datos de RH al ' + _vacF(c.corte) + '.' : ''}</p>` : ''}
+    </div>`;
+}
+// 📥 Paso 1: subir el Excel y revisar con quién se emparejó cada renglón.
+async function _vacExcelSubir(input) {
+  const f = input.files && input.files[0]; input.value = '';
+  if (!f) return;
+  const caja = document.getElementById('vd_import');
+  caja.innerHTML = '<p style="font-size:12px; color:var(--muted);">Leyendo el Excel…</p>';
+  const form = new FormData(); form.append('archivo', f, f.name);
+  try {
+    const r = await fetch(`${API}/api/rh/vacaciones-dias/importar`, { method: 'POST', headers: headers(false), body: form });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || `Error ${r.status}`);
+    j.filas.forEach(x => { x.incluir = !!x.usuario_id; });
+    VAC_DIAS.importar = j;
+    _vacExcelPintar();
+  } catch (e) { caja.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
+}
+function _vacExcelPintar() {
+  const imp = VAC_DIAS.importar, caja = document.getElementById('vd_import');
+  if (!imp || !caja) { if (caja) caja.innerHTML = ''; return; }
+  const ok = imp.filas.filter(x => x.incluir && x.usuario_id).length;
+  const sin = imp.filas.filter(x => !x.usuario_id).length;
+  const opciones = sel => `<option value="">— no cargar —</option>` + imp.personas.map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${escapeHtml(p.nombre_completo)}${p.numero_empleado ? ' (' + escapeHtml(p.numero_empleado) + ')' : ''}</option>`).join('');
+  caja.innerHTML = `
+    <div class="card" style="margin-bottom:14px; border:1px solid var(--accent, #D8192F);">
+      <h3 style="margin:0 0 6px;">📥 ${escapeHtml(imp.titulo || 'Control de vacaciones')}${imp.corte ? ' · al ' + _vacF(imp.corte) : ''}</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Revisa que cada renglón del Excel esté con la persona correcta. Se cargan como <b>días disponibles</b> los de la columna
+        "Días vacaciones REALES"; las fechas y vencimientos se concilian con la fecha de ingreso (🔧). El empleado ve sus días, fechas, antigüedad y vencimientos; lo demás (días por ley, área, disfrutadas, quincenas, notas) queda como dato de RH.
+        ${sin ? `<br><span style="color:#B7791F;">⚠️ ${sin} renglón(es) sin persona: elígela en la lista o déjalos sin cargar.</span>` : ''}</p>
+      <div style="max-height:420px; overflow:auto;">
+      <table class="users">
+        <thead><tr><th></th><th>En el Excel</th><th>Persona en la app</th><th>Disponibles</th><th>Vencen</th><th>Notas</th></tr></thead>
+        <tbody>${imp.filas.map((x, i) => `
+          <tr style="${x.usuario_id ? '' : 'background:rgba(183,121,31,0.12);'}">
+            <td><input type="checkbox" ${x.incluir && x.usuario_id ? 'checked' : ''} ${x.usuario_id ? '' : 'disabled'} onchange="VAC_DIAS.importar.filas[${i}].incluir=this.checked; _vacExcelPintar();"></td>
+            <td>${escapeHtml(x.nombre)}<div style="font-size:10px; color:var(--muted);">${escapeHtml(_vacArea(x.detalle))}</div></td>
+            <td><select style="font-size:12px; max-width:260px;" onchange="_vacExcelElegir(${i}, this.value)">${opciones(x.usuario_id)}</select>
+              ${x.coincidencia === 'probable' ? '<div style="font-size:10px; color:#B7791F;">nombre parecido — revisa</div>' : ''}</td>
+            <td><b>${x.dias}</b></td>
+            <td style="font-size:11px;">${_vacF(x.detalle.vence_actual)}</td>
+            <td style="font-size:11px;">${escapeHtml((x.detalle.notas || []).join(' · '))}${(x.detalle.conciliacion || []).length ? `<div style="color:#B7791F;">🔧 ${escapeHtml(x.detalle.conciliacion.join(' · '))}</div>` : ''}</td>
+          </tr>`).join('')}</tbody>
+      </table></div>
+      <div id="vd_imp_err" class="error-msg"></div>
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button class="secondary" style="flex:1;" onclick="VAC_DIAS.importar=null; _vacExcelPintar();">Cancelar</button>
+        <button class="primary" style="flex:2;" ${ok ? '' : 'disabled'} onclick="_vacExcelConfirmar(this)">✅ Cargar ${ok} persona(s)</button>
+      </div>
+      <p style="font-size:11px; color:var(--muted); margin:6px 0 0;">Lo que cargues reemplaza los días que tenía asignados cada persona (lo anterior queda en el historial 🕘).</p>
+    </div>`;
+}
+function _vacExcelElegir(i, valor) {
+  const imp = VAC_DIAS.importar, id = valor ? Number(valor) : null;
+  const otra = id && imp.filas.findIndex((x, j) => j !== i && x.usuario_id === id);
+  if (id && otra >= 0) {
+    if (!confirm(`Esa persona ya está en el renglón de "${imp.filas[otra].nombre}". ¿Moverla a este renglón?`)) return _vacExcelPintar();
+    imp.filas[otra].usuario_id = null; imp.filas[otra].incluir = false;
+  }
+  imp.filas[i].usuario_id = id; imp.filas[i].incluir = !!id; imp.filas[i].coincidencia = id ? 'manual' : 'ninguna';
+  _vacExcelPintar();
+}
+async function _vacExcelConfirmar(btn) {
+  const imp = VAC_DIAS.importar;
+  const filas = imp.filas.filter(x => x.incluir && x.usuario_id).map(x => ({ usuario_id: x.usuario_id, dias: Number(x.dias) || 0, detalle: x.detalle }));
+  if (!confirm(`¿Cargar los días de vacaciones de ${filas.length} persona(s)? Reemplaza lo que tenían asignado.`)) return;
+  btn.disabled = true; btn.textContent = 'Cargando…';
+  try {
+    const r = await api('/api/rh/vacaciones-dias/importar/confirmar', { method: 'POST',
+      body: JSON.stringify({ filas, nota: `Control de vacaciones${imp.corte ? ' al ' + _vacF(imp.corte) : ''} (Excel)` }) });
+    VAC_DIAS.importar = null;
+    mostrarExito(`Se cargaron los días de ${r.cargados} persona(s)`);
+    VAC_DIAS.lista = (await api('/api/rh/vacaciones-dias')).empleados;
+    _vacExcelPintar(); _vacDiasPintar();
+  } catch (e) { document.getElementById('vd_imp_err').textContent = e.message; btn.disabled = false; btn.textContent = 'Reintentar'; }
 }
 async function _vacDiasHistorial(id) {
   try {
@@ -26954,6 +27058,7 @@ async function abrirMisVacaciones(nuevaId) {
         <p style="font-size:11px; color:var(--muted); margin-top:10px;">${esPrueba ? 'Tus días como empleado en prueba (los lleva RH en tu ficha).'
           : esManual ? (asig.asignados !== null && asig.asignados !== undefined ? `Días que te asignó Recursos Humanos el ${fmtFechaCorta(asig.asignado_en)}${asig.nota ? ' (' + escapeHtml(asig.nota) + ')' : ''}; lo que te aprueben después se descuenta de ahí.` : '')
           : 'Directo de Microsip — el mismo dato que RH.'}</p>
+        ${esManual && datos.control ? _vacControlEmpleado(datos.control) : ''}
         ${esManual && datos.aviso ? `<p style="font-size:13px; color:#b7791f;">${escapeHtml(datos.aviso)}</p>` : ''}
         ${esPrueba && datos.dias_pendientes > 0 ? `<p style="font-size:12px; color:#b7791f;">⏳ ${datos.dias_pendientes} día(s) esperando aprobación de RH.</p>` : ''}
         ${datos.puede_solicitar ? `
@@ -30860,7 +30965,52 @@ function renderBorradoMasivo(tabsHtml) {
     <button class="secondary" style="width:100%;" onclick="contarBorradoMasivo()">Ver cuántos registros son</button>
     <div id="bmResultado" style="margin-top:12px;"></div>
     <div id="bmError" class="error-msg"></div>
+    ${META.modulo_soporte ? `<div id="sop_borrar_todo" style="margin-top:28px; border-top:1px solid var(--border, #ddd); padding-top:16px;">
+      <button class="secondary" style="width:100%; color:var(--urgente);" onclick="sopAbrirBorrarTodo()">🛠️ Soporte técnico: borrar toda la información (empezar en cero)</button>
+    </div>` : ''}
   `;
+}
+
+// ---------- Soporte técnico en cero (Administrar → Zona de riesgo → Borrar datos) ----------
+// Borra TODOS los reportes de soporte de la empresa con la que entró el administrador (con fotos, videos, guías,
+// firmas e historial) y las listas de fallas y de "El problema fue por". El folio vuelve a 1.
+async function sopAbrirBorrarTodo() {
+  const caja = document.getElementById('sop_borrar_todo');
+  if (!caja) return;
+  caja.innerHTML = '<p style="font-size:12px; color:var(--muted);">Contando…</p>';
+  let r;
+  try { r = await api('/api/admin/soporte-borrar-todo'); }
+  catch (e) { caja.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; return; }
+  caja.innerHTML = `
+    <h3 style="margin:0 0 8px; color:var(--urgente);">🛠️ Borrar toda la información de soporte${r.empresa ? ' de ' + escapeHtml(r.empresa) : ''}</h3>
+    <p style="font-size:13px; margin:0 0 8px;">Se borran <b>${r.reportes}</b> reporte(s) con sus <b>${r.evidencias}</b> foto(s)/video(s), guías, firmas e historial,
+      y las listas de fallas (${r.fallas}) y de "El problema fue por" (${r.causas}). El siguiente reporte empieza en el folio 1.</p>
+    <p style="font-size:12px; margin:0 0 10px;">Esto <b>no se puede deshacer</b>. No toca los modelos, tipos de cliente, técnicos, depósitos, el WhatsApp de Dirección ni a las demás empresas.</p>
+    <div class="field"><label>Escribe BORRAR para confirmar</label><input type="text" id="sop_bt_conf" autocomplete="off" placeholder="BORRAR"></div>
+    <div id="sop_bt_msg"></div>
+    <div style="display:flex; gap:8px;">
+      <button class="secondary" style="flex:1;" onclick="sopCancelarBorrarTodo()">Cancelar</button>
+      <button class="primary" style="flex:1; background:var(--urgente);" onclick="sopEjecutarBorrarTodo(this)">Borrar</button>
+    </div>`;
+}
+
+function sopCancelarBorrarTodo() {
+  const caja = document.getElementById('sop_borrar_todo');
+  if (caja) caja.innerHTML = `<button class="secondary" style="width:100%; color:var(--urgente);" onclick="sopAbrirBorrarTodo()">🛠️ Soporte técnico: borrar toda la información (empezar en cero)</button>`;
+}
+
+async function sopEjecutarBorrarTodo(btn) {
+  const msg = document.getElementById('sop_bt_msg');
+  const confirmacion = document.getElementById('sop_bt_conf').value;
+  if (confirmacion.trim().toUpperCase() !== 'BORRAR') { msg.innerHTML = '<div class="error-msg">Escribe BORRAR para confirmar.</div>'; return; }
+  btn.disabled = true; btn.textContent = 'Borrando…';
+  try {
+    const r = await api('/api/admin/soporte-borrar-todo', { method: 'POST', body: JSON.stringify({ confirmacion }) });
+    document.getElementById('sop_borrar_todo').innerHTML = `<div style="font-size:13px; color:#4caf50; font-weight:700;">✓ Listo: Soporte quedó en cero (se borraron ${r.borrado.reportes} reporte(s)).</div>`;
+  } catch (e) {
+    msg.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`;
+    btn.disabled = false; btn.textContent = 'Borrar';
+  }
 }
 
 async function contarBorradoMasivo() {

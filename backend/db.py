@@ -2256,6 +2256,8 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
             creado_en TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_vac_asig_usuario ON vacaciones_asignaciones (empresa_id, usuario_id, id);
+        -- Renglón del Excel "Control de vacaciones" de RH (fechas, antigüedad, quincenas, notas…), en JSON.
+        ALTER TABLE vacaciones_asignaciones ADD COLUMN IF NOT EXISTS detalle TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_por_id INTEGER REFERENCES users(id);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_en TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS motivo_cancelacion TEXT;
@@ -12674,13 +12676,15 @@ def resolver_solicitud_vacaciones_microsip(solicitud_id, admin_id, estado, respu
     return ok
 
 
-def asignar_vacaciones_manual(empresa_id, usuario_id, dias, nota, asignado_por_id):
-    """RH le pone a mano los días disponibles a un empleado (desde hoy cuenta lo que se apruebe después)."""
+def asignar_vacaciones_manual(empresa_id, usuario_id, dias, nota, asignado_por_id, detalle=None):
+    """RH le pone a mano los días disponibles a un empleado (desde hoy cuenta lo que se apruebe después).
+    detalle: el renglón del Excel de control de vacaciones (dict), si se cargó desde ahí."""
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("""INSERT INTO vacaciones_asignaciones (empresa_id, usuario_id, dias, nota, asignado_por_id, creado_en)
-                   VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
-                (empresa_id, usuario_id, dias, nota, asignado_por_id, ahora().isoformat(timespec="seconds")))
+    cur.execute("""INSERT INTO vacaciones_asignaciones (empresa_id, usuario_id, dias, nota, asignado_por_id, creado_en, detalle)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (empresa_id, usuario_id, dias, nota, asignado_por_id, ahora().isoformat(timespec="seconds"),
+                 json.dumps(detalle, ensure_ascii=False) if detalle else None))
     nuevo = cur.fetchone()["id"]
     conn.commit()
     cur.close(); conn.close()
@@ -12701,6 +12705,10 @@ def asignaciones_vacaciones(empresa_id, usuario_id=None):
     cur.close(); conn.close()
     for f in filas:
         f["dias"] = float(f["dias"])
+        try:
+            f["detalle"] = json.loads(f["detalle"]) if f.get("detalle") else None
+        except ValueError:
+            f["detalle"] = None
     return filas
 
 
@@ -12708,7 +12716,7 @@ def _saldo_manual(asignacion, solicitudes):
     """Disponibles = días asignados − aprobadas DESPUÉS de asignarlos. Las pendientes se apartan (no se pueden volver
     a pedir) pero no se dan por tomadas hasta que RH las apruebe."""
     if not asignacion:
-        return {"asignados": None, "asignado_en": None, "nota": None, "asignado_por_nombre": None,
+        return {"asignados": None, "asignado_en": None, "nota": None, "asignado_por_nombre": None, "detalle": None,
                 "tomados": 0.0, "pendientes": round(sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente"), 2),
                 "disponibles": 0.0, "para_pedir": 0.0}
     desde = asignacion["creado_en"]
@@ -12716,7 +12724,7 @@ def _saldo_manual(asignacion, solicitudes):
     pendientes = sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente")
     disp = asignacion["dias"] - tomados
     return {"asignados": asignacion["dias"], "asignado_en": desde, "nota": asignacion.get("nota"),
-            "asignado_por_nombre": asignacion.get("asignado_por_nombre"),
+            "asignado_por_nombre": asignacion.get("asignado_por_nombre"), "detalle": asignacion.get("detalle"),
             "tomados": round(tomados, 2), "pendientes": round(pendientes, 2),
             "disponibles": round(disp, 2), "para_pedir": round(max(disp - pendientes, 0), 2)}
 

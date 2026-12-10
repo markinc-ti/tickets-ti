@@ -34,6 +34,7 @@ import rh_ausencias
 import sgc
 import cotizacion_colores
 import pedidos_posponer
+import vacaciones_excel
 import calendario_laboral
 import pdfs_equipos
 import pdfs_cotizaciones
@@ -6492,6 +6493,8 @@ def _mis_vacaciones_manual(usuario, persona):
         "tipo": "manual",
         "saldo": {"dias_otorgados": sal["asignados"] or 0, "dias_consumidos": sal["tomados"], "dias_disponibles": sal["disponibles"]},
         "asignacion": {k: sal[k] for k in ("asignados", "asignado_en", "nota")},
+        # Del Excel de control de vacaciones el empleado solo ve fechas, antigüedad, días por ley y vencimientos.
+        "control": vacaciones_excel.para_empleado(sal.get("detalle")),
         "periodos": [],
         "saldo_ajustado": None,
         "puede_solicitar": aviso is None and sal["para_pedir"] > 0,
@@ -6535,6 +6538,59 @@ def api_rh_vacaciones_dias(usuario: dict = Depends(requiere_datos_empleado_rh)):
     return {"manual": _vacaciones_manuales(usuario["empresa_id"]), "empleados": db.saldos_vacaciones_manual(usuario["empresa_id"])}
 
 
+@app.post("/api/rh/vacaciones-dias/importar")
+async def api_rh_vacaciones_importar(archivo: UploadFile = File(...), usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Paso 1 de 📥 Subir Excel: lee el "Control de vacaciones" y empareja cada renglón con una persona de la app.
+    No guarda nada; RH revisa y confirma en el paso 2."""
+    if not _vacaciones_manuales(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="En esta empresa los días se calculan por ley con la fecha de ingreso.")
+    contenido = await archivo.read()
+    if len(contenido) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="El archivo pesa más de 10 MB.")
+    try:
+        datos = vacaciones_excel.leer(contenido)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    personas = db.saldos_vacaciones_manual(usuario["empresa_id"])
+    vacaciones_excel.emparejar(datos["filas"], personas)
+    datos["personas"] = [{"id": p["id"], "nombre_completo": p["nombre_completo"], "numero_empleado": p.get("numero_empleado")}
+                         for p in personas]
+    return datos
+
+
+class ImportarVacacionesFila(BaseModel):
+    usuario_id: int
+    dias: float = Field(ge=0, le=365)
+    detalle: Optional[dict] = None
+
+
+class ImportarVacacionesIn(BaseModel):
+    filas: List[ImportarVacacionesFila] = Field(min_length=1, max_length=2000)
+    nota: Optional[str] = Field(default=None, max_length=300)
+
+
+@app.post("/api/rh/vacaciones-dias/importar/confirmar")
+def api_rh_vacaciones_importar_confirmar(payload: ImportarVacacionesIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Paso 2: guarda los días (y el renglón del Excel) de las personas que RH dejó marcadas."""
+    eid = usuario["empresa_id"]
+    if not _vacaciones_manuales(eid):
+        raise HTTPException(status_code=400, detail="En esta empresa los días se calculan por ley con la fecha de ingreso.")
+    ids = [f.usuario_id for f in payload.filas]
+    if len(ids) != len(set(ids)):
+        raise HTTPException(status_code=400, detail="Hay una persona elegida en dos renglones; deja solo uno.")
+    validos = {p["id"] for p in db.saldos_vacaciones_manual(eid)}
+    for f in payload.filas:
+        if f.usuario_id not in validos:
+            raise HTTPException(status_code=400, detail="Una de las personas elegidas ya no está activa en la app.")
+    nota = _limpio(payload.nota) or "Control de vacaciones (Excel)"
+    for f in payload.filas:
+        det = f.detalle or None
+        if det is not None and len(json.dumps(det)) > 20000:
+            raise HTTPException(status_code=400, detail="Un renglón del Excel trae demasiados datos.")
+        db.asignar_vacaciones_manual(eid, f.usuario_id, round(f.dias * 2) / 2, nota, usuario["id"], detalle=det)
+    return {"ok": True, "cargados": len(payload.filas)}
+
+
 @app.get("/api/rh/empleado/{usuario_id}/vacaciones-dias")
 def api_rh_vacaciones_dias_historial(usuario_id: int, usuario: dict = Depends(requiere_datos_empleado_rh)):
     if not db.obtener_usuario_por_id(usuario["empresa_id"], usuario_id):
@@ -6553,7 +6609,10 @@ def api_rh_asignar_vacaciones_dias(usuario_id: int, payload: AsignarVacacionesIn
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     if payload.dias != round(payload.dias * 2) / 2:
         raise HTTPException(status_code=400, detail="Usa días completos (o medios días).")
-    db.asignar_vacaciones_manual(usuario["empresa_id"], usuario_id, payload.dias, _limpio(payload.nota), usuario["id"])
+    # Si venía del Excel de control de vacaciones, se conservan esos datos (fechas, área, notas…).
+    previa = db.asignaciones_vacaciones(usuario["empresa_id"], usuario_id)
+    db.asignar_vacaciones_manual(usuario["empresa_id"], usuario_id, payload.dias, _limpio(payload.nota), usuario["id"],
+                                 detalle=previa[0]["detalle"] if previa else None)
     sal = db.saldo_vacaciones_manual(usuario["empresa_id"], usuario_id)
     try:
         avisos.avisar_seguro([usuario_id], "🏖️ Tus días de vacaciones", f"RH te asignó {payload.dias:g} día(s) disponible(s).",
@@ -12510,6 +12569,27 @@ def api_borrado_masivo(payload: BorradoMasivo, usuario: dict = Depends(requiere_
     return {"eliminados": eliminados}
 
 
+class BorrarTodoSoporteIn(BaseModel):
+    confirmacion: str
+
+
+@app.get("/api/admin/soporte-borrar-todo")
+def api_soporte_borrar_todo_resumen(usuario: dict = Depends(requiere_admin_completo)):
+    """Administrar → Zona de riesgo → Borrar datos: cuántos reportes, evidencias y opciones de Soporte se borrarían."""
+    return db.resumen_borrado_soporte(usuario["empresa_id"])
+
+
+@app.post("/api/admin/soporte-borrar-todo")
+def api_soporte_borrar_todo(payload: BorrarTodoSoporteIn, usuario: dict = Depends(requiere_admin_completo)):
+    """Soporte en cero: borra TODOS los reportes de soporte de la empresa con la que entró el administrador
+    (no se puede deshacer). Hay que escribir BORRAR para confirmar."""
+    if (payload.confirmacion or "").strip().upper() != "BORRAR":
+        raise HTTPException(status_code=400, detail="Para confirmar escribe BORRAR.")
+    borrado = db.borrar_todo_soporte(usuario["empresa_id"])
+    print(f"[soporte] borrar-todo empresa={usuario['empresa_id']} por usuario={usuario['id']}: {borrado}", flush=True)
+    return {"ok": True, "borrado": borrado}
+
+
 # ==================== ENTREGAS (módulo de Logística fusionado) ====================
 
 class ChecklistItemPayload(BaseModel):
@@ -18359,31 +18439,6 @@ def _previos_serie(reportes, serie):
     return [{"id": x["id"], "folio_txt": soporte_pdf.folio_txt(x), "cliente_nombre": x["cliente_nombre"], "creado_en": x["creado_en"],
              "estado_nombre": db.ESTADOS_SOPORTE.get(x["estado"], x["estado"])}
             for x in reportes if db.serie_normal(x.get("numero_serie")) == db.serie_normal(serie)]
-
-
-class BorrarTodoSoporteIn(BaseModel):
-    confirmacion: str
-
-
-@app.get("/api/soporte/borrar-todo")
-def api_soporte_borrar_todo_resumen(usuario: dict = Depends(requiere_acceso_soporte)):
-    """Cuántos reportes, evidencias y opciones se borrarían (solo el administrador)."""
-    if usuario.get("rol") not in ("admin", "master"):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede borrar la información de soporte.")
-    return db.resumen_borrado_soporte(usuario["empresa_id"])
-
-
-@app.post("/api/soporte/borrar-todo")
-def api_soporte_borrar_todo(payload: BorrarTodoSoporteIn, usuario: dict = Depends(requiere_acceso_soporte)):
-    """Empezar en cero: borra TODOS los reportes de soporte de la empresa con la que entró el administrador
-    (no se puede deshacer). Hay que escribir BORRAR para confirmar."""
-    if usuario.get("rol") not in ("admin", "master"):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede borrar la información de soporte.")
-    if (payload.confirmacion or "").strip().upper() != "BORRAR":
-        raise HTTPException(status_code=400, detail="Para confirmar escribe BORRAR.")
-    borrado = db.borrar_todo_soporte(usuario["empresa_id"])
-    print(f"[soporte] borrar-todo empresa={usuario['empresa_id']} por usuario={usuario['id']}: {borrado}", flush=True)
-    return {"ok": True, "borrado": borrado}
 
 
 @app.get("/api/soporte/por-serie")
