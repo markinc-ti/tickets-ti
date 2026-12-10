@@ -2698,6 +2698,8 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS deposito_venta TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS ultimo_servicio TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS fallas_json TEXT;
+        -- "¿Cuál es el problema?" 2. Fallas específicas (las fallas_json son las generales). Dic 2026.
+        ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS fallas_esp_json TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto_en TEXT;
         ALTER TABLE soporte_reportes ADD COLUMN IF NOT EXISTS veredicto_por_id INTEGER REFERENCES users(id);
@@ -16955,14 +16957,14 @@ TIPOS_SERVICIO_SOPORTE = {"mantenimiento": "Mantenimiento", "garantia": "Garant�
 _COLS_SOPORTE_LISTA = """r.id, r.folio, r.tipo_servicio, r.estado, r.cliente_nombre, r.cliente_telefono, r.cliente_ciudad,
     r.tipo_unidad, r.modelo, r.numero_serie, r.problema, r.firma_en, r.resolucion_enviada_en, r.encuesta_en,
     r.creado_en, r.actualizado_en, u.nombre_completo AS creado_por_nombre, r.aprob_estado, r.conformidad_en,
-    r.veredicto, r.cliente_tipo, r.deposito_venta, r.tecnico_instalo, r.fallas_json, r.aprob_enviada_en,
+    r.veredicto, r.cliente_tipo, r.deposito_venta, r.tecnico_instalo, r.fallas_json, r.fallas_esp_json, r.aprob_enviada_en,
     (SELECT COUNT(*) FROM soporte_evidencias e WHERE e.reporte_id = r.id) AS evidencias"""
 
 
 def _soporte_fila(r):
     r = dict(r)
     for k, d in (("refacciones_json", []), ("interno_json", {}), ("encuesta_json", None), ("importado_json", None),
-                 ("seguimiento_json", {}), ("fallas_json", [])):
+                 ("seguimiento_json", {}), ("fallas_json", []), ("fallas_esp_json", [])):
         if k in r:
             v = r.pop(k)
             r[k.replace("_json", "")] = json.loads(v) if v else d
@@ -17080,9 +17082,9 @@ def crear_soporte(empresa_id, datos, usuario_id):
         """INSERT INTO soporte_reportes (empresa_id, folio, tipo_servicio, estado, cliente_nombre, cliente_telefono,
                cliente_email, cliente_direccion, cliente_ciudad, tipo_unidad, modelo, numero_serie, problema, token,
                creado_por_id, creado_en, actualizado_en, cliente_tipo, tecnico_instalo, deposito_venta, ultimo_servicio,
-               fallas_json, interno_json, fecha_instalacion, cliente_estado, cliente_cp)
+               fallas_json, interno_json, fecha_instalacion, cliente_estado, cliente_cp, fallas_esp_json)
            VALUES (%s, %s, %s, 'orden_pendiente_firma', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                   %s, %s, %s)
+                   %s, %s, %s, %s)
            RETURNING id""",
         (empresa_id, folio, datos["tipo_servicio"], datos["cliente_nombre"], datos.get("cliente_telefono"),
          datos.get("cliente_email"), datos.get("cliente_direccion"), datos.get("cliente_ciudad"), datos.get("tipo_unidad"),
@@ -17091,7 +17093,8 @@ def crear_soporte(empresa_id, datos, usuario_id):
          json.dumps(datos.get("fallas") or [], ensure_ascii=False),
          # El depósito que le vendió es el distribuidor del apartado interno (análisis por distribuidor).
          json.dumps({"distribuidor": datos["deposito_venta"]}, ensure_ascii=False) if datos.get("deposito_venta") else None,
-         datos.get("fecha_instalacion"), datos.get("cliente_estado"), datos.get("cliente_cp")),
+         datos.get("fecha_instalacion"), datos.get("cliente_estado"), datos.get("cliente_cp"),
+         json.dumps(datos.get("fallas_esp") or [], ensure_ascii=False)),
     )
     rid = cur.fetchone()["id"]
     cur.execute("INSERT INTO soporte_historial (reporte_id, estado, texto, usuario_id, creado_en) VALUES (%s, %s, %s, %s, %s)",
@@ -17182,7 +17185,7 @@ def actualizar_soporte(empresa_id, reporte_id, cambios: dict, usuario_id=None, h
     for k, v in cambios.items():
         if k in _CAMPOS_SOPORTE:
             sets.append(f"{k} = %s"); valores.append(v)
-        elif k in ("refacciones", "interno", "encuesta", "seguimiento", "fallas"):
+        elif k in ("refacciones", "interno", "encuesta", "seguimiento", "fallas", "fallas_esp"):
             sets.append(f"{k}_json = %s"); valores.append(json.dumps(v, ensure_ascii=False) if v is not None else None)
     now = ahora().isoformat(timespec="seconds")
     sets.append("actualizado_en = %s"); valores.append(now)
@@ -17279,9 +17282,11 @@ def borrar_evidencia_soporte(reporte_id, evidencia_id):
 
 # Listas de Soporte que se arman con el botón +. Las de base salen aunque nadie haya agregado nada.
 CATALOGOS_SOPORTE = {"tipo_cliente": "Tipo de cliente", "tecnico": "Técnico que instaló", "deposito": "Depósito dental",
-                     "falla": "Falla", "modelo": "Modelo"}
+                     "falla": "Falla general", "falla_especifica": "Falla específica", "modelo": "Modelo"}
+# Tipos de cliente de siempre: se guardan una vez como opciones normales para que el administrador también las pueda quitar.
+TIPOS_CLIENTE_SOPORTE_INICIALES = ["Doctor / consultorio", "Clínica", "Escuela / universidad", "Hospital / gobierno", "Depósito dental"]
 CATALOGOS_SOPORTE_BASE = {
-    "tipo_cliente": ["Doctor / consultorio", "Clínica", "Escuela / universidad", "Hospital / gobierno", "Depósito dental"],
+    "tipo_cliente": [], "falla_especifica": [],
     "tecnico": [], "deposito": [],
     # Fallas: empiezan en cero (pedido de Soporte, 9 dic 2026) y se van creando con el botón +.
     "falla": [],
@@ -17293,10 +17298,27 @@ CATALOGOS_SOPORTE_BASE = {
 def _preparar_catalogos_soporte(cur, empresa_id):
     """Una sola vez por empresa: borra las fallas que había (para empezar de cero) y llena los modelos con los que ya
     se usaron en reportes. Deja una marca para no repetirlo."""
-    cur.execute("SELECT tipo FROM soporte_catalogos WHERE empresa_id = %s AND tipo IN ('falla_reinicio', 'modelo_inicial')", (empresa_id,))
+    cur.execute("""SELECT tipo FROM soporte_catalogos WHERE empresa_id = %s
+                   AND tipo IN ('falla_reinicio', 'modelo_inicial', 'modelo_reinicio', 'tipo_cliente_inicial')""", (empresa_id,))
     hechas = {f["tipo"] for f in cur.fetchall()}
     now = ahora().isoformat(timespec="seconds")
     cambio = False
+    marca = lambda t: cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, %s, '(hecho)', %s) ON CONFLICT DO NOTHING",
+                                  (empresa_id, t, now))
+    if "modelo_reinicio" not in hechas:
+        # 10 dic 2026: Soporte pidió borrar todos los modelos y empezar la lista de nuevo (con el +).
+        cur.execute("DELETE FROM soporte_catalogos WHERE empresa_id = %s AND tipo = 'modelo'", (empresa_id,))
+        marca("modelo_reinicio")
+        if "modelo_inicial" not in hechas:
+            marca("modelo_inicial")
+            hechas.add("modelo_inicial")
+        cambio = True
+    if "tipo_cliente_inicial" not in hechas:
+        for n in TIPOS_CLIENTE_SOPORTE_INICIALES:
+            cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'tipo_cliente', %s, %s) ON CONFLICT DO NOTHING",
+                        (empresa_id, n, now))
+        marca("tipo_cliente_inicial")
+        cambio = True
     if "falla_reinicio" not in hechas:
         cur.execute("DELETE FROM soporte_catalogos WHERE empresa_id = %s AND tipo = 'falla'", (empresa_id,))
         cur.execute("INSERT INTO soporte_catalogos (empresa_id, tipo, nombre, creado_en) VALUES (%s, 'falla_reinicio', '(hecho)', %s) ON CONFLICT DO NOTHING",

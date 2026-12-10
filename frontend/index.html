@@ -442,6 +442,20 @@
     .nav-contraer { display: none; }
   }
 
+  /* Soporte: lista desplegable con buscador (+ agregar, − quitar) */
+  .sop-cb-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .sop-cb-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 4px 4px 4px 10px; border-radius: 14px; border: 1px solid #2E9E6B; background: rgba(46,158,107,.22); }
+  .sop-cb-chip button { background: none; border: 0; color: var(--text); cursor: pointer; font-size: 12px; padding: 0 6px; box-shadow: none; }
+  .sop-cb-input { width: 100%; padding-right: 34px !important; margin: 0; }
+  .sop-cb-flecha { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: 0; color: var(--muted); font-size: 14px; cursor: pointer; padding: 4px 8px; box-shadow: none; }
+  .sop-cb-lista { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 60; max-height: 240px; overflow-y: auto;
+    background: var(--panel); border: 1px solid rgba(155,157,159,.45); border-radius: 8px; box-shadow: var(--shadow-lg); padding: 4px; }
+  .sop-cb-op { padding: 8px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; }
+  .sop-cb-op:hover, .sop-cb-op.cursor { background: var(--panel-2); }
+  .sop-cb-op.on { color: #5fd49a; font-weight: 600; }
+  .sop-cb-vacio { padding: 8px 10px; font-size: 12px; color: var(--muted); }
+  .sop-cb-btn { padding: 4px 12px !important; font-size: 16px !important; font-weight: 800; min-width: 40px; }
+
   /* Menú principal por categorías */
   .menu-seccion { max-width: 900px; margin: 0 auto 22px; }
   .menu-seccion > h3 {
@@ -25459,8 +25473,7 @@ function _sopOpciones(tipo, valor) {
   return `<option value="">— Elige —</option>` + lst.map(x => `<option ${x === valor ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('');
 }
 function _sopSelectMas(id, tipo, valor) {
-  return `<div style="display:flex; gap:6px;"><select id="${id}" style="flex:1;">${_sopOpciones(tipo, valor)}</select>
-    <button type="button" class="secondary" title="Agregar ${SOP_LISTA_NOMBRE[tipo]}" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="sopAgregarALista('${tipo}', '${id}')">+</button></div>`;
+  return sopComboHtml(id, tipo, { sel: valor ? [valor] : [] });
 }
 // Marca los modelos que coinciden con la lista; si alguno no está, avisa (solo el admin puede agregarlo).
 function _sopMarcarModelos(texto, origen) {
@@ -25474,6 +25487,7 @@ function _sopMarcarModelos(texto, origen) {
 }
 function _sopEsAdmin() { return !!(SESION && SESION.usuario && ['admin', 'master'].includes(SESION.usuario.rol)); }
 const SOP_CHIP_CLASE = { falla: 'sn_falla', modelo: 'sn_modelo_op' };
+const SOP_CB_ALTA = { falla: 'sn_fallas', modelo: 'sn_modelos', falla_especifica: 'sn_fallas_esp' };
 // Botones que se prenden/apagan (selección múltiple) para fallas y modelos del alta.
 function _sopChipsHtml(tipo, sel) {
   const lista = _sopListas()[tipo] || [];
@@ -25496,11 +25510,8 @@ function sopToggleChip(b) {
   b.style.cssText = _sopChipEstilo(on);
   b.textContent = (on ? '✔ ' : '') + b.dataset.v;
 }
-function _sopMarcadas(tipo) { return [...document.querySelectorAll(`.${SOP_CHIP_CLASE[tipo]}.on`)].map(x => x.dataset.v); }
-function _sopRepintarChips(tipo, extra) {
-  const cont = document.getElementById(tipo === 'modelo' ? 'sn_modelos' : 'sn_fallas');
-  if (cont) cont.innerHTML = _sopChipsHtml(tipo, [..._sopMarcadas(tipo), ...(extra || [])]);
-}
+function _sopMarcadas(tipo) { return sopCbValor(SOP_CB_ALTA[tipo]) || []; }
+function _sopRepintarChips(tipo, extra) { sopCbPoner(SOP_CB_ALTA[tipo], extra || []); }
 // Ventana del administrador: agregar o quitar opciones de una lista (modelos, fallas). Lo ya marcado en reportes se conserva.
 function sopGestionarLista(tipo) {
   document.getElementById('sop_mini')?.remove();
@@ -25579,6 +25590,183 @@ function sopAgregarALista(tipo, destino) {
   txt.focus();
 }
 
+// ---- Lista desplegable con buscador (una o varias opciones), con + para agregar y − para quitar (dic 2026) ----
+// Se usa en todo Soporte donde hay listas: tipo de cliente, técnico, depósito, modelos, fallas generales, fallas
+// específicas y "El problema fue por". Escribes para buscar o abres la lista con ▾ y eliges; en las de varias, lo elegido
+// queda como etiquetas con ✕. El + agrega una opción nueva (y la deja elegida); el − (solo administrador) quita opciones
+// de la lista (los reportes que ya la tenían la conservan).
+const SOP_CB = {};
+const SOP_CB_NOMBRE = { tipo_cliente: 'tipo de cliente', tecnico: 'técnico', deposito: 'depósito dental', modelo: 'modelo',
+  falla: 'falla general', falla_especifica: 'falla específica', causa: 'problema' };
+function _sopCbNorm(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); }
+function _sopCbOpciones(cb) {
+  const lst = cb.tipo === 'causa' ? ((SOP.catalogos || {}).causas || []) : (_sopListas()[cb.tipo] || []);
+  return [...lst, ...cb.sel.filter(s => !lst.some(x => _sopCbNorm(x) === _sopCbNorm(s)))];
+}
+function _sopCbPuedeAgregar(tipo) { return ['modelo', 'causa'].includes(tipo) ? _sopEsAdmin() : true; }
+function sopComboHtml(id, tipo, opts = {}) {
+  SOP_CB[id] = { tipo, multi: !!opts.multi, sel: [...new Set((opts.sel || []).filter(Boolean))], deshabilitado: !!opts.deshabilitado, q: '' };
+  return `<div class="sop-cb" id="cb_${id}">${_sopCbInterior(id)}</div>`;
+}
+function _sopCbInterior(id) {
+  const cb = SOP_CB[id];
+  const chips = cb.multi ? `<div class="sop-cb-chips">${cb.sel.map((s, i) => `<span class="sop-cb-chip">${escapeHtml(s)}${cb.deshabilitado ? '' : `<button type="button" aria-label="Quitar ${escapeHtml(s)}" onclick="sopCbQuitarSel('${id}', ${i})">✕</button>`}</span>`).join('')}</div>` : '';
+  const btn = (txt, titulo, fn) => `<button type="button" class="secondary sop-cb-btn" title="${titulo}" aria-label="${titulo}" onclick="${fn}">${txt}</button>`;
+  return `${chips}<div style="display:flex; gap:6px;">
+      <div style="position:relative; flex:1; min-width:0;">
+        <input id="${id}_q" class="sop-cb-input" autocomplete="off" ${cb.deshabilitado ? 'disabled' : ''}
+          value="${cb.multi ? '' : escapeHtml(cb.sel[0] || '')}" placeholder="${cb.multi && cb.sel.length ? 'Agregar otra…' : 'Busca o elige…'}"
+          onfocus="sopCbAbrir('${id}')" onclick="sopCbAbrir('${id}')" oninput="sopCbFiltrar('${id}')" onkeydown="sopCbTecla(event, '${id}')" onblur="sopCbBlur('${id}')" />
+        <button type="button" tabindex="-1" class="sop-cb-flecha" aria-label="Ver opciones" ${cb.deshabilitado ? 'disabled' : ''} onmousedown="event.preventDefault(); sopCbAlternar('${id}')">▾</button>
+        <div class="sop-cb-lista" id="cbl_${id}" role="listbox" style="display:none;"></div>
+      </div>
+      ${cb.deshabilitado ? '' : (_sopCbPuedeAgregar(cb.tipo) ? btn('+', `Agregar ${SOP_CB_NOMBRE[cb.tipo]}`, `sopCbAgregar('${id}')`) : '')}
+      ${cb.deshabilitado || !_sopEsAdmin() ? '' : btn('−', `Quitar ${SOP_CB_NOMBRE[cb.tipo]}s de la lista`, `sopCbQuitarVentana('${id}')`)}
+    </div>${cb.multi ? '' : `<input type="hidden" id="${id}" value="${escapeHtml(cb.sel[0] || '')}" />`}`;
+}
+function _sopCbRepintar(id, enfocar) {
+  const caja = document.getElementById('cb_' + id);
+  if (!caja || !SOP_CB[id]) return;
+  caja.innerHTML = _sopCbInterior(id);
+  caja.dispatchEvent(new Event('change', { bubbles: true }));  // autoguardado (apartado interno)
+  if (enfocar) { const q = document.getElementById(id + '_q'); if (q) { q.focus(); sopCbAbrir(id); } }
+}
+function sopCbValor(id) { const cb = SOP_CB[id]; return cb ? (cb.multi ? [...cb.sel] : (cb.sel[0] || '')) : null; }
+function sopCbPoner(id, valores) {
+  const cb = SOP_CB[id]; if (!cb) return;
+  const lst = _sopCbOpciones(cb);
+  const canon = (valores || []).filter(Boolean).map(v => lst.find(x => _sopCbNorm(x) === _sopCbNorm(v)) || v);
+  cb.sel = cb.multi ? [...new Set([...cb.sel, ...canon])] : canon.slice(0, 1);
+  _sopCbRepintar(id);
+}
+function _sopCbPintarLista(id) {
+  const cb = SOP_CB[id], lista = document.getElementById('cbl_' + id), q = document.getElementById(id + '_q');
+  if (!cb || !lista || !q) return;
+  const texto = _sopCbNorm(cb.multi ? q.value : (q.value === (cb.sel[0] || '') ? '' : q.value));
+  const ops = _sopCbOpciones(cb).filter(o => !texto || _sopCbNorm(o).includes(texto));
+  cb.vistas = ops; cb.cursor = Math.min(cb.cursor || 0, Math.max(ops.length - 1, 0));
+  lista.innerHTML = ops.map((o, i) => {
+    const on = cb.sel.some(s => _sopCbNorm(s) === _sopCbNorm(o));
+    return `<div class="sop-cb-op ${on ? 'on' : ''} ${i === cb.cursor ? 'cursor' : ''}" role="option" aria-selected="${on}" onmousedown="event.preventDefault(); sopCbElegir('${id}', ${i})">${cb.multi ? (on ? '☑ ' : '☐ ') : (on ? '✔ ' : '')}${escapeHtml(o)}</div>`;
+  }).join('') || `<div class="sop-cb-vacio">${_sopCbOpciones(cb).length ? 'Sin coincidencias.' : 'La lista está vacía.'}${_sopCbPuedeAgregar(cb.tipo) ? ' Usa el + para agregar' + (texto ? ` "${escapeHtml(q.value.trim())}"` : '') + '.' : ' Pídele al administrador que la agregue.'}</div>`;
+  lista.style.display = '';
+}
+function sopCbAbrir(id) { Object.keys(SOP_CB).forEach(k => { if (k !== id) { const l = document.getElementById('cbl_' + k); if (l) l.style.display = 'none'; } }); _sopCbPintarLista(id); }
+function sopCbAlternar(id) {
+  const l = document.getElementById('cbl_' + id);
+  if (l && l.style.display !== 'none') { l.style.display = 'none'; return; }
+  const q = document.getElementById(id + '_q'); if (q) q.focus(); sopCbAbrir(id);
+}
+function sopCbFiltrar(id) { const cb = SOP_CB[id]; if (cb) cb.cursor = 0; _sopCbPintarLista(id); }
+function sopCbBlur(id) {
+  setTimeout(() => {
+    const cb = SOP_CB[id], l = document.getElementById('cbl_' + id), q = document.getElementById(id + '_q');
+    if (l) l.style.display = 'none';
+    if (!cb || !q || document.activeElement === q) return;
+    if (cb.multi) { q.value = ''; return; }
+    // Una sola opción: si escribió una que existe, se elige; si no, regresa a la que estaba.
+    const exacta = _sopCbOpciones(cb).find(o => _sopCbNorm(o) === _sopCbNorm(q.value));
+    if (exacta && exacta !== cb.sel[0]) { cb.sel = [exacta]; _sopCbRepintar(id); }
+    else if (!exacta) { q.value = cb.sel[0] || ''; if (!q.value.trim() && cb.sel.length) { cb.sel = []; _sopCbRepintar(id); } }
+  }, 150);
+}
+function sopCbTecla(e, id) {
+  const cb = SOP_CB[id]; if (!cb) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault(); const n = (cb.vistas || []).length; if (!n) return;
+    cb.cursor = ((cb.cursor || 0) + (e.key === 'ArrowDown' ? 1 : n - 1)) % n; _sopCbPintarLista(id);
+  } else if (e.key === 'Enter') {
+    e.preventDefault(); if ((cb.vistas || []).length) sopCbElegir(id, cb.cursor || 0);
+  } else if (e.key === 'Escape') { const l = document.getElementById('cbl_' + id); if (l) l.style.display = 'none'; }
+}
+function sopCbElegir(id, i) {
+  const cb = SOP_CB[id]; if (!cb || !cb.vistas) return;
+  const o = cb.vistas[i]; if (o === undefined) return;
+  if (cb.multi) {
+    const k = cb.sel.findIndex(s => _sopCbNorm(s) === _sopCbNorm(o));
+    if (k >= 0) cb.sel.splice(k, 1); else cb.sel.push(o);
+    _sopCbRepintar(id, true);
+  } else { cb.sel = [o]; _sopCbRepintar(id); }
+}
+function sopCbQuitarSel(id, i) { const cb = SOP_CB[id]; if (!cb || cb.deshabilitado) return; cb.sel.splice(i, 1); _sopCbRepintar(id); }
+function _sopCbUsarListas(r) {
+  if (r && r.listas) SOP.catalogos = { ...(SOP.catalogos || {}), listas: r.listas };
+  if (r && r.causas) SOP.catalogos = { ...(SOP.catalogos || {}), causas: r.causas };
+}
+function _sopCbCapa(html) {
+  document.getElementById('sop_mini')?.remove();
+  const capa = document.createElement('div');
+  capa.id = 'sop_mini';
+  capa.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:100000; display:flex; align-items:center; justify-content:center; padding:16px;';
+  capa.innerHTML = `<div class="cv-caja" style="background:var(--card, #1d1f21); max-width:420px; width:100%; padding:16px; max-height:85vh; overflow:auto;">${html}</div>`;
+  document.body.appendChild(capa);
+  return capa;
+}
+// + : agrega una opción nueva a la lista y la deja elegida.
+function sopCbAgregar(id) {
+  const cb = SOP_CB[id]; if (!cb) return;
+  const q = document.getElementById(id + '_q');
+  const sugerido = q && (cb.multi || q.value !== (cb.sel[0] || '')) ? q.value.trim() : '';
+  const capa = _sopCbCapa(`<h3 style="margin:0 0 8px;">➕ Nuevo ${escapeHtml(SOP_CB_NOMBRE[cb.tipo])}</h3>
+    <input id="sop_mini_txt" placeholder="Escribe el nombre" maxlength="150" value="${escapeHtml(sugerido)}" />
+    <div id="sop_mini_err" class="error-msg"></div>
+    <div style="display:flex; gap:8px; margin-top:10px;"><button class="secondary" style="flex:1;" id="sop_mini_no">Cancelar</button>
+      <button class="primary" style="flex:1;" id="sop_mini_ok">Agregar</button></div>`);
+  const txt = document.getElementById('sop_mini_txt');
+  const guardar = async () => {
+    const nombre = txt.value.trim();
+    if (nombre.length < 2) { document.getElementById('sop_mini_err').textContent = 'Escribe el nombre.'; return; }
+    try {
+      const r = cb.tipo === 'causa'
+        ? await api('/api/soporte/causas', { method: 'POST', body: JSON.stringify({ nombre }) })
+        : await api('/api/soporte/catalogos', { method: 'POST', body: JSON.stringify({ tipo: cb.tipo, nombre }) });
+      _sopCbUsarListas(r);
+      const lst = _sopCbOpciones(cb);
+      const elegido = r.nombre || lst.find(x => _sopCbNorm(x) === _sopCbNorm(nombre)) || nombre;
+      cb.sel = cb.multi ? [...cb.sel.filter(s => _sopCbNorm(s) !== _sopCbNorm(elegido)), elegido] : [elegido];
+      capa.remove();
+      _sopCbRepintar(id);
+      Object.keys(SOP_CB).forEach(k => { if (k !== id && SOP_CB[k].tipo === cb.tipo && document.getElementById('cb_' + k)) _sopCbRepintar(k); });
+    } catch (e) { document.getElementById('sop_mini_err').textContent = e.message; }
+  };
+  document.getElementById('sop_mini_ok').onclick = guardar;
+  document.getElementById('sop_mini_no').onclick = () => capa.remove();
+  txt.addEventListener('keydown', (e) => { if (e.key === 'Enter') guardar(); });
+  txt.focus();
+}
+// − : el administrador quita opciones de la lista (lo ya guardado en reportes se conserva).
+function sopCbQuitarVentana(id) {
+  const cb = SOP_CB[id]; if (!cb) return;
+  let capa;
+  const pintar = (msg) => {
+    const lst = cb.tipo === 'causa' ? ((SOP.catalogos || {}).causas || []) : (_sopListas()[cb.tipo] || []);
+    const html = `<h3 style="margin:0 0 4px;">➖ Quitar ${escapeHtml(SOP_CB_NOMBRE[cb.tipo])}s de la lista</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">Solo la saca de la lista para elegir; los reportes que ya la tenían la conservan.</p>
+      <input id="sop_quitar_q" placeholder="Buscar…" style="margin-bottom:8px;" />
+      <div id="sop_quitar_lista">${lst.map(c => `<div class="sop-quitar-fila" data-n="${escapeHtml(_sopCbNorm(c))}" style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px dashed var(--line);">
+        <span style="font-size:13px;">${escapeHtml(c)}</span>
+        <button class="secondary" style="font-size:11px; padding:3px 10px; color:#D8192F;" data-q="${escapeHtml(c)}">− Quitar</button></div>`).join('') || '<p style="font-size:12px; color:var(--muted);">La lista está vacía.</p>'}</div>
+      <div class="error-msg">${msg ? escapeHtml(msg) : ''}</div>
+      <button class="secondary" style="width:100%; margin-top:10px;" id="sop_quitar_ok">Listo</button>`;
+    if (!capa) capa = _sopCbCapa(html); else capa.firstElementChild.innerHTML = html;
+    capa.querySelectorAll('[data-q]').forEach(b => b.onclick = async () => {
+      if (!confirm(`¿Quitar "${b.dataset.q}" de la lista?`)) return;
+      try {
+        const r = cb.tipo === 'causa'
+          ? await api(`/api/soporte/causas?nombre=${encodeURIComponent(b.dataset.q)}`, { method: 'DELETE' })
+          : await api(`/api/soporte/catalogos?tipo=${cb.tipo}&nombre=${encodeURIComponent(b.dataset.q)}`, { method: 'DELETE' });
+        _sopCbUsarListas(r);
+        Object.keys(SOP_CB).forEach(k => { if (SOP_CB[k].tipo === cb.tipo && document.getElementById('cb_' + k)) _sopCbRepintar(k); });
+        pintar();
+      } catch (e) { pintar(e.message); }
+    });
+    const qq = document.getElementById('sop_quitar_q');
+    qq.oninput = () => { const t = _sopCbNorm(qq.value); capa.querySelectorAll('.sop-quitar-fila').forEach(f => { f.style.display = !t || f.dataset.n.includes(t) ? '' : 'none'; }); };
+    document.getElementById('sop_quitar_ok').onclick = () => capa.remove();
+  };
+  pintar();
+}
+
 let SOP_NUEVO = { fotoSerie: null };
 async function abrirNuevoSoporte() {
   if (!SOP.catalogos || !SOP.catalogos.listas) { try { SOP.catalogos = await api('/api/soporte?estado=abiertos'); } catch (e) { SOP.catalogos = SOP.catalogos || {}; } }
@@ -25625,9 +25813,8 @@ async function abrirNuevoSoporte() {
     ${et('4. Equipo')}
     <div class="row-2">
       <div class="field"><label>Marca *</label><select id="sn_unidad"><option value="">— Elige —</option>${marcas.map(m => `<option>${escapeHtml(m)}</option>`).join('')}</select></div>
-      <div class="field"><div style="display:flex; align-items:center; gap:8px;"><label style="margin:0;">Modelo * <span style="font-weight:400; color:var(--muted);">(puedes marcar varios)</span></label>
-          ${_sopEsAdmin() ? `<button type="button" class="secondary" title="Agregar o quitar modelos" style="padding:1px 10px; font-size:15px; font-weight:800;" onclick="sopGestionarLista('modelo')">+</button>` : ''}</div>
-        <div id="sn_modelos" style="display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;">${_sopChipsHtml('modelo', [])}</div>
+      <div class="field"><label>Modelo * <span style="font-weight:400; color:var(--muted);">(puedes elegir varios)</span></label>
+        ${sopComboHtml('sn_modelos', 'modelo', { multi: true })}
         <div id="sn_modelo_nota" style="font-size:11px; color:#E6A014; margin-top:3px;"></div></div>
     </div>
     <div class="row-2">
@@ -25644,9 +25831,10 @@ async function abrirNuevoSoporte() {
         <input type="date" id="sn_ultimo" style="display:none; margin-top:6px; max-width:200px;" max="${new Date().toISOString().slice(0, 10)}" /></div>
     </div>
     ${et('5. ¿Cuál es el problema? *')}
-    <label style="font-size:12px; font-weight:700;">Fallas</label>
-    <div style="display:flex; gap:6px; align-items:flex-start;"><div id="sn_fallas" style="flex:1; display:flex; flex-wrap:wrap; gap:6px;">${_sopChipsHtml('falla', [])}</div>
-      <button type="button" class="secondary" title="${_sopEsAdmin() ? 'Agregar o quitar fallas' : 'Agregar falla'}" style="padding:4px 12px; font-size:16px; font-weight:800;" onclick="${_sopEsAdmin() ? "sopGestionarLista('falla')" : "sopAgregarALista('falla', 'sn_fallas')"}">+</button></div>
+    <div class="row-2">
+      <div class="field"><label>1. Fallas generales <span style="font-weight:400; color:var(--muted);">(puedes elegir varias)</span></label>${sopComboHtml('sn_fallas', 'falla', { multi: true })}</div>
+      <div class="field"><label>2. Fallas específicas <span style="font-weight:400; color:var(--muted);">(puedes elegir varias)</span></label>${sopComboHtml('sn_fallas_esp', 'falla_especifica', { multi: true })}</div>
+    </div>
     <div class="field" style="margin-top:6px;"><textarea id="sn_problema" rows="3" placeholder="Lo que reporta el cliente, con el mayor detalle posible"></textarea></div>
     ${et('6. Evidencia (fotos, videos o audios del WhatsApp)')}
     <p style="font-size:12px; color:var(--muted); margin:4px 0;">En WhatsApp: mantén presionada la foto o video → Guardar / Compartir → y aquí elígelos. En WhatsApp Web: descárgalos y súbelos.</p>
@@ -25784,7 +25972,7 @@ function sopUsarDatosSerie() {
   if (u.fecha_instalacion) { if (u.fecha_instalacion === 'No sabe') { document.getElementById('sn_finst_nosabe').checked = true; document.getElementById('sn_finst').disabled = true; } else pon('sn_finst', u.fecha_instalacion); }
   if (u.tipo_unidad && ['Peymar', 'Otros'].includes(u.tipo_unidad)) pon('sn_unidad', u.tipo_unidad);
   [['sn_ctipo', 'tipo_cliente', u.cliente_tipo], ['sn_tecnico', 'tecnico', u.tecnico_instalo], ['sn_deposito', 'deposito', u.deposito_venta]]
-    .forEach(([id, t, v]) => { if (v) document.getElementById(id).innerHTML = _sopOpciones(t, v); });
+    .forEach(([id, t, v]) => { if (v) sopCbPoner(id, [v]); });
   if (u.ultimo_servicio && /^\d{4}-\d{2}-\d{2}$/.test(u.ultimo_servicio)) {
     document.getElementById('sn_ultimo_op').value = 'fecha'; document.getElementById('sn_ultimo').style.display = ''; pon('sn_ultimo', u.ultimo_servicio);
   }
@@ -25826,6 +26014,7 @@ async function crearSoporte(btn) {
   const sinSerie = document.getElementById('sn_sinserie').checked;
   const serie = sinSerie ? 'SIN SERIE' : v('sn_serie').toUpperCase();
   const fallas = _sopMarcadas('falla');
+  const fallasEsp = _sopMarcadas('falla_especifica');
   const modelos = _sopMarcadas('modelo');
   if (!serie) { err.textContent = 'Primero el número de serie: escríbelo o tómale foto a la etiqueta.'; document.getElementById('sn_serie').focus(); return; }
   if (!tipo) { err.textContent = 'Elige el tipo de servicio: mantenimiento o garantía.'; return; }
@@ -25847,7 +26036,7 @@ async function crearSoporte(btn) {
   if (!finst) faltan.push('fecha de instalación (o "No la sabe")');
   if (!ultimo) faltan.push(ultOp === 'fecha' ? 'la fecha del último servicio' : 'último servicio');
   if (faltan.length) { err.textContent = 'Falta llenar: ' + faltan.join(', ') + '.'; return; }
-  if (!v('sn_problema') && !fallas.length) { err.textContent = 'Elige las fallas o describe el problema.'; return; }
+  if (!v('sn_problema') && !fallas.length && !fallasEsp.length) { err.textContent = 'Elige las fallas (generales o específicas) o describe el problema.'; return; }
   const archivos = [...document.getElementById('sn_archivos').files];
   await conBloqueoDeBoton(btn, async () => {
     try {
@@ -25856,7 +26045,7 @@ async function crearSoporte(btn) {
         cliente_ciudad: v('sn_ciudad') || null, cliente_direccion: v('sn_dir') || null, tipo_unidad: v('sn_unidad') || null,
         modelo: modelos.join(', ') || null, numero_serie: serie, problema: v('sn_problema') || null,
         cliente_tipo: v('sn_ctipo') || null, tecnico_instalo: v('sn_tecnico') || null, deposito_venta: v('sn_deposito') || null,
-        ultimo_servicio: ultimo || null, fallas, fecha_instalacion: finst, cliente_estado: v('sn_estado'), cliente_cp: v('sn_cp') }) });
+        ultimo_servicio: ultimo || null, fallas, fallas_esp: fallasEsp, fecha_instalacion: finst, cliente_estado: v('sn_estado'), cliente_cp: v('sn_cp') }) });
       if (SOP_NUEVO.fotoSerie) await subirEvidenciasSoporte(r.id, [SOP_NUEVO.fotoSerie], 'reporte', document.getElementById('sn_progreso'));
       if (archivos.length) await subirEvidenciasSoporte(r.id, archivos, 'reporte', document.getElementById('sn_progreso'));
       mostrarExito(`Orden ${r.folio_txt} creada. Ahora mándasela al cliente para que la firme.`);
@@ -25891,7 +26080,7 @@ function pintarFirmasDireccion() {
   const tarjeta = (x, pend) => `<div class="cv-caja" style="margin-bottom:8px; cursor:pointer;" onclick="verFirmaDireccion(${x.id})">
     <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items:center;">
       <b>${escapeHtml(x.folio_txt)} · ${escapeHtml(x.cliente_nombre)}</b>${_fdVer(x.veredicto)}</div>
-    <div style="font-size:12px; color:var(--muted);">${escapeHtml(x.tipo_servicio)} · ${escapeHtml([x.marca, x.modelo].filter(Boolean).join(' ') || '—')} · Serie ${escapeHtml(x.numero_serie || '—')}${x.fallas.length ? ' · ' + escapeHtml(x.fallas.join(', ')) : ''}</div>
+    <div style="font-size:12px; color:var(--muted);">${escapeHtml(x.tipo_servicio)} · ${escapeHtml([x.marca, x.modelo].filter(Boolean).join(' ') || '—')} · Serie ${escapeHtml(x.numero_serie || '—')}${[...x.fallas, ...(x.fallas_esp || [])].length ? ' · ' + escapeHtml([...x.fallas, ...(x.fallas_esp || [])].join(', ')) : ''}</div>
     <div style="font-size:12px;">${pend ? `⏳ Se mandó ${f(x.aprob_enviada_en)}${x.creado_por_nombre ? ' · Soporte: ' + escapeHtml(x.creado_por_nombre) : ''}` : (x.aprob_estado === 'aprobada' ? '<span style="color:#2E9E6B;">✔ Aprobado</span>' : '<span style="color:#D8192F;">✖ No aprobado</span>')}</div>
   </div>`;
   document.getElementById('modalContent').innerHTML = `
@@ -25916,7 +26105,7 @@ async function verFirmaDireccion(id) {
       ${fila('Servicio', r.tipo_servicio)}${fila('Tipo de cliente', r.cliente_tipo)}${fila('Ciudad', sopLugar(r))}
       ${fila('Marca / modelo', [r.marca, r.modelo].filter(Boolean).join(' · '))}${fila('Número de serie', r.numero_serie)}
       ${fila('Depósito que vendió', r.deposito_venta)}${fila('Técnico que instaló', r.tecnico_instalo)}${fila('Fecha de instalación', r.fecha_instalacion)}${fila('Último servicio', r.ultimo_servicio)}
-      ${fila('Fallas', (r.fallas || []).join(', '))}${fila('Problema', r.problema)}
+      ${fila('Fallas generales', (r.fallas || []).join(', '))}${fila('Fallas específicas', (r.fallas_esp || []).join(', '))}${fila('Problema', r.problema)}
     </table>
     <h3 style="margin:12px 0 4px;">Diagnóstico</h3><p style="font-size:13px; white-space:pre-wrap; margin:0;">${escapeHtml(r.diagnostico || '—')}</p>
     ${refac.length ? `<h3 style="margin:12px 0 4px;">Refacciones</h3><table class="users" style="font-size:13px;"><tr><th>Cant.</th><th>Descripción</th><th>No. de parte</th></tr>
@@ -26098,7 +26287,7 @@ function pintarReporteSoporte() {
            ['Tipo de cliente', r.cliente_tipo], ['Cliente', r.cliente_nombre], ['WhatsApp / teléfono', r.cliente_telefono], ['Correo', r.cliente_email],
            ['Ciudad, estado y C.P.', sopLugar(r)], ['Dirección', r.cliente_direccion], ['Marca', r.tipo_unidad], ['Modelo', r.modelo],
            ['Técnico que lo instaló', r.tecnico_instalo], ['Depósito dental que le vendió', r.deposito_venta], ['Fecha de instalación', r.fecha_instalacion], ['Último servicio', r.ultimo_servicio],
-           ['Fallas', (r.fallas || []).join(', ')], ['Problema reportado', r.problema]]
+           ['Fallas generales', (r.fallas || []).join(', ')], ['Fallas específicas', (r.fallas_esp || []).join(', ')], ['Problema reportado', r.problema]]
           .map(([k, v]) => `<tr><td style="width:38%; color:var(--muted);">${escapeHtml(k)}</td><td><b>${escapeHtml(v || '—')}</b></td></tr>`).join('')}
       </table>
       <h4 style="margin:14px 0 4px;">📎 Evidencia del cliente</h4>${listaEvid('reporte')}`, !firmado)}
@@ -26179,9 +26368,8 @@ function pintarReporteSoporte() {
 
     ${!['instalado', 'cerrado'].includes(r.estado) && !(sg.interno_listo) ? `<div class="cv-caja" style="margin:8px 0; font-size:12px; color:var(--muted);">🔒 <b>Apartado interno</b> — se llena al final, como penúltimo paso: cuando el equipo ya quedó instalado / reparado y antes de cerrar el caso.</div>` :
     seccionColapsable('sop_interno', `🔒 Apartado interno — penúltimo paso${sg.interno_listo ? ' ✔' : ''} (solo la empresa, no sale en ningún documento)`, `
-      <div style="display:flex; align-items:center; gap:8px;"><label style="font-size:12px; font-weight:700;">El problema fue por: <span style="font-weight:400; color:var(--muted);">(puedes marcar varias)</span></label>
-        ${['admin', 'master'].includes(SESION.usuario.rol) && !cerrado ? `<button type="button" class="secondary" title="Agregar o quitar problemas de la lista" style="padding:2px 10px; font-size:16px; font-weight:800;" onclick="sopEditarCausas()">+</button>` : ''}</div>
-      <div id="si_causas" style="display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 10px;">${_sopCausasHtml(cat.causas || [], i.causas || [])}</div>
+      <label style="font-size:12px; font-weight:700;">El problema fue por: <span style="font-weight:400; color:var(--muted);">(puedes elegir varias)</span></label>
+      <div style="margin:6px 0 10px;">${sopComboHtml('si_causas', 'causa', { multi: true, sel: i.causas || [], deshabilitado: cerrado })}</div>
       <div class="field"><label>Si es "Otro", ¿cuál?</label><input id="si_otro" value="${escapeHtml(i.causa_otro || '')}" /></div>
       <div class="field"><label>¿Qué causa la falla?</label><textarea id="si_falla" rows="3" placeholder="Causa raíz: lote, proveedor, pieza, instalación, transporte…">${escapeHtml(i.causa_falla || '')}</textarea></div>
       <div class="row-2">
@@ -26379,7 +26567,7 @@ function _cuerpoInternoSoporte() {
   const enPantalla = !!el('si_falla');
   return {
     ...prev,
-    causas: enPantalla ? [...document.querySelectorAll('.si_causa.on')].map(x => x.dataset.v) : (prev.causas || []),
+    causas: enPantalla && SOP_CB.si_causas ? sopCbValor('si_causas') : (prev.causas || []),
     causa_otro: val('si_otro', 'causa_otro'), causa_falla: val('si_falla', 'causa_falla'),
     distribuidor: val('si_dist', 'distribuidor'), metodo_envio: val('si_metodo', 'metodo_envio'),
     fecha_compra: val('si_fcompra', 'fecha_compra'), folio_fabrica: val('si_ffab', 'folio_fabrica'),
@@ -26394,7 +26582,7 @@ function _cuerpoInternoSoporte() {
 function sopIrInterno() {
   const cont = document.getElementById('cont_sec_sop_interno');
   if (cont && cont.style.display === 'none') alternarSeccionColapsable('sop_interno');
-  (document.getElementById('si_causas') || cont)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  (document.getElementById('cb_si_causas') || cont)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 async function sopTerminarInterno(btn) {

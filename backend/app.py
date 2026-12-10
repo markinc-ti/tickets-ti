@@ -18131,6 +18131,7 @@ class SoporteIn(BaseModel):
     deposito_venta: Optional[str] = Field(default=None, max_length=200)
     ultimo_servicio: Optional[str] = Field(default=None, max_length=60)
     fallas: Optional[List[str]] = None
+    fallas_esp: Optional[List[str]] = None  # 2. Fallas específicas
     fecha_instalacion: Optional[str] = Field(default=None, max_length=20)  # AAAA-MM-DD o "No sabe"
     cliente_estado: Optional[str] = Field(default=None, max_length=100)
     cliente_cp: Optional[str] = Field(default=None, max_length=10)
@@ -18139,7 +18140,7 @@ class SoporteIn(BaseModel):
 # Datos de la orden de servicio: una vez creado el reporte, nadie los puede cambiar (decisión de David, 30 nov 2026).
 CAMPOS_ORDEN_SOPORTE = ("tipo_servicio", "cliente_nombre", "cliente_telefono", "cliente_email", "cliente_direccion", "cliente_ciudad",
                         "tipo_unidad", "modelo", "numero_serie", "problema", "cliente_tipo", "tecnico_instalo", "deposito_venta",
-                        "ultimo_servicio", "fallas", "fecha_instalacion", "cliente_estado", "cliente_cp")
+                        "ultimo_servicio", "fallas", "fallas_esp", "fecha_instalacion", "cliente_estado", "cliente_cp")
 # "¿Cuándo fue el último servicio?": una de estas opciones o la fecha (AAAA-MM-DD).
 ULTIMO_SERVICIO_OPCIONES = ("No aplica", "No sabe", "No lo ha realizado (sabe que debe hacerlo)")
 
@@ -18195,13 +18196,14 @@ def _limpiar_soporte(datos: dict):
     for k, v in list(datos.items()):
         if isinstance(v, str):
             datos[k] = v.strip() or None
-    if "fallas" in datos and datos["fallas"] is not None:
-        vistas, fallas = set(), []
-        for f in datos["fallas"][:30]:
-            f = " ".join(str(f or "").split())[:150]
-            if f and f.lower() not in vistas:
-                vistas.add(f.lower()); fallas.append(f)
-        datos["fallas"] = fallas
+    for campo in ("fallas", "fallas_esp"):
+        if campo in datos and datos[campo] is not None:
+            vistas, fallas = set(), []
+            for f in datos[campo][:30]:
+                f = " ".join(str(f or "").split())[:150]
+                if f and f.lower() not in vistas:
+                    vistas.add(f.lower()); fallas.append(f)
+            datos[campo] = fallas
     if "tipo_servicio" in datos and datos["tipo_servicio"] not in db.TIPOS_SERVICIO_SOPORTE:
         raise HTTPException(status_code=400, detail="Elige el tipo de servicio: mantenimiento, garantía, asesoría u otro.")
     if "refacciones" in datos and datos["refacciones"] is not None:
@@ -18561,7 +18563,8 @@ def _resumen_direccion(r, completo=False):
          "tipo_servicio": db.TIPOS_SERVICIO_SOPORTE.get(r["tipo_servicio"], r["tipo_servicio"]), "marca": r.get("tipo_unidad"),
          "modelo": r.get("modelo"), "numero_serie": r.get("numero_serie"), "veredicto": r.get("veredicto"),
          "veredicto_nombre": VEREDICTOS_SOPORTE.get(r.get("veredicto")), "aprob_estado": r.get("aprob_estado"),
-         "aprob_enviada_en": r.get("aprob_enviada_en"), "fallas": r.get("fallas") or [], "creado_por_nombre": r.get("creado_por_nombre")}
+         "aprob_enviada_en": r.get("aprob_enviada_en"), "fallas": r.get("fallas") or [], "fallas_esp": r.get("fallas_esp") or [],
+         "creado_por_nombre": r.get("creado_por_nombre")}
     if completo:
         seg = r.get("seguimiento") or {}
         x.update({"problema": r.get("problema"), "diagnostico": r.get("diagnostico"), "resolucion": r.get("resolucion"),
@@ -18693,10 +18696,10 @@ def api_soporte_crear(payload: SoporteIn, usuario: dict = Depends(requiere_acces
     if not datos.get("cliente_nombre"):
         raise HTTPException(status_code=400, detail="Falta el nombre del cliente.")
     _validar_orden_soporte(datos)
-    if not datos.get("problema") and not datos.get("fallas"):
+    if not datos.get("problema") and not datos.get("fallas") and not datos.get("fallas_esp"):
         raise HTTPException(status_code=400, detail="Describe cuál es el problema o elige las fallas.")
     if not datos.get("problema"):
-        datos["problema"] = ", ".join(datos["fallas"])
+        datos["problema"] = ", ".join((datos.get("fallas") or []) + (datos.get("fallas_esp") or []))
     rid = db.crear_soporte(usuario["empresa_id"], datos, usuario["id"])
     return _soporte_detalle(usuario, db.obtener_soporte(usuario["empresa_id"], rid))
 
@@ -18719,7 +18722,7 @@ def api_soporte_editar(reporte_id: int, payload: SoporteIn, usuario: dict = Depe
             nuevo, previo = datos.pop(k), r.get(k)
             if k == "numero_serie" and nuevo:
                 nuevo = nuevo.upper()
-            if (nuevo or None) != (previo or None) and not (k == "fallas" and (nuevo or []) == (previo or [])):
+            if (nuevo or None) != (previo or None) and not (k in ("fallas", "fallas_esp") and (nuevo or []) == (previo or [])):
                 raise HTTPException(status_code=400, detail="Los datos de la orden de servicio ya no se pueden cambiar una vez creada.")
     if not r.get("veredicto") and (datos.get("diagnostico") or datos.get("refacciones")):
         raise HTTPException(status_code=400, detail="Primero elige el veredicto de las pruebas (ajuste sencillo, aplica o no aplica garantía).")
@@ -19248,6 +19251,7 @@ def api_soporte_publico(token: str):
         "estado": db.ESTADOS_SOPORTE.get(r["estado"]), "fecha": r["creado_en"],
         "cliente_nombre": r["cliente_nombre"], "tipo_unidad": r.get("tipo_unidad"), "modelo": r.get("modelo"),
         "numero_serie": r.get("numero_serie"), "problema": r["problema"], "fallas": r.get("fallas") or [],
+        "fallas_esp": r.get("fallas_esp") or [],
         "firmada": bool(r.get("firma_en")), "firma_nombre": r.get("firma_nombre"), "firma_en": r.get("firma_en"),
         "resolucion": {
             "diagnostico": r.get("diagnostico"), "refacciones": r.get("refacciones") or [], "resolucion": r.get("resolucion"),

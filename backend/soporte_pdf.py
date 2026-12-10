@@ -222,6 +222,15 @@ class _Doc:
 VEREDICTOS = {"ajuste_sencillo": "Ajuste sencillo", "aplica_garantia": "Aplica garantía", "no_aplica_garantia": "No aplica garantía"}
 
 
+def _fallas_pdf(d, r):
+    """Problema reportado: fallas generales, fallas específicas y lo que escribió Soporte (si es distinto)."""
+    filas = [(t, ", ".join(r.get(k) or [])) for t, k in (("Fallas generales", "fallas"), ("Fallas específicas", "fallas_esp")) if r.get(k)]
+    if filas:
+        d.datos(filas)
+    if (r.get("problema") or "") not in (", ".join((r.get("fallas") or []) + (r.get("fallas_esp") or [])), ", ".join(r.get("fallas") or [])):
+        d.texto(r.get("problema"))
+
+
 def lugar_cliente(r):
     """'Puebla, Puebla 72820' con lo que haya (ciudad, estado y código postal)."""
     txt = ", ".join(x for x in (r.get("cliente_ciudad"), r.get("cliente_estado")) if x)
@@ -265,10 +274,7 @@ def orden_servicio_pdf(r, empresa, evidencias, liga=None):
     d.seccion("Equipo")
     _datos_equipo(d, r)
     d.seccion("Problema reportado")
-    if r.get("fallas"):
-        d.datos([("Fallas", ", ".join(r["fallas"]))])
-    if (r.get("problema") or "") != ", ".join(r.get("fallas") or []):
-        d.texto(r.get("problema"))
+    _fallas_pdf(d, r)
     if evidencias:
         if not d.fotos(evidencias, titulo="Evidencia enviada por el cliente"):
             d.seccion("Evidencia enviada por el cliente")
@@ -316,10 +322,7 @@ def resolucion_pdf(r, empresa, evidencias, liga_encuesta=None):
     d.seccion("Equipo")
     _datos_equipo(d, r)
     d.seccion("Problema reportado")
-    if r.get("fallas"):
-        d.datos([("Fallas", ", ".join(r["fallas"]))])
-    if (r.get("problema") or "") != ", ".join(r.get("fallas") or []):
-        d.texto(r.get("problema"))
+    _fallas_pdf(d, r)
     if r.get("veredicto"):
         d.seccion("Veredicto de las pruebas")
         d.datos([("Dictamen", VEREDICTOS.get(r["veredicto"], r["veredicto"]))])
