@@ -1950,6 +1950,7 @@ async function cargarMiNominaUI() {
       <select id="mnAnio" onchange="pintarMisRecibos()" style="flex:0 0 auto; width:auto; min-width:90px;"></select>
       <span id="mnResumen" style="flex:1; font-size:12px; color:var(--muted);"></span>
     </div>
+    ${MI_NOMINA.puede_imprimir ? '' : '<p style="font-size:12px; color:var(--muted); margin:0 0 8px;">🖨️ Para descargar o imprimir tus recibos, pide a RH que te habilite.</p>'}
     <div id="mnLista" style="max-height:320px; overflow:auto; border:1px solid var(--border); border-radius:8px;"></div>`;
   const anios = [...new Set(MI_NOMINA.recibos.map(r => (r.fecha_pago || '').slice(0, 4)).filter(Boolean))];
   document.getElementById('mnAnio').innerHTML = anios.length
@@ -1972,19 +1973,46 @@ function pintarMisRecibos() {
         <div style="font-size:11px; color:var(--muted);">Pago ${_mnFecha(r.fecha_pago)} · Percepciones ${_mnDinero(r.percepciones)} · Deducciones ${_mnDinero(r.deducciones)}${r.timbrado ? '' : ' · sin timbrar'}</div>
       </div>
       <div style="font-weight:700; font-size:14px; white-space:nowrap;">${_mnDinero(r.neto)}</div>
+      ${MI_NOMINA.puede_imprimir ? `
+      <button class="secondary" style="padding:6px 10px;" title="Imprimir" onclick="imprimirReciboNomina('/api/mi-cuenta/recibos-nomina/${r.pago_id}/pdf', this)">🖨️</button>
       <button class="secondary" style="padding:6px 10px;" onclick="descargarMiRecibo(${r.pago_id}, 'pdf', this)">PDF</button>
-      ${r.timbrado ? `<button class="secondary" style="padding:6px 10px;" onclick="descargarMiRecibo(${r.pago_id}, 'xml', this)">XML</button>` : ''}
+      ${r.timbrado ? `<button class="secondary" style="padding:6px 10px;" onclick="descargarMiRecibo(${r.pago_id}, 'xml', this)">XML</button>` : ''}` : ''}
     </div>`).join('') : '<p style="padding:12px; font-size:12px; color:var(--muted);">No hay recibos.</p>';
 }
 
-async function descargarMiRecibo(pagoId, tipo, btn) {
+function descargarMiRecibo(pagoId, tipo, btn) {
+  return descargarReciboNomina(`/api/mi-cuenta/recibos-nomina/${pagoId}/${tipo}`, tipo, btn);
+}
+
+// Imprime el PDF del recibo directo (iframe oculto + diálogo de impresión del navegador).
+async function imprimirReciboNomina(url, btn) {
   const original = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
   try {
-    const r = await fetch(`/api/mi-cuenta/recibos-nomina/${pagoId}/${tipo}`, { headers: headers(false) });
+    const r = await fetch(url, { headers: headers(false) });
+    if (!r.ok) { let m = 'No se pudo obtener el recibo.'; try { m = (await r.json()).detail || m; } catch (_) {} throw new Error(m); }
+    const blobUrl = URL.createObjectURL(await r.blob());
+    let fr = document.getElementById('frImprimirRecibo');
+    if (fr) fr.remove();
+    fr = document.createElement('iframe');
+    fr.id = 'frImprimirRecibo';
+    fr.style.cssText = 'position:fixed; right:0; bottom:0; width:0; height:0; border:0;';
+    fr.onload = () => { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (_) { window.open(blobUrl, '_blank'); } };
+    fr.src = blobUrl;
+    document.body.appendChild(fr);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 120000);
+  } catch (e) { alert(e.message); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = original; } }
+}
+
+async function descargarReciboNomina(url, tipo, btn) {
+  const original = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const r = await fetch(url, { headers: headers(false) });
     if (!r.ok) { let m = 'No se pudo obtener el recibo.'; try { m = (await r.json()).detail || m; } catch (_) {} throw new Error(m); }
     const disp = r.headers.get('Content-Disposition') || '';
-    const nombre = (disp.match(/filename="([^"]+)"/) || [])[1] || `recibo_${pagoId}.${tipo}`;
+    const nombre = (disp.match(/filename="([^"]+)"/) || [])[1] || `recibo.${tipo}`;
     const url = URL.createObjectURL(await r.blob());
     if (tipo === 'pdf') {
       const w = window.open(url, '_blank');
@@ -13995,28 +14023,136 @@ async function firmarResponsivaEquipoUI(equipoId, boton) {
   });
 }
 
+// RH → Empleados (Microsip): todos los empleados de Microsip Nómina con el puesto y
+// departamento de su ficha, su usuario de la app (por No. de empleado) y descarga a Excel.
+let EMP_MS = { datos: null, filtro: '', depto: '', bajas: false };
+
 async function renderEmpleadosRH() {
-  const usuarios = await api('/api/usuarios');
   const cont = document.getElementById('rhContenido');
+  cont.innerHTML = '<p style="color:var(--muted);">Consultando Microsip…</p>';
+  try { EMP_MS.datos = await api('/api/rh/empleados-microsip'); }
+  catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  pintarEmpleadosRH();
+}
+
+function _empMsFiltrados() {
+  const q = EMP_MS.filtro.trim().toLowerCase();
+  return EMP_MS.datos.empleados.filter(e => (EMP_MS.bajas || e.activo) && (!EMP_MS.depto || e.departamento === EMP_MS.depto)
+    && (!q || `${e.numero} ${e.nombre} ${e.puesto} ${e.departamento}`.toLowerCase().includes(q)));
+}
+
+function pintarEmpleadosRH() {
+  const cont = document.getElementById('rhContenido');
+  const d = EMP_MS.datos;
+  const lista = _empMsFiltrados();
+  const deptos = [...new Set(d.empleados.filter(e => EMP_MS.bajas || e.activo).map(e => e.departamento).filter(Boolean))].sort();
+  const activos = d.empleados.filter(e => e.activo).length;
   cont.innerHTML = `
-    <p style="font-size:12px; color:var(--muted); margin-bottom:14px;">
-      Muestra los datos de Microsip (EMPLEADOS/VACACIONES) del empleado ligado por su número de empleado
-      (Administrar → Usuarios), cruzado con su historial de incidencias de RH aquí en la app.
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+      <input id="busqEmpMs" placeholder="Buscar nombre, No., puesto…" value="${escapeHtml(EMP_MS.filtro)}" style="flex:1; min-width:180px;"
+        oninput="EMP_MS.filtro=this.value; pintarEmpleadosRH(); const i=document.getElementById('busqEmpMs'); i.focus(); i.setSelectionRange(i.value.length,i.value.length);" />
+      <select onchange="EMP_MS.depto=this.value; pintarEmpleadosRH();" style="width:auto;">
+        <option value="">Todos los departamentos</option>
+        ${deptos.map(x => `<option ${x === EMP_MS.depto ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}
+      </select>
+      <label style="font-size:12px; display:flex; gap:4px; align-items:center; white-space:nowrap;"><input type="checkbox" ${EMP_MS.bajas ? 'checked' : ''} onchange="EMP_MS.bajas=this.checked; pintarEmpleadosRH();" /> Ver bajas</label>
+      <button class="secondary" onclick="descargarEmpleadosMicrosipExcel()">📥 Descargar Excel</button>
+    </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; font-size:12px;">
+      <span style="color:var(--muted);">🖨️ Imprimir recibos en Mi cuenta (${d.empleados.filter(e => e.activo && e.imprime_recibos).length} habilitados):</span>
+      <button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="permisoImpresionMasivo(true)">Habilitar a los ${lista.length} de la lista</button>
+      <button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="permisoImpresionMasivo(false)">Quitar a los ${lista.length} de la lista</button>
+    </div>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+      ${activos} empleado(s) activos en Microsip. El <b>puesto</b> y el <b>departamento</b> son los de la ficha de cada empleado en Microsip
+      (para cambiarlos, se cambian allá). La cuenta de la app se liga por el No. de empleado (Administrar → Usuarios).
     </p>
+    <div style="overflow-x:auto;">
     <table class="users">
-      <thead><tr><th>Persona</th><th>Puesto</th><th># Empleado</th><th></th></tr></thead>
+      <thead><tr><th>No.</th><th>Nombre</th><th>Puesto</th><th>Departamento</th><th>Ingreso</th><th>Usuario app</th><th title="Puede imprimir sus recibos en Mi cuenta">🖨️ Imprime</th><th></th></tr></thead>
       <tbody>
-        ${usuarios.map(u => `
-          <tr>
-            <td>${escapeHtml(u.nombre_completo)}</td>
-            <td>${u.puesto ? escapeHtml(u.puesto) : '—'}</td>
-            <td>${u.numero_empleado ? escapeHtml(u.numero_empleado) : '<span style="color:var(--muted);">sin capturar</span>'}</td>
-            <td><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirFichaEmpleadoRH(${u.id}, '${escapeHtml(u.nombre_completo).replace(/'/g,"\\'")}')">Ver ficha</button></td>
-          </tr>
-        `).join('') || '<tr><td colspan="4" class="empty-col">— sin usuarios —</td></tr>'}
+        ${lista.map(e => `
+          <tr class="${e.activo ? '' : 'inactivo'}">
+            <td><b>${escapeHtml(String(e.numero))}</b></td>
+            <td>${escapeHtml(e.nombre)}${e.activo ? '' : ' <span style="font-size:11px; color:var(--urgente);">· baja</span>'}</td>
+            <td>${escapeHtml(e.puesto || '—')}</td>
+            <td>${escapeHtml(e.departamento || '—')}</td>
+            <td style="white-space:nowrap;">${fmtFechaCorta(e.fecha_ingreso)}</td>
+            <td style="font-size:12px;">${e.usuario ? '✔ ' + escapeHtml(e.usuario.username || '') : '<span style="color:var(--muted);">sin cuenta</span>'}</td>
+            <td style="text-align:center;"><input type="checkbox" title="Puede imprimir sus recibos en Mi cuenta" ${e.imprime_recibos ? 'checked' : ''} onchange="permisoImpresionEmpleado('${e.numero}', this.checked, this)" /></td>
+            <td style="white-space:nowrap;"><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirRecibosEmpleadoRH('${e.numero}')">🧾 Recibos</button>
+            ${e.usuario ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirFichaEmpleadoRH(${e.usuario.id}, '${escapeHtml(e.usuario.nombre || e.nombre).replace(/'/g, "\\'")}')">Ver ficha</button>` : ''}</td>
+          </tr>`).join('') || '<tr><td colspan="8" class="empty-col">— nadie con ese filtro —</td></tr>'}
       </tbody>
     </table>
-  `;
+    </div>
+    ${d.usuarios_sin_microsip.length ? `<p style="font-size:12px; color:var(--muted); margin-top:12px;">
+      ⚠️ Usuarios de la app con un No. de empleado que no existe en Microsip:
+      ${d.usuarios_sin_microsip.map(u => `<b>${escapeHtml(u.nombre || u.username)}</b> (No. ${escapeHtml(u.numero_empleado)})`).join(', ')}.</p>` : ''}`;
+}
+
+async function permisoImpresionEmpleado(numero, permitido, chk) {
+  try {
+    await api('/api/rh/nomina-impresion', { method: 'PUT', body: JSON.stringify({ numeros: [String(numero)], permitido }) });
+    const e = EMP_MS.datos.empleados.find(x => String(x.numero) === String(numero));
+    if (e) e.imprime_recibos = permitido;
+    mostrarExito(permitido ? 'Ya puede imprimir sus recibos' : 'Ya no puede imprimir sus recibos');
+  } catch (err) { if (chk) chk.checked = !permitido; alert(err.message); }
+}
+
+async function permisoImpresionMasivo(permitido) {
+  const lista = _empMsFiltrados();
+  if (!lista.length) return;
+  if (!confirm(`${permitido ? 'Habilitar' : 'Quitar'} la impresión de recibos a ${lista.length} empleado(s) de la lista?`)) return;
+  try {
+    await api('/api/rh/nomina-impresion', { method: 'PUT', body: JSON.stringify({ numeros: lista.map(e => String(e.numero)), permitido }) });
+    lista.forEach(e => { e.imprime_recibos = permitido; });
+    pintarEmpleadosRH();
+    mostrarExito('Listo');
+  } catch (err) { alert(err.message); }
+}
+
+// RH: recibos de nómina de cualquier empleado (ver, imprimir, descargar PDF/XML).
+async function abrirRecibosEmpleadoRH(numero) {
+  document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>Recibos de nómina</h2><div id="rhRecibosCont"><p style="color:var(--muted);">Consultando Microsip…</p></div>`;
+  abrirModal();
+  const cont = document.getElementById('rhRecibosCont');
+  let d;
+  try { d = await api(`/api/rh/empleado-microsip/${encodeURIComponent(numero)}/recibos`); }
+  catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  const e = d.empleado;
+  const base = `/api/rh/empleado-microsip/${encodeURIComponent(numero)}/recibos`;
+  cont.innerHTML = `
+    <p style="font-size:13px; margin:0 0 4px;"><b>${escapeHtml(e.nombre)}</b> · No. ${escapeHtml(String(e.numero))}</p>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 12px;">NSS ${escapeHtml(e.nss || '—')} · RFC ${escapeHtml(e.rfc || '—')} · CURP ${escapeHtml(e.curp || '—')}</p>
+    <div style="max-height:420px; overflow:auto; border:1px solid var(--border); border-radius:8px;">
+      ${d.recibos.length ? d.recibos.map(r => `
+        <div style="display:flex; gap:8px; align-items:center; padding:9px 10px; border-bottom:1px solid var(--border); ${r.cancelado ? 'opacity:.55;' : ''}">
+          <div style="flex:1; min-width:0;">
+            <div style="font-weight:600; font-size:13px;">${_mnFecha(r.periodo_inicio)} al ${_mnFecha(r.periodo_fin)}${r.cancelado ? '<span style="color:var(--urgente); font-size:11px;"> · CANCELADO</span>' : ''}${r.tipo && r.tipo !== 'Normal' ? `<span style="color:var(--muted); font-size:11px;"> · ${escapeHtml(r.tipo)}</span>` : ''}</div>
+            <div style="font-size:11px; color:var(--muted);">Pago ${_mnFecha(r.fecha_pago)} · Percepciones ${_mnDinero(r.percepciones)} · Deducciones ${_mnDinero(r.deducciones)}${r.timbrado ? '' : ' · sin timbrar'}</div>
+          </div>
+          <div style="font-weight:700; white-space:nowrap;">${_mnDinero(r.neto)}</div>
+          <button class="secondary" style="padding:6px 10px;" title="Imprimir" onclick="imprimirReciboNomina('${base}/${r.pago_id}/pdf', this)">🖨️</button>
+          <button class="secondary" style="padding:6px 10px;" onclick="descargarReciboNomina('${base}/${r.pago_id}/pdf', 'pdf', this)">PDF</button>
+          ${r.timbrado ? `<button class="secondary" style="padding:6px 10px;" onclick="descargarReciboNomina('${base}/${r.pago_id}/xml', 'xml', this)">XML</button>` : ''}
+        </div>`).join('') : '<p style="padding:12px; font-size:12px; color:var(--muted);">No tiene recibos en Microsip.</p>'}
+    </div>`;
+}
+
+function descargarEmpleadosMicrosipExcel() {
+  if (typeof XLSX === 'undefined') { alert('No se pudo cargar el generador de Excel — revisa tu conexión e intenta de nuevo.'); return; }
+  const filas = _empMsFiltrados().map(e => ({
+    'No. empleado': e.numero, 'Nombre': e.nombre, 'Puesto': e.puesto, 'Departamento': e.departamento,
+    'Fecha de ingreso': e.fecha_ingreso ? fmtFechaCorta(e.fecha_ingreso) : '', 'Estatus': e.activo ? 'Activo' : 'Baja',
+    'Usuario app': e.usuario ? e.usuario.username : '', 'Imprime recibos': e.imprime_recibos ? 'Sí' : 'No' }));
+  if (!filas.length) { alert('No hay empleados con ese filtro.'); return; }
+  const hoja = XLSX.utils.json_to_sheet(filas);
+  hoja['!cols'] = [{ wch: 12 }, { wch: 38 }, { wch: 30 }, { wch: 28 }, { wch: 15 }, { wch: 9 }, { wch: 16 }];
+  const libro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(libro, hoja, 'Empleados');
+  XLSX.writeFile(libro, `Empleados_y_puestos_${new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 // ==================== RH sin Microsip (ej. Peymar): Personal y Nómina semanal ====================

@@ -2258,6 +2258,16 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         CREATE INDEX IF NOT EXISTS idx_vac_asig_usuario ON vacaciones_asignaciones (empresa_id, usuario_id, id);
         -- Renglón del Excel "Control de vacaciones" de RH (fechas, antigüedad, quincenas, notas…), en JSON.
         ALTER TABLE vacaciones_asignaciones ADD COLUMN IF NOT EXISTS detalle TEXT;
+        -- Recibos de nómina (11 dic 2026): RH decide quién puede imprimir sus recibos en Mi cuenta.
+        -- Por número de empleado de Microsip (no todos tienen usuario en la app). Sin renglón = no habilitado.
+        CREATE TABLE IF NOT EXISTS nomina_impresion (
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            numero_empleado TEXT NOT NULL,
+            permitido BOOLEAN NOT NULL DEFAULT FALSE,
+            actualizado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            actualizado_en TEXT,
+            PRIMARY KEY (empresa_id, numero_empleado)
+        );
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_por_id INTEGER REFERENCES users(id);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_en TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS motivo_cancelacion TEXT;
@@ -17733,3 +17743,34 @@ def cambiar_estado_inventario(empresa_id, inventario_id, estado, usuario_id, res
     conn.commit()
     cur.close(); conn.close()
     return n > 0
+
+
+# ---------- Recibos de nómina: quién puede imprimirlos en Mi cuenta (dic 2026) ----------
+
+def nomina_impresion_permisos(empresa_id):
+    """{numero_empleado: True/False} de los que RH ya decidió."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT numero_empleado, permitido FROM nomina_impresion WHERE empresa_id = %s", (empresa_id,))
+    out = {r["numero_empleado"]: bool(r["permitido"]) for r in cur.fetchall()}
+    cur.close(); conn.close()
+    return out
+
+
+def nomina_impresion_permitida(empresa_id, numero_empleado):
+    return nomina_impresion_permisos(empresa_id).get(str(numero_empleado).strip(), False)
+
+
+def poner_nomina_impresion(empresa_id, numeros, permitido, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    momento = ahora().isoformat(timespec="seconds")
+    for n in numeros:
+        cur.execute("""INSERT INTO nomina_impresion (empresa_id, numero_empleado, permitido, actualizado_por_id, actualizado_en)
+                       VALUES (%s, %s, %s, %s, %s)
+                       ON CONFLICT (empresa_id, numero_empleado)
+                       DO UPDATE SET permitido = EXCLUDED.permitido, actualizado_por_id = EXCLUDED.actualizado_por_id,
+                                     actualizado_en = EXCLUDED.actualizado_en""",
+                    (empresa_id, str(n).strip(), bool(permitido), usuario_id, momento))
+    conn.commit()
+    cur.close(); conn.close()

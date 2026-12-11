@@ -1232,6 +1232,8 @@ def api_mi_cuenta_nomina(usuario: dict = Depends(requiere_empresa)):
         return {"disponible": False, "motivo": "Tu número de empleado no está en la nómina de Microsip."}
     return {"disponible": True,
             "empleado": {k: emp[k] for k in ("numero", "nombre", "rfc", "curp", "nss", "fecha_ingreso")},
+            # RH decide quién puede imprimir (PDF/XML) sus recibos: RH → Empleados (Microsip).
+            "puede_imprimir": db.nomina_impresion_permitida(usuario["empresa_id"], persona["numero_empleado"]),
             "recibos": recibos}
 
 
@@ -1239,6 +1241,8 @@ def _mi_recibo(usuario, pago_id):
     persona, config, motivo = _mi_nomina_contexto(usuario)
     if motivo:
         raise HTTPException(status_code=400, detail=motivo)
+    if not db.nomina_impresion_permitida(usuario["empresa_id"], persona["numero_empleado"]):
+        raise HTTPException(status_code=403, detail="RH todavía no te habilita para imprimir tus recibos de nómina.")
     try:
         r = microsip_nomina.obtener_recibo(config, persona["numero_empleado"], pago_id)
     except Exception as e:
@@ -1248,26 +1252,32 @@ def _mi_recibo(usuario, pago_id):
     return r
 
 
-@app.get("/api/mi-cuenta/recibos-nomina/{pago_id}/pdf")
-def api_mi_recibo_nomina_pdf(pago_id: int, usuario: dict = Depends(requiere_empresa)):
+def _respuesta_recibo_pdf(r):
     import recibo_nomina_pdf
-    r = _mi_recibo(usuario, pago_id)
     d = r["datos"]
     logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
     pdf = recibo_nomina_pdf.generar(d, logo if "MARK" in (d.get("emisor_nombre") or "").upper() else None)
-    nombre = f"Recibo_nomina_{d.get('periodo_inicio') or ''}_al_{d.get('periodo_fin') or ''}.pdf"
+    nombre = f"Recibo_nomina_{d.get('numero_empleado') or ''}_{d.get('periodo_inicio') or ''}_al_{d.get('periodo_fin') or ''}.pdf"
     return Response(content=pdf, media_type="application/pdf",
                      headers={"Content-Disposition": f'inline; filename="{nombre}"'})
 
 
-@app.get("/api/mi-cuenta/recibos-nomina/{pago_id}/xml")
-def api_mi_recibo_nomina_xml(pago_id: int, usuario: dict = Depends(requiere_empresa)):
-    r = _mi_recibo(usuario, pago_id)
+def _respuesta_recibo_xml(r, pago_id):
     if not r["xml"]:
         raise HTTPException(status_code=404, detail="Este recibo no está timbrado: no tiene XML.")
     nombre = r["nom_arch"] or f"Recibo_nomina_{pago_id}.xml"
     return Response(content=r["xml"].encode("utf-8"), media_type="application/xml",
                     headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
+
+
+@app.get("/api/mi-cuenta/recibos-nomina/{pago_id}/pdf")
+def api_mi_recibo_nomina_pdf(pago_id: int, usuario: dict = Depends(requiere_empresa)):
+    return _respuesta_recibo_pdf(_mi_recibo(usuario, pago_id))
+
+
+@app.get("/api/mi-cuenta/recibos-nomina/{pago_id}/xml")
+def api_mi_recibo_nomina_xml(pago_id: int, usuario: dict = Depends(requiere_empresa)):
+    return _respuesta_recibo_xml(_mi_recibo(usuario, pago_id), pago_id)
 
 
 @app.post("/api/mi-calendario/regenerar")
@@ -14807,6 +14817,82 @@ def _naves_con_departamentos(empresa_id):
     deptos = db.departamentos_por_sucursal(empresa_id)
     return [{"id": s["id"], "nombre": s["nombre"], "departamentos": deptos.get(s["id"], [])}
             for s in db.listar_sucursales_reparacion(empresa_id, solo_activas=True)]
+
+
+@app.get("/api/rh/empleados-microsip")
+def api_rh_empleados_microsip(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Empleados de Microsip Nómina con puesto y departamento de su ficha, cruzados con su usuario de la app."""
+    _requiere_microsip_disponible()
+    config = db.obtener_config_microsip(usuario["empresa_id"])
+    if not config or not config.get("microsip_host"):
+        raise HTTPException(status_code=400, detail="Microsip no está configurado todavía.")
+    try:
+        empleados = microsip_nomina.listar_empleados(config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+    usuarios = {}
+    for u in db.listar_usuarios(usuario["empresa_id"]):
+        n = str(u.get("numero_empleado") or "").strip()
+        if n:
+            usuarios[n] = {"id": u["id"], "nombre": u.get("nombre_completo"), "username": u.get("username")}
+    numeros = set()
+    permisos = db.nomina_impresion_permisos(usuario["empresa_id"])
+    for e in empleados:
+        numeros.add(str(e["numero"]))
+        e["usuario"] = usuarios.get(str(e["numero"]))
+        e["imprime_recibos"] = permisos.get(str(e["numero"]), False)
+    sin_microsip = [dict(v, numero_empleado=k) for k, v in usuarios.items() if k not in numeros]
+    return {"empleados": empleados, "usuarios_sin_microsip": sin_microsip}
+
+
+class NominaImpresionIn(BaseModel):
+    numeros: List[str]
+    permitido: bool
+
+
+@app.put("/api/rh/nomina-impresion")
+def api_rh_nomina_impresion(payload: NominaImpresionIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH habilita (o quita) a uno o varios empleados para imprimir sus recibos en Mi cuenta."""
+    numeros = [str(n).strip() for n in payload.numeros if str(n).strip()]
+    if not numeros:
+        raise HTTPException(status_code=400, detail="No indicaste empleados.")
+    db.poner_nomina_impresion(usuario["empresa_id"], numeros, payload.permitido, usuario["id"])
+    return {"ok": True, "cambiados": len(numeros)}
+
+
+def _config_nomina_rh(usuario):
+    _requiere_microsip_disponible()
+    config = db.obtener_config_microsip(usuario["empresa_id"])
+    if not config or not config.get("microsip_host"):
+        raise HTTPException(status_code=400, detail="Microsip no está configurado todavía.")
+    return config
+
+
+@app.get("/api/rh/empleado-microsip/{numero}/recibos")
+def api_rh_recibos_empleado(numero: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH: recibos de nómina de cualquier empleado de Microsip (para revisarlos o imprimirlos)."""
+    config = _config_nomina_rh(usuario)
+    try:
+        emp, recibos = microsip_nomina.listar_recibos(config, numero)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+    if not emp:
+        raise HTTPException(status_code=404, detail="Ese número de empleado no está en Microsip.")
+    return {"empleado": {k: emp[k] for k in ("numero", "nombre", "rfc", "curp", "nss", "fecha_ingreso")}, "recibos": recibos}
+
+
+@app.get("/api/rh/empleado-microsip/{numero}/recibos/{pago_id}/{formato}")
+def api_rh_recibo_empleado(numero: str, pago_id: int, formato: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if formato not in ("pdf", "xml"):
+        raise HTTPException(status_code=404, detail="Formato no válido.")
+    config = _config_nomina_rh(usuario)
+    try:
+        r = microsip_nomina.obtener_recibo(config, numero, pago_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+    if not r:
+        raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+    return _respuesta_recibo_pdf(r) if formato == "pdf" else _respuesta_recibo_xml(r, pago_id)
 
 
 @app.get("/api/rh/personal")

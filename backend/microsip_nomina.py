@@ -88,8 +88,11 @@ def listar_recibos(config, numero, limite=120):
 
 def _pago(cur, emp, pago_id):
     cur.execute("""SELECT p.PAGO_NOMINA_ID, p.CFDI_ASOCIADO_ID, n.FECHA_PAGO, n.FECHA_INICIAL, n.FECHA_FINAL, p.TIPO_NOM,
-                          p.DIAS_TRAB, p.TOTAL_PERCEP, p.TOTAL_RETEN, p.TOTAL_OTROS_PAGOS, p.SALARIO_INTEG, p.FECHA
+                          p.DIAS_TRAB, p.TOTAL_PERCEP, p.TOTAL_RETEN, p.TOTAL_OTROS_PAGOS, p.SALARIO_INTEG, p.FECHA,
+                          pu.NOMBRE, de.NOMBRE
                    FROM PAGOS_NOMINA p JOIN NOMINAS n ON n.NOMINA_ID = p.NOMINA_ID
+                   LEFT JOIN PUESTOS_NO pu ON pu.PUESTO_NO_ID = p.PUESTO_NO_ID
+                   LEFT JOIN DEPTOS_NO de ON de.DEPTO_NO_ID = p.DEPTO_NO_ID
                    WHERE p.PAGO_NOMINA_ID = ? AND p.EMPLEADO_ID = ?""", (int(pago_id), emp["empleado_id"]))
     return cur.fetchone()
 
@@ -118,6 +121,13 @@ def obtener_recibo(config, numero, pago_id):
             datos = datos_de_xml(xml)
         else:
             datos = _datos_sin_cfdi(cur, emp, p)
+        # Puesto y departamento: los de Microsip para ese pago (catálogo de puestos/departamentos).
+        # El XML timbrado a veces trae otro texto (ej. "Ventas Mostrador" cuando Microsip dice
+        # "LIDER DE SISTEMAS"); el del XML se conserva aparte para consulta.
+        if p[12] or p[13]:
+            datos["puesto_cfdi"], datos["departamento_cfdi"] = datos.get("puesto"), datos.get("departamento")
+            datos["puesto"] = _nombre(p[12]) or datos.get("puesto")
+            datos["departamento"] = _nombre(p[13]) or datos.get("departamento")
         datos["cancelado"] = cancelado
         datos["numero_empleado"] = datos.get("numero_empleado") or str(emp["numero"])
         return {"xml": xml, "nom_arch": nom_arch, "datos": datos}
@@ -226,3 +236,29 @@ def datos_de_xml(xml):
         "sello_cfd": a(tfd, "SelloCFD"), "no_certificado_sat": a(tfd, "NoCertificadoSAT"), "sello_sat": a(tfd, "SelloSAT"),
         "version_tfd": a(tfd, "Version"),
     }
+
+
+def _nombre(v):
+    # La base no declara juego de caracteres: la Ñ llega como carácter de reemplazo.
+    return " ".join(((v or "").replace("�", "Ñ")).split())
+
+
+def listar_empleados(config):
+    """Todos los empleados de Microsip Nómina con su puesto y departamento actuales (ficha del empleado)."""
+    con = microsip._conectar(config)
+    try:
+        cur = con.cursor()
+        cur.execute("""SELECT e.NUMERO, e.NOMBRES, e.APELLIDO_PATERNO, e.APELLIDO_MATERNO, e.NOMBRE_COMPLETO,
+                              p.NOMBRE, d.NOMBRE, e.FECHA_INGRESO, e.ESTATUS
+                       FROM EMPLEADOS e
+                       LEFT JOIN PUESTOS_NO p ON p.PUESTO_NO_ID = e.PUESTO_NO_ID
+                       LEFT JOIN DEPTOS_NO d ON d.DEPTO_NO_ID = e.DEPTO_NO_ID""")
+        out = []
+        for num, noms, ap, am, completo, puesto, depto, ingreso, estatus in cur.fetchall():
+            nombre = _nombre(" ".join(x for x in (noms, ap, am) if x)) or _nombre(completo)
+            out.append({"numero": num, "nombre": nombre, "puesto": _nombre(puesto), "departamento": _nombre(depto),
+                        "fecha_ingreso": _fecha(ingreso), "activo": _txt(estatus) != "B"})
+        out.sort(key=lambda e: (not e["activo"], e["departamento"], e["puesto"], e["nombre"]))
+        return out
+    finally:
+        con.close()
