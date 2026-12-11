@@ -1899,6 +1899,7 @@ function abrirMiCuenta() {
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2>Mi cuenta</h2>
     <p style="font-size:12px; color:var(--muted);">${escapeHtml(SESION.usuario.nombre)} (${escapeHtml(SESION.usuario.username)})</p>
+    <div id="miNominaContenido" style="margin-bottom:18px;"><p style="color:var(--muted); font-size:12px;">Buscando tus datos de nómina…</p></div>
     <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Cambiar contraseña</label>
     <div class="field"><label>Contraseña actual</label><input type="password" id="mc_actual" /></div>
     <div class="field"><label>Contraseña nueva</label><input type="password" id="mc_nueva" placeholder="mínimo 6 caracteres" /></div>
@@ -1915,6 +1916,85 @@ function abrirMiCuenta() {
   `;
   abrirModal();
   cargarMiCalendarioUI();
+  cargarMiNominaUI();
+}
+
+// ---------- Mi cuenta: RFC, CURP, NSS y recibos de nómina desde Microsip (dic 2026) ----------
+let MI_NOMINA = null;
+const _mnFecha = (s) => { if (!s) return '—'; const [a, m, d] = s.slice(0, 10).split('-'); return `${d}/${['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'][+m - 1]}/${a}`; };
+const _mnDinero = (v) => '$' + Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+async function cargarMiNominaUI() {
+  const cont = document.getElementById('miNominaContenido');
+  if (!cont) return;
+  try {
+    MI_NOMINA = await api('/api/mi-cuenta/nomina');
+  } catch (e) { cont.innerHTML = ''; return; }
+  if (!MI_NOMINA.disponible) {
+    // Peymar u otra empresa sin Microsip: no mostramos nada para no confundir.
+    cont.innerHTML = /Microsip no está|no tiene Microsip/.test(MI_NOMINA.motivo || '') ? ''
+      : `<p style="font-size:12px; color:var(--muted);">🧾 Nómina: ${escapeHtml(MI_NOMINA.motivo || '')}</p>`;
+    return;
+  }
+  const e = MI_NOMINA.empleado;
+  const dato = (et, v, base = 120) => `<div style="flex:1 1 ${base}px; min-width:0; background:var(--bg-2, rgba(127,127,127,.08)); border:1px solid var(--border); border-radius:8px; padding:8px 10px;">
+      <div style="font-family:'JetBrains Mono',monospace; font-size:10px; color:var(--muted); text-transform:uppercase;">${et}</div>
+      <div style="font-weight:700; font-size:13px; letter-spacing:.2px; user-select:all; overflow-wrap:anywhere;">${escapeHtml(v || '—')}</div></div>`;
+  cont.innerHTML = `
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">🪪 Mis datos (Microsip · empleado ${escapeHtml(String(e.numero))})</label>
+    <div style="display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 16px;">
+      ${dato('No. seguridad social', e.nss)}${dato('RFC', e.rfc)}${dato('CURP', e.curp, 190)}
+    </div>
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">🧾 Mis recibos de nómina</label>
+    <div style="display:flex; gap:8px; align-items:center; margin:8px 0;">
+      <select id="mnAnio" onchange="pintarMisRecibos()" style="flex:0 0 auto; width:auto; min-width:90px;"></select>
+      <span id="mnResumen" style="flex:1; font-size:12px; color:var(--muted);"></span>
+    </div>
+    <div id="mnLista" style="max-height:320px; overflow:auto; border:1px solid var(--border); border-radius:8px;"></div>`;
+  const anios = [...new Set(MI_NOMINA.recibos.map(r => (r.fecha_pago || '').slice(0, 4)).filter(Boolean))];
+  document.getElementById('mnAnio').innerHTML = anios.length
+    ? anios.map(a => `<option value="${a}">${a}</option>`).join('') : '<option value="">Sin recibos</option>';
+  pintarMisRecibos();
+}
+
+function pintarMisRecibos() {
+  const anio = document.getElementById('mnAnio').value;
+  const lista = (MI_NOMINA.recibos || []).filter(r => !anio || (r.fecha_pago || '').startsWith(anio));
+  const validos = lista.filter(r => !r.cancelado);
+  document.getElementById('mnResumen').textContent = lista.length
+    ? `${lista.length} recibo(s) · neto del año ${_mnDinero(validos.reduce((s, r) => s + r.neto, 0))}` : '';
+  document.getElementById('mnLista').innerHTML = lista.length ? lista.map(r => `
+    <div style="display:flex; gap:10px; align-items:center; padding:9px 10px; border-bottom:1px solid var(--border); ${r.cancelado ? 'opacity:.55;' : ''}">
+      <div style="flex:1; min-width:0;">
+        <div style="font-weight:600; font-size:13px;">${_mnFecha(r.periodo_inicio)} al ${_mnFecha(r.periodo_fin)}
+          ${r.cancelado ? '<span style="color:var(--urgente); font-size:11px;"> · CANCELADO</span>' : ''}
+          ${r.tipo && r.tipo !== 'Normal' ? `<span style="color:var(--muted); font-size:11px;"> · ${escapeHtml(r.tipo)}</span>` : ''}</div>
+        <div style="font-size:11px; color:var(--muted);">Pago ${_mnFecha(r.fecha_pago)} · Percepciones ${_mnDinero(r.percepciones)} · Deducciones ${_mnDinero(r.deducciones)}${r.timbrado ? '' : ' · sin timbrar'}</div>
+      </div>
+      <div style="font-weight:700; font-size:14px; white-space:nowrap;">${_mnDinero(r.neto)}</div>
+      <button class="secondary" style="padding:6px 10px;" onclick="descargarMiRecibo(${r.pago_id}, 'pdf', this)">PDF</button>
+      ${r.timbrado ? `<button class="secondary" style="padding:6px 10px;" onclick="descargarMiRecibo(${r.pago_id}, 'xml', this)">XML</button>` : ''}
+    </div>`).join('') : '<p style="padding:12px; font-size:12px; color:var(--muted);">No hay recibos.</p>';
+}
+
+async function descargarMiRecibo(pagoId, tipo, btn) {
+  const original = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const r = await fetch(`/api/mi-cuenta/recibos-nomina/${pagoId}/${tipo}`, { headers: headers(false) });
+    if (!r.ok) { let m = 'No se pudo obtener el recibo.'; try { m = (await r.json()).detail || m; } catch (_) {} throw new Error(m); }
+    const disp = r.headers.get('Content-Disposition') || '';
+    const nombre = (disp.match(/filename="([^"]+)"/) || [])[1] || `recibo_${pagoId}.${tipo}`;
+    const url = URL.createObjectURL(await r.blob());
+    if (tipo === 'pdf') {
+      const w = window.open(url, '_blank');
+      if (!w) { const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove(); }
+    } else {
+      const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { alert(e.message); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = original; } }
 }
 
 async function cargarMiCalendarioUI() {

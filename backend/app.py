@@ -72,6 +72,7 @@ try:
     import microsip_incapacidades
     import microsip_inventario
     import microsip_historial
+    import microsip_nomina
     MICROSIP_DISPONIBLE = True
 except ImportError:
     # El driver 'fdb' todavía no está en requirements.txt / instalado en el
@@ -1199,6 +1200,74 @@ def api_restaurar_termino(clave: str, usuario: dict = Depends(requiere_admin_com
 def api_mi_calendario(usuario: dict = Depends(requiere_empresa)):
     token = db.obtener_o_crear_token_calendario(usuario["id"])
     return {"ruta": f"/calendario/{token}.ics"}
+
+
+# ---------- Mi cuenta: datos fiscales y recibos de nómina desde Microsip (dic 2026) ----------
+# Cada quien ve SOLO lo suyo: todo se busca por el número de empleado de la persona en la app,
+# y un recibo solo se entrega si su EMPLEADO_ID es el de esa persona.
+
+def _mi_nomina_contexto(usuario):
+    persona = db.obtener_usuario_por_id(usuario["empresa_id"], usuario["id"])
+    if not persona or not persona.get("numero_empleado"):
+        return None, None, "No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil."
+    if not MICROSIP_DISPONIBLE:
+        return None, None, "Microsip no está disponible en el servidor."
+    config = db.obtener_config_microsip(usuario["empresa_id"])
+    if not config or not config.get("microsip_host"):
+        return None, None, "Tu empresa no tiene Microsip configurado."
+    return persona, config, None
+
+
+@app.get("/api/mi-cuenta/nomina")
+def api_mi_cuenta_nomina(usuario: dict = Depends(requiere_empresa)):
+    """RFC, CURP, número de seguridad social y la lista de recibos de nómina de la persona."""
+    persona, config, motivo = _mi_nomina_contexto(usuario)
+    if motivo:
+        return {"disponible": False, "motivo": motivo}
+    try:
+        emp, recibos = microsip_nomina.listar_recibos(config, persona["numero_empleado"])
+    except Exception as e:
+        return {"disponible": False, "motivo": f"No se pudo consultar Microsip: {e}"}
+    if not emp:
+        return {"disponible": False, "motivo": "Tu número de empleado no está en la nómina de Microsip."}
+    return {"disponible": True,
+            "empleado": {k: emp[k] for k in ("numero", "nombre", "rfc", "curp", "nss", "fecha_ingreso")},
+            "recibos": recibos}
+
+
+def _mi_recibo(usuario, pago_id):
+    persona, config, motivo = _mi_nomina_contexto(usuario)
+    if motivo:
+        raise HTTPException(status_code=400, detail=motivo)
+    try:
+        r = microsip_nomina.obtener_recibo(config, persona["numero_empleado"], pago_id)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+    if not r:
+        raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+    return r
+
+
+@app.get("/api/mi-cuenta/recibos-nomina/{pago_id}/pdf")
+def api_mi_recibo_nomina_pdf(pago_id: int, usuario: dict = Depends(requiere_empresa)):
+    import recibo_nomina_pdf
+    r = _mi_recibo(usuario, pago_id)
+    d = r["datos"]
+    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
+    pdf = recibo_nomina_pdf.generar(d, logo if "MARK" in (d.get("emisor_nombre") or "").upper() else None)
+    nombre = f"Recibo_nomina_{d.get('periodo_inicio') or ''}_al_{d.get('periodo_fin') or ''}.pdf"
+    return Response(content=pdf, media_type="application/pdf",
+                     headers={"Content-Disposition": f'inline; filename="{nombre}"'})
+
+
+@app.get("/api/mi-cuenta/recibos-nomina/{pago_id}/xml")
+def api_mi_recibo_nomina_xml(pago_id: int, usuario: dict = Depends(requiere_empresa)):
+    r = _mi_recibo(usuario, pago_id)
+    if not r["xml"]:
+        raise HTTPException(status_code=404, detail="Este recibo no está timbrado: no tiene XML.")
+    nombre = r["nom_arch"] or f"Recibo_nomina_{pago_id}.xml"
+    return Response(content=r["xml"].encode("utf-8"), media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="{nombre}"'})
 
 
 @app.post("/api/mi-calendario/regenerar")
