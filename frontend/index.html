@@ -1932,7 +1932,7 @@ async function cargarMiNominaUI() {
   } catch (e) { cont.innerHTML = ''; return; }
   if (!MI_NOMINA.disponible) {
     // Peymar u otra empresa sin Microsip: no mostramos nada para no confundir.
-    cont.innerHTML = /Microsip no está|no tiene Microsip/.test(MI_NOMINA.motivo || '') ? ''
+    cont.innerHTML = MI_NOMINA.oculto || /Microsip no está|no tiene Microsip/.test(MI_NOMINA.motivo || '') ? ''
       : `<p style="font-size:12px; color:var(--muted);">🧾 Nómina: ${escapeHtml(MI_NOMINA.motivo || '')}</p>`;
     return;
   }

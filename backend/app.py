@@ -1206,7 +1206,15 @@ def api_mi_calendario(usuario: dict = Depends(requiere_empresa)):
 # Cada quien ve SOLO lo suyo: todo se busca por el número de empleado de la persona en la app,
 # y un recibo solo se entrega si su EMPLEADO_ID es el de esa persona.
 
+def _nomina_microsip_aplica(empresa_id):
+    """Recibos/datos de nómina de Microsip: solo empresas con RH en Microsip (Mark Inc). Peymar ("RH sin
+    Microsip") se queda como estaba: ni Mi cuenta ni RH muestran nada de esto."""
+    return not db.config_rh_empresa(empresa_id)["rh_sin_microsip"]
+
+
 def _mi_nomina_contexto(usuario):
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        return None, None, "Tu empresa no tiene Microsip configurado."
     persona = db.obtener_usuario_por_id(usuario["empresa_id"], usuario["id"])
     if not persona or not persona.get("numero_empleado"):
         return None, None, "No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil."
@@ -1223,7 +1231,7 @@ def api_mi_cuenta_nomina(usuario: dict = Depends(requiere_empresa)):
     """RFC, CURP, número de seguridad social y la lista de recibos de nómina de la persona."""
     persona, config, motivo = _mi_nomina_contexto(usuario)
     if motivo:
-        return {"disponible": False, "motivo": motivo}
+        return {"disponible": False, "motivo": motivo, "oculto": not _nomina_microsip_aplica(usuario["empresa_id"])}
     try:
         emp, recibos = microsip_nomina.listar_recibos(config, persona["numero_empleado"])
     except Exception as e:
@@ -14822,6 +14830,8 @@ def _naves_con_departamentos(empresa_id):
 @app.get("/api/rh/empleados-microsip")
 def api_rh_empleados_microsip(usuario: dict = Depends(requiere_datos_empleado_rh)):
     """Empleados de Microsip Nómina con puesto y departamento de su ficha, cruzados con su usuario de la app."""
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
     _requiere_microsip_disponible()
     config = db.obtener_config_microsip(usuario["empresa_id"])
     if not config or not config.get("microsip_host"):
@@ -14853,6 +14863,8 @@ class NominaImpresionIn(BaseModel):
 @app.put("/api/rh/nomina-impresion")
 def api_rh_nomina_impresion(payload: NominaImpresionIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
     """RH habilita (o quita) a uno o varios empleados para imprimir sus recibos en Mi cuenta."""
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
     numeros = [str(n).strip() for n in payload.numeros if str(n).strip()]
     if not numeros:
         raise HTTPException(status_code=400, detail="No indicaste empleados.")
@@ -14861,6 +14873,8 @@ def api_rh_nomina_impresion(payload: NominaImpresionIn, usuario: dict = Depends(
 
 
 def _config_nomina_rh(usuario):
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
     _requiere_microsip_disponible()
     config = db.obtener_config_microsip(usuario["empresa_id"])
     if not config or not config.get("microsip_host"):
