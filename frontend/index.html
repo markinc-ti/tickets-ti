@@ -1117,6 +1117,7 @@ button.sgc-kpi { cursor:pointer; box-shadow:none; } button.sgc-kpi:hover { borde
       <button class="admin-tab" id="tabRHPersonal" onclick="cambiarRHTab('personal')" style="display:none;">👥 Personal</button>
       <button class="admin-tab" id="tabRHNomina" onclick="cambiarRHTab('nomina')" style="display:none;">💵 Nómina semanal</button>
       <button class="admin-tab" id="tabRHEmpleados" onclick="cambiarRHTab('empleados')" style="display:none;">Empleados (Microsip)</button>
+      <button class="admin-tab" id="tabRHEfectivo" onclick="cambiarRHTab('efectivo')" style="display:none;">💵 Efectivo y ahorro</button>
       <button class="admin-tab" id="tabRHAsistencia" onclick="cambiarRHTab('asistencia')" style="display:none;">⏱️ Asistencia</button>
       <button class="admin-tab" id="tabRHVacaciones" onclick="cambiarRHTab('vacaciones')" style="display:none;">🏖️ Vacaciones</button>
       <button class="admin-tab" id="tabRHPrueba" onclick="cambiarRHTab('prueba')" style="display:none;">🆕 En prueba</button>
@@ -1388,7 +1389,7 @@ const GRUPOS_PESTANAS = {
     { titulo: '📝 Incidencias y horas', ids: ['tabRHEncargado', 'tabRHTodas', 'tabRHHoras'] },
     { titulo: '⏱️ Asistencia', ids: ['tabRHAsistencia', 'tabRHChecadorApp'] },
     { titulo: () => (typeof rhSinMicrosip === 'function' && rhSinMicrosip()) ? '👥 Personal y nómina' : '👥 Personal (Microsip)',
-      ids: ['tabRHPersonal', 'tabRHNomina', 'tabRHEmpleados', 'tabRHVacaciones', 'tabRHPrueba'] },
+      ids: ['tabRHPersonal', 'tabRHNomina', 'tabRHEmpleados', 'tabRHEfectivo', 'tabRHVacaciones', 'tabRHPrueba'] },
     { titulo: '🎓 Capacitación y avisos', ids: ['tabRHCapacitacion', 'tabRHAnuncios', 'tabRHCursos'] },
   ],
   tabsChecadorPrecio: [
@@ -11415,6 +11416,7 @@ async function abrirRH() {
   document.getElementById('tabRHHoras').style.display = (esAdmin || esRH) ? 'inline-block' : 'none';
   const sinMicrosip = rhSinMicrosip();
   document.getElementById('tabRHEmpleados').style.display = esRH && !sinMicrosip ? 'inline-block' : 'none';
+  document.getElementById('tabRHEfectivo').style.display = esRH && !sinMicrosip ? 'inline-block' : 'none';
   document.getElementById('tabRHPersonal').style.display = esRH && sinMicrosip ? 'inline-block' : 'none';
   document.getElementById('tabRHNomina').style.display = esRH && sinMicrosip ? 'inline-block' : 'none';
   document.getElementById('tabRHAusencias').style.display = esRH ? 'inline-block' : 'none';
@@ -11442,6 +11444,7 @@ async function cambiarRHTab(tab) {
   document.getElementById('tabRHHoras').classList.toggle('active', tab === 'horas');
   document.getElementById('tabRHCursos').classList.toggle('active', tab === 'cursos');
   document.getElementById('tabRHEmpleados').classList.toggle('active', tab === 'empleados');
+  document.getElementById('tabRHEfectivo').classList.toggle('active', tab === 'efectivo');
   document.getElementById('tabRHPersonal').classList.toggle('active', tab === 'personal');
   document.getElementById('tabRHNomina').classList.toggle('active', tab === 'nomina');
   document.getElementById('tabRHAusencias').classList.toggle('active', tab === 'ausencias');
@@ -11456,6 +11459,7 @@ async function cambiarRHTab(tab) {
   else if (tab === 'horas') await renderConsultaHorasRH();
   else if (tab === 'cursos') await renderCursosRH();
   else if (tab === 'empleados') await renderEmpleadosRH();
+  else if (tab === 'efectivo') await renderEfectivoRH();
   else if (tab === 'personal') await renderPersonalRH();
   else if (tab === 'nomina') await renderNominaRH();
   else if (tab === 'ausencias') await renderAusenciasRH();
@@ -14081,6 +14085,7 @@ function pintarEmpleadosRH() {
             <td style="font-size:12px;">${e.usuario ? '✔ ' + escapeHtml(e.usuario.username || '') : '<span style="color:var(--muted);">sin cuenta</span>'}</td>
             <td style="text-align:center;"><input type="checkbox" title="Puede imprimir sus recibos en Mi cuenta" ${e.imprime_recibos ? 'checked' : ''} onchange="permisoImpresionEmpleado('${e.numero}', this.checked, this)" /></td>
             <td style="white-space:nowrap;"><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirRecibosEmpleadoRH('${e.numero}')">🧾 Recibos</button>
+            <button class="secondary" style="padding:5px 10px; font-size:11px;" title="Pago en efectivo, caja de ahorro y préstamo" onclick="abrirEfectivoEmpleado('${e.numero}', ${JSON.stringify(e.nombre).replace(/"/g, '&quot;')})">💵</button>
             ${e.usuario ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirFichaEmpleadoRH(${e.usuario.id}, '${escapeHtml(e.usuario.nombre || e.nombre).replace(/'/g, "\\'")}')">Ver ficha</button>` : ''}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="empty-col">— nadie con ese filtro —</td></tr>'}
       </tbody>
@@ -14153,6 +14158,292 @@ function descargarEmpleadosMicrosipExcel() {
   const libro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(libro, hoja, 'Empleados');
   XLSX.writeFile(libro, `Empleados_y_puestos_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+// ==================== RH (solo Mark Inc): pago en efectivo, caja de ahorro y préstamos ====================
+// Cada quincena se entrega un pago en efectivo aparte de la nómina de Microsip. Del efectivo se
+// descuenta el ahorro (caja de ahorro) y el abono del préstamo que acuerde RH. El saldo de la caja
+// de ahorro solo lo ve RH; el empleado solo ve en su comprobante lo que se le descontó.
+let EFE = { vista: 'quincena', inicio: null, datos: null, emp: null, filtro: '' };
+const _efM = (v) => '$' + Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function _efQuincenaHoy() {
+  const d = new Date(); const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}-${d.getDate() <= 15 ? '01' : '16'}`;
+}
+function _efMover(inicio, paso) {
+  let [y, m, d] = inicio.split('-').map(Number);
+  if (paso > 0) { if (d === 1) d = 16; else { d = 1; m++; if (m > 12) { m = 1; y++; } } }
+  else { if (d === 16) d = 1; else { d = 16; m--; if (m < 1) { m = 12; y--; } } }
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+async function renderEfectivoRH() {
+  if (!EFE.inicio) EFE.inicio = _efQuincenaHoy();
+  const cont = document.getElementById('rhContenido');
+  cont.innerHTML = '<p style="color:var(--muted);">Cargando…</p>';
+  try {
+    if (EFE.vista === 'quincena') EFE.datos = await api(`/api/rh/efectivo?inicio=${EFE.inicio}`);
+    else EFE.emp = await api('/api/rh/efectivo/empleados');
+  } catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  pintarEfectivoRH();
+}
+
+function pintarEfectivoRH() {
+  const cont = document.getElementById('rhContenido');
+  const pest = `<div style="display:flex; gap:6px; margin-bottom:12px;">
+      <button class="${EFE.vista === 'quincena' ? 'primary' : 'secondary'}" onclick="EFE.vista='quincena'; renderEfectivoRH();">📋 Quincena a pagar</button>
+      <button class="${EFE.vista === 'empleados' ? 'primary' : 'secondary'}" onclick="EFE.vista='empleados'; renderEfectivoRH();">👥 Empleados, caja de ahorro y préstamos</button>
+    </div>`;
+  cont.innerHTML = pest + (EFE.vista === 'quincena' ? _efHtmlQuincena() : _efHtmlEmpleados());
+}
+
+function _efHtmlQuincena() {
+  const d = EFE.datos, q = d.quincena, t = d.totales;
+  const cerrada = q.cerrada;
+  return `
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+      <button class="secondary" onclick="EFE.inicio=_efMover(EFE.inicio,-1); renderEfectivoRH();">◀</button>
+      <b style="font-size:15px;">Quincena del ${_mnFecha(q.inicio)} al ${_mnFecha(q.fin)}</b>
+      <button class="secondary" onclick="EFE.inicio=_efMover(EFE.inicio,1); renderEfectivoRH();">▶</button>
+      <span style="font-size:12px; padding:3px 8px; border-radius:10px; ${cerrada ? 'background:#1f7a3a; color:#fff;' : 'background:var(--border);'}">${cerrada ? '✔ Cerrada ' + escapeHtml((q.cerrada_en || '').slice(0, 10)) : 'Abierta (borrador)'}</span>
+      <span style="flex:1;"></span>
+      <button class="secondary" onclick="descargarEfectivoPdf('lista', null, this)">🖨️ Lista PDF</button>
+      <button class="secondary" onclick="descargarEfectivoPdf('comprobantes', null, this)">🧾 Comprobantes</button>
+      <button class="secondary" onclick="descargarEfectivoExcel()">📥 Excel</button>
+      ${cerrada ? `<button class="secondary" onclick="reabrirQuincenaEfectivo()">Reabrir</button>`
+                : `<button class="primary" onclick="cerrarQuincenaEfectivo()">✔ Cerrar quincena (ya se pagó)</button>`}
+    </div>
+    ${d.aviso ? `<p style="font-size:12px; color:var(--urgente);">${escapeHtml(d.aviso)}</p>` : ''}
+    <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+      Neto a entregar = efectivo − ahorro − abono de préstamo. ${cerrada ? 'La quincena está cerrada: el ahorro ya se sumó a la caja y los abonos a los préstamos.'
+      : 'Puedes ajustar a alguien solo para esta quincena (✏️). Al <b>cerrar</b> se guarda el ahorro de cada quien y se abona a los préstamos.'}
+      Para dar de alta el efectivo de alguien: pestaña <b>Empleados, caja de ahorro y préstamos</b>.
+    </p>
+    <div style="overflow-x:auto;">
+    <table class="users">
+      <thead><tr><th>No.</th><th>Nombre</th><th>Puesto</th><th style="text-align:right;">Efectivo</th><th style="text-align:right;">Ahorro</th><th style="text-align:right;">Abono préstamo</th><th style="text-align:right;">Neto a entregar</th><th></th></tr></thead>
+      <tbody>
+        ${d.filas.map(f => `
+          <tr>
+            <td><b>${escapeHtml(f.numero)}</b></td>
+            <td>${escapeHtml(f.nombre)}${f.nota ? `<div style="font-size:11px; color:var(--muted);">📝 ${escapeHtml(f.nota)}</div>` : ''}${f.editado && !cerrada ? '<div style="font-size:11px; color:#c98a00;">ajustado esta quincena</div>' : ''}</td>
+            <td style="font-size:12px;">${escapeHtml(f.puesto || '—')}</td>
+            <td style="text-align:right;">${_efM(f.efectivo)}</td>
+            <td style="text-align:right;">${f.ahorro ? _efM(f.ahorro) : '—'}</td>
+            <td style="text-align:right;">${f.abono ? _efM(f.abono) : '—'}${f.prestamo_saldo != null && !cerrada ? `<div style="font-size:11px; color:var(--muted);">debe ${_efM(f.prestamo_saldo)}</div>` : ''}</td>
+            <td style="text-align:right; font-weight:700; ${f.neto < 0 ? 'color:var(--urgente);' : ''}">${_efM(f.neto)}</td>
+            <td style="white-space:nowrap;">
+              ${cerrada ? '' : `<button class="secondary" style="padding:4px 8px; font-size:11px;" title="Ajustar solo esta quincena" onclick="ajustarFilaEfectivo('${f.numero}')">✏️</button>`}
+              <button class="secondary" style="padding:4px 8px; font-size:11px;" title="Comprobante" onclick="descargarEfectivoPdf('comprobantes', '${f.numero}', this)">🧾</button>
+            </td>
+          </tr>`).join('') || '<tr><td colspan="8" class="empty-col">— nadie tiene pago en efectivo: dalo de alta en "Empleados, caja de ahorro y préstamos" —</td></tr>'}
+      </tbody>
+      ${d.filas.length ? `<tfoot><tr style="font-weight:700;"><td colspan="3">Total (${d.filas.length})</td>
+        <td style="text-align:right;">${_efM(t.efectivo)}</td><td style="text-align:right;">${_efM(t.ahorro)}</td>
+        <td style="text-align:right;">${_efM(t.abono)}</td><td style="text-align:right;">${_efM(t.neto)}</td><td></td></tr></tfoot>` : ''}
+    </table>
+    </div>`;
+}
+
+function ajustarFilaEfectivo(numero) {
+  const f = EFE.datos.filas.find(x => x.numero === numero);
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>Ajustar esta quincena</h2>
+    <p style="font-size:12px; color:var(--muted);">${escapeHtml(f.nombre)} · ${_mnFecha(EFE.datos.quincena.inicio)} al ${_mnFecha(EFE.datos.quincena.fin)}. Solo cambia esta quincena; lo de siempre se queda igual.</p>
+    <div class="field"><label>Efectivo</label><input type="number" step="0.01" min="0" id="efa_ef" value="${f.efectivo}" /></div>
+    <div class="field"><label>Ahorro (caja de ahorro)</label><input type="number" step="0.01" min="0" id="efa_ah" value="${f.ahorro}" /></div>
+    <div class="field"><label>Abono a préstamo ${f.prestamo_saldo != null ? `(debe ${_efM(f.prestamo_saldo)})` : '(no tiene préstamo)'}</label>
+      <input type="number" step="0.01" min="0" id="efa_ab" value="${f.abono}" ${f.prestamo_saldo == null ? 'disabled' : ''} /></div>
+    <div class="field"><label>Nota (sale en el comprobante)</label><input id="efa_nota" value="${escapeHtml(f.nota || '')}" placeholder="ej. 2 faltas" /></div>
+    <div style="display:flex; gap:8px;">
+      <button class="primary" style="flex:1;" onclick="guardarFilaEfectivo('${numero}')">Guardar</button>
+      ${f.editado ? `<button class="secondary" onclick="quitarAjusteEfectivo('${numero}')">Volver a lo de siempre</button>` : ''}
+    </div>`;
+  abrirModal();
+}
+
+async function guardarFilaEfectivo(numero) {
+  try {
+    await api('/api/rh/efectivo/fila', { method: 'PUT', body: JSON.stringify({ inicio: EFE.datos.quincena.inicio, numero,
+      efectivo: Number(document.getElementById('efa_ef').value || 0), ahorro: Number(document.getElementById('efa_ah').value || 0),
+      abono: Number(document.getElementById('efa_ab').value || 0), nota: document.getElementById('efa_nota').value }) });
+    cerrarModal(); await renderEfectivoRH();
+  } catch (e) { alert(e.message); }
+}
+
+async function quitarAjusteEfectivo(numero) {
+  try { await api(`/api/rh/efectivo/fila?inicio=${EFE.datos.quincena.inicio}&numero=${encodeURIComponent(numero)}`, { method: 'DELETE' }); cerrarModal(); await renderEfectivoRH(); }
+  catch (e) { alert(e.message); }
+}
+
+async function cerrarQuincenaEfectivo() {
+  const t = EFE.datos.totales;
+  if (!confirm(`¿Cerrar la quincena? Se entregan ${_efM(t.neto)} en efectivo, se guardan ${_efM(t.ahorro)} en la caja de ahorro y ${_efM(t.abono)} en abonos a préstamos.`)) return;
+  try { EFE.datos = await api('/api/rh/efectivo/cerrar', { method: 'POST', body: JSON.stringify({ inicio: EFE.datos.quincena.inicio }) }); await renderEfectivoRH(); mostrarExito('Quincena cerrada'); }
+  catch (e) { alert(e.message); }
+}
+
+async function reabrirQuincenaEfectivo() {
+  if (!confirm('¿Reabrir la quincena? El ahorro y los abonos de esta quincena dejan de contar hasta que la vuelvas a cerrar.')) return;
+  try { await api('/api/rh/efectivo/reabrir', { method: 'POST', body: JSON.stringify({ inicio: EFE.datos.quincena.inicio }) }); await renderEfectivoRH(); }
+  catch (e) { alert(e.message); }
+}
+
+function descargarEfectivoPdf(tipo, numero, btn) {
+  const q = EFE.datos ? EFE.datos.quincena.inicio : EFE.inicio;
+  return descargarReciboNomina(`/api/rh/efectivo/pdf?inicio=${q}&tipo=${tipo}${numero ? '&numero=' + encodeURIComponent(numero) : ''}`, 'pdf', btn);
+}
+
+function descargarEfectivoExcel() {
+  if (typeof XLSX === 'undefined') { alert('No se pudo cargar el generador de Excel — revisa tu conexión e intenta de nuevo.'); return; }
+  const d = EFE.datos;
+  const filas = d.filas.map(f => ({ 'No.': f.numero, 'Nombre': f.nombre, 'Puesto': f.puesto, 'Efectivo': f.efectivo, 'Ahorro': f.ahorro,
+    'Abono préstamo': f.abono, 'Neto a entregar': f.neto, 'Nota': f.nota || '' }));
+  filas.push({ 'No.': '', 'Nombre': 'TOTAL', 'Puesto': '', 'Efectivo': d.totales.efectivo, 'Ahorro': d.totales.ahorro,
+    'Abono préstamo': d.totales.abono, 'Neto a entregar': d.totales.neto, 'Nota': '' });
+  const hoja = XLSX.utils.json_to_sheet(filas);
+  hoja['!cols'] = [{ wch: 8 }, { wch: 36 }, { wch: 26 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 15 }, { wch: 30 }];
+  const libro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(libro, hoja, 'Efectivo');
+  XLSX.writeFile(libro, `Efectivo_quincena_${d.quincena.inicio}.xlsx`);
+}
+
+function _efHtmlEmpleados() {
+  const d = EFE.emp;
+  const q = EFE.filtro.trim().toLowerCase();
+  const lista = d.empleados.filter(e => !q || `${e.numero} ${e.nombre} ${e.puesto}`.toLowerCase().includes(q));
+  const conEfectivo = d.empleados.filter(e => e.activo && e.efectivo_quincenal > 0).length;
+  return `
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+      <input id="busqEfe" placeholder="Buscar nombre, No., puesto…" value="${escapeHtml(EFE.filtro)}" style="flex:1; min-width:180px;"
+        oninput="EFE.filtro=this.value; pintarEfectivoRH(); const i=document.getElementById('busqEfe'); i.focus(); i.setSelectionRange(i.value.length,i.value.length);" />
+      <span style="font-size:12px; color:var(--muted);">${conEfectivo} con efectivo · Caja de ahorro: <b>${_efM(d.total_ahorro)}</b> · Prestado pendiente: <b>${_efM(d.total_prestado)}</b></span>
+    </div>
+    ${d.aviso ? `<p style="font-size:12px; color:var(--urgente);">${escapeHtml(d.aviso)}</p>` : ''}
+    <div style="overflow-x:auto;">
+    <table class="users">
+      <thead><tr><th>No.</th><th>Nombre</th><th>Puesto</th><th style="text-align:right;">Efectivo / quincena</th><th style="text-align:right;">Ahorro / quincena</th><th style="text-align:right;">Caja de ahorro</th><th>Préstamo</th><th></th></tr></thead>
+      <tbody>
+        ${lista.map(e => `
+          <tr class="${e.activo_microsip === false ? 'inactivo' : ''}">
+            <td><b>${escapeHtml(e.numero)}</b></td>
+            <td>${escapeHtml(e.nombre)}${e.activo_microsip === false ? ' <span style="font-size:11px; color:var(--urgente);">· baja</span>' : ''}${!e.activo ? ' <span style="font-size:11px; color:var(--muted);">· pausado</span>' : ''}</td>
+            <td style="font-size:12px;">${escapeHtml(e.puesto || '—')}</td>
+            <td style="text-align:right;">${e.efectivo_quincenal ? _efM(e.efectivo_quincenal) : '<span style="color:var(--muted);">—</span>'}</td>
+            <td style="text-align:right;">${e.ahorro_quincenal ? _efM(e.ahorro_quincenal) : '—'}</td>
+            <td style="text-align:right; font-weight:600;">${e.saldo_ahorro ? _efM(e.saldo_ahorro) : '—'}</td>
+            <td style="font-size:12px;">${e.prestamo ? `Debe <b>${_efM(e.prestamo.saldo)}</b><br><span style="color:var(--muted);">abono ${_efM(e.prestamo.abono_quincenal)}</span>` : '—'}</td>
+            <td><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirEfectivoEmpleado('${e.numero}', ${JSON.stringify(e.nombre).replace(/"/g, '&quot;')})">💵 Administrar</button></td>
+          </tr>`).join('') || '<tr><td colspan="8" class="empty-col">— nadie con ese filtro —</td></tr>'}
+      </tbody>
+    </table>
+    </div>`;
+}
+
+// Ficha de efectivo de un empleado: alta del efectivo y ahorro, préstamo, movimientos de la caja e historial.
+async function abrirEfectivoEmpleado(numero, nombre) {
+  document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>💵 Efectivo y ahorro</h2><div id="efeEmpCont"><p style="color:var(--muted);">Cargando…</p></div>`;
+  abrirModal();
+  let lista, hist;
+  try { [lista, hist] = await Promise.all([api('/api/rh/efectivo/empleados'), api(`/api/rh/efectivo/empleado/${encodeURIComponent(numero)}/historial`)]); }
+  catch (e) { document.getElementById('efeEmpCont').innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  const e = lista.empleados.find(x => x.numero === String(numero)) || { numero: String(numero), nombre, efectivo_quincenal: 0, ahorro_quincenal: 0, activo: true, saldo_ahorro: 0 };
+  const p = e.prestamo;
+  const tipoMov = { saldo_inicial: 'Saldo inicial', retiro: 'Retiro / devolución', ajuste: 'Ajuste' };
+  document.getElementById('efeEmpCont').innerHTML = `
+    <p style="font-size:13px; margin:0 0 12px;"><b>${escapeHtml(e.nombre || nombre)}</b> · No. ${escapeHtml(e.numero)}${e.puesto ? ' · ' + escapeHtml(e.puesto) : ''}</p>
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Pago en efectivo cada quincena</label>
+    <div style="display:flex; gap:8px; margin-top:6px;">
+      <div class="field" style="flex:1;"><label>Efectivo por quincena</label><input type="number" step="0.01" min="0" id="efe_ef" value="${e.efectivo_quincenal || ''}" placeholder="0.00" /></div>
+      <div class="field" style="flex:1;"><label>Ahorro por quincena</label><input type="number" step="0.01" min="0" id="efe_ah" value="${e.ahorro_quincenal || ''}" placeholder="0.00" /></div>
+    </div>
+    <div class="field"><label>Nota</label><input id="efe_nota" value="${escapeHtml(e.nota || '')}" /></div>
+    <label style="font-size:12px; display:flex; gap:6px; align-items:center; margin-bottom:8px;"><input type="checkbox" id="efe_activo" style="width:auto; flex:0 0 auto;" ${e.activo !== false ? 'checked' : ''} /> Activo (si lo quitas, no sale en las quincenas)</label>
+    <button class="primary" style="width:100%;" onclick="guardarEfectivoEmpleado('${e.numero}', ${JSON.stringify(e.nombre || nombre || '').replace(/"/g, '&quot;')})">Guardar</button>
+
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:18px;">🐷 Caja de ahorro (solo RH)</label>
+    <p style="font-size:22px; font-weight:700; margin:4px 0 8px;">${_efM(hist.saldo_ahorro)}</p>
+    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:flex-end;">
+      <select id="efe_mov_tipo" style="width:auto;"><option value="saldo_inicial">Saldo inicial (lo que ya traía)</option><option value="retiro">Retiro / devolución</option><option value="ajuste">Ajuste (+ o −)</option></select>
+      <input type="number" step="0.01" id="efe_mov_monto" placeholder="Monto" style="width:120px;" />
+      <input id="efe_mov_nota" placeholder="Nota" style="flex:1; min-width:120px;" />
+      <button class="secondary" onclick="movimientoAhorroEfectivo('${e.numero}')">Registrar</button>
+    </div>
+
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:18px;">💳 Préstamo</label>
+    ${p ? `<div style="border:1px solid var(--border); border-radius:8px; padding:10px; margin-top:6px; font-size:13px;">
+        Prestado <b>${_efM(p.monto)}</b> el ${_mnFecha(p.fecha)}${p.motivo ? ' · ' + escapeHtml(p.motivo) : ''}<br>
+        Pagado ${_efM(p.pagado)} · <b>Debe ${_efM(p.saldo)}</b> · Abono acordado ${_efM(p.abono_quincenal)} por quincena
+        <div style="display:flex; gap:6px; margin-top:8px; flex-wrap:wrap;">
+          <button class="secondary" style="font-size:11px;" onclick="cambiarAbonoPrestamo(${p.id}, ${p.abono_quincenal}, '${e.numero}')">Cambiar abono</button>
+          <button class="secondary" style="font-size:11px;" onclick="cerrarPrestamoEfectivo(${p.id}, 'liquidado', '${e.numero}')">Marcar liquidado</button>
+          <button class="danger" style="font-size:11px;" onclick="cerrarPrestamoEfectivo(${p.id}, 'cancelado', '${e.numero}')">Cancelar</button>
+        </div></div>`
+      : `<div style="display:flex; gap:6px; flex-wrap:wrap; align-items:flex-end; margin-top:6px;">
+        <input type="number" step="0.01" min="0" id="efe_pr_monto" placeholder="Monto prestado" style="width:140px;" />
+        <input type="number" step="0.01" min="0" id="efe_pr_abono" placeholder="Abono por quincena" style="width:150px;" />
+        <input id="efe_pr_motivo" placeholder="Motivo" style="flex:1; min-width:120px;" />
+        <button class="secondary" onclick="nuevoPrestamoEfectivo('${e.numero}')">Dar préstamo</button></div>`}
+
+    <details style="margin-top:16px;"><summary style="cursor:pointer; font-size:13px;">Historial (${hist.pagos.length} quincenas cerradas)</summary>
+      <table class="users" style="font-size:12px; margin-top:6px;">
+        <thead><tr><th>Quincena</th><th style="text-align:right;">Efectivo</th><th style="text-align:right;">Ahorro</th><th style="text-align:right;">Abono</th><th style="text-align:right;">Neto</th></tr></thead>
+        <tbody>${hist.pagos.map(x => `<tr><td>${_mnFecha(x.inicio)} al ${_mnFecha(x.fin)}</td><td style="text-align:right;">${_efM(x.efectivo)}</td><td style="text-align:right;">${_efM(x.ahorro)}</td><td style="text-align:right;">${_efM(x.abono)}</td><td style="text-align:right;">${_efM(x.neto)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty-col">—</td></tr>'}</tbody>
+      </table>
+      ${hist.movimientos.length ? `<p style="font-size:12px; margin:8px 0 4px;"><b>Movimientos de la caja</b></p>` + hist.movimientos.map(m => `<div style="font-size:12px;">${_mnFecha(m.fecha)} · ${tipoMov[m.tipo] || m.tipo} · <b>${_efM(m.monto)}</b>${m.nota ? ' · ' + escapeHtml(m.nota) : ''}</div>`).join('') : ''}
+      ${hist.prestamos.filter(x => x.estado !== 'activo').length ? `<p style="font-size:12px; margin:8px 0 4px;"><b>Préstamos anteriores</b></p>` + hist.prestamos.filter(x => x.estado !== 'activo').map(x => `<div style="font-size:12px;">${_mnFecha(x.fecha)} · ${_efM(x.monto)} · ${x.estado}</div>`).join('') : ''}
+    </details>`;
+}
+
+async function _efRecargar(numero) {
+  await abrirEfectivoEmpleado(numero);
+  if (RH_TAB === 'efectivo') { const c = document.getElementById('rhContenido'); if (c) renderEfectivoRH(); }
+}
+
+async function guardarEfectivoEmpleado(numero, nombre) {
+  try {
+    await api(`/api/rh/efectivo/empleado/${encodeURIComponent(numero)}`, { method: 'PUT', body: JSON.stringify({ nombre,
+      efectivo_quincenal: Number(document.getElementById('efe_ef').value || 0), ahorro_quincenal: Number(document.getElementById('efe_ah').value || 0),
+      activo: document.getElementById('efe_activo').checked, nota: document.getElementById('efe_nota').value }) });
+    mostrarExito('Guardado'); await _efRecargar(numero);
+  } catch (e) { alert(e.message); }
+}
+
+async function movimientoAhorroEfectivo(numero) {
+  const monto = Number(document.getElementById('efe_mov_monto').value || 0);
+  if (!monto) { alert('Escribe el monto.'); return; }
+  try {
+    await api(`/api/rh/efectivo/empleado/${encodeURIComponent(numero)}/ahorro`, { method: 'POST', body: JSON.stringify({
+      tipo: document.getElementById('efe_mov_tipo').value, monto, nota: document.getElementById('efe_mov_nota').value }) });
+    await _efRecargar(numero);
+  } catch (e) { alert(e.message); }
+}
+
+async function nuevoPrestamoEfectivo(numero) {
+  const monto = Number(document.getElementById('efe_pr_monto').value || 0), abono = Number(document.getElementById('efe_pr_abono').value || 0);
+  if (!monto || !abono) { alert('Escribe el monto y el abono por quincena.'); return; }
+  if (!confirm(`¿Dar un préstamo de ${_efM(monto)} con abonos de ${_efM(abono)} por quincena (${Math.ceil(monto / abono)} quincenas)?`)) return;
+  try {
+    await api(`/api/rh/efectivo/empleado/${encodeURIComponent(numero)}/prestamo`, { method: 'POST', body: JSON.stringify({
+      monto, abono_quincenal: abono, motivo: document.getElementById('efe_pr_motivo').value }) });
+    await _efRecargar(numero);
+  } catch (e) { alert(e.message); }
+}
+
+async function cambiarAbonoPrestamo(id, actual, numero) {
+  const v = prompt('Nuevo abono por quincena:', actual);
+  if (v === null) return;
+  try { await api(`/api/rh/efectivo/prestamo/${id}`, { method: 'PUT', body: JSON.stringify({ abono_quincenal: Number(v) }) }); await _efRecargar(numero); }
+  catch (e) { alert(e.message); }
+}
+
+async function cerrarPrestamoEfectivo(id, estado, numero) {
+  if (!confirm(estado === 'cancelado' ? '¿Cancelar el préstamo? Ya no se le descuenta nada.' : '¿Marcar el préstamo como liquidado? Ya no se le descuenta nada.')) return;
+  try { await api(`/api/rh/efectivo/prestamo/${id}`, { method: 'PUT', body: JSON.stringify({ estado }) }); await _efRecargar(numero); }
+  catch (e) { alert(e.message); }
 }
 
 // ==================== RH sin Microsip (ej. Peymar): Personal y Nómina semanal ====================

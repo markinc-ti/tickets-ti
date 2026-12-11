@@ -14909,6 +14909,231 @@ def api_rh_recibo_empleado(numero: str, pago_id: int, formato: str, usuario: dic
     return _respuesta_recibo_pdf(r) if formato == "pdf" else _respuesta_recibo_xml(r, pago_id)
 
 
+# ---------- RH (solo Mark Inc): pago en efectivo quincenal, caja de ahorro y préstamos (dic 2026) ----------
+import efectivo_rh
+
+
+def _rh_efectivo(usuario):
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
+    return usuario["empresa_id"]
+
+
+def _empleados_ms_seguro(empresa_id):
+    """Empleados de Microsip para nombres/puestos; si Microsip no responde se sigue con lo guardado."""
+    try:
+        config = db.obtener_config_microsip(empresa_id)
+        if MICROSIP_DISPONIBLE and config and config.get("microsip_host"):
+            return microsip_nomina.listar_empleados(config), None
+        return [], "Microsip no está configurado."
+    except Exception as e:
+        return [], f"No se pudo consultar Microsip ({e}); se muestran los nombres guardados."
+
+
+def _valor(v, nombre):
+    try:
+        v = float(v or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{nombre} no es un número.")
+    if v < 0:
+        raise HTTPException(status_code=400, detail=f"{nombre} no puede ser negativo.")
+    return round(v, 2)
+
+
+@app.get("/api/rh/efectivo")
+def api_rh_efectivo_quincena(inicio: Optional[str] = None, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_efectivo(usuario)
+    ms, aviso = _empleados_ms_seguro(eid)
+    datos = efectivo_rh.filas_quincena(eid, inicio, ms)
+    datos["cerradas"] = efectivo_rh.quincenas_cerradas(eid)
+    datos["aviso"] = aviso
+    return datos
+
+
+class EfectivoFilaIn(BaseModel):
+    inicio: str
+    numero: str
+    efectivo: float = 0
+    ahorro: float = 0
+    abono: float = 0
+    nota: Optional[str] = None
+
+
+@app.put("/api/rh/efectivo/fila")
+def api_rh_efectivo_fila(payload: EfectivoFilaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Ajuste solo para esa quincena (ej. faltas, no ahorró esta vez)."""
+    eid = _rh_efectivo(usuario)
+    try:
+        efectivo_rh.ajustar_fila(eid, payload.inicio, payload.numero, _valor(payload.efectivo, "El efectivo"),
+                                 _valor(payload.ahorro, "El ahorro"), _valor(payload.abono, "El abono"),
+                                 _limpio(payload.nota), usuario["id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
+
+
+@app.delete("/api/rh/efectivo/fila")
+def api_rh_efectivo_fila_quitar(inicio: str, numero: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    efectivo_rh.quitar_ajuste(_rh_efectivo(usuario), inicio, numero)
+    return {"ok": True}
+
+
+class EfectivoQuincenaIn(BaseModel):
+    inicio: str
+
+
+@app.post("/api/rh/efectivo/cerrar")
+def api_rh_efectivo_cerrar(payload: EfectivoQuincenaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Cerrar = se entregó el efectivo: queda guardado el ahorro de cada quien y se abona a los préstamos."""
+    eid = _rh_efectivo(usuario)
+    ms, _ = _empleados_ms_seguro(eid)
+    try:
+        return efectivo_rh.cerrar_quincena(eid, payload.inicio, usuario["id"], ms)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/api/rh/efectivo/reabrir")
+def api_rh_efectivo_reabrir(payload: EfectivoQuincenaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    efectivo_rh.reabrir_quincena(_rh_efectivo(usuario), payload.inicio)
+    return {"ok": True}
+
+
+@app.get("/api/rh/efectivo/empleados")
+def api_rh_efectivo_empleados(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Empleados activos de Microsip con su efectivo, ahorro, saldo de la caja de ahorro y préstamo activo."""
+    eid = _rh_efectivo(usuario)
+    ms, aviso = _empleados_ms_seguro(eid)
+    cfg = efectivo_rh.configuraciones(eid)
+    saldos = efectivo_rh.saldos_ahorro(eid)
+    prest = {p["numero_empleado"]: p for p in efectivo_rh.prestamos(eid, solo_activos=True)}
+    vistos, filas = set(), []
+
+    def fila(num, nombre, puesto, departamento, activo_ms):
+        c = cfg.get(num) or {}
+        p = prest.get(num)
+        return {"numero": num, "nombre": nombre or c.get("nombre") or f"No. {num}", "puesto": puesto or "",
+                "departamento": departamento or "", "activo_microsip": activo_ms,
+                "efectivo_quincenal": float(c.get("efectivo_quincenal") or 0), "ahorro_quincenal": float(c.get("ahorro_quincenal") or 0),
+                "activo": c.get("activo", True), "nota": c.get("nota"), "saldo_ahorro": saldos.get(num, 0),
+                "prestamo": {k: p[k] for k in ("id", "monto", "abono_quincenal", "pagado", "saldo", "fecha", "motivo")} if p else None}
+
+    for e in ms:
+        num = str(e["numero"])
+        vistos.add(num)
+        if e["activo"] or num in cfg or num in prest or saldos.get(num):
+            filas.append(fila(num, e["nombre"], e["puesto"], e["departamento"], e["activo"]))
+    for num in set(cfg) | set(prest) | set(saldos):
+        if num not in vistos:
+            filas.append(fila(num, None, None, None, None))
+    filas.sort(key=lambda f: f["nombre"])
+    return {"empleados": filas, "aviso": aviso,
+            "total_ahorro": round(sum(f["saldo_ahorro"] for f in filas), 2),
+            "total_prestado": round(sum(f["prestamo"]["saldo"] for f in filas if f["prestamo"]), 2)}
+
+
+class EfectivoConfigIn(BaseModel):
+    nombre: Optional[str] = None
+    efectivo_quincenal: float = 0
+    ahorro_quincenal: float = 0
+    activo: bool = True
+    nota: Optional[str] = None
+
+
+@app.put("/api/rh/efectivo/empleado/{numero}")
+def api_rh_efectivo_config(numero: str, payload: EfectivoConfigIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_efectivo(usuario)
+    ef, ah = _valor(payload.efectivo_quincenal, "El efectivo"), _valor(payload.ahorro_quincenal, "El ahorro")
+    if ah > ef and ef > 0:
+        raise HTTPException(status_code=400, detail="El ahorro no puede ser mayor que el efectivo de la quincena.")
+    efectivo_rh.guardar_config(eid, numero.strip(), _limpio(payload.nombre), ef, ah, payload.activo, _limpio(payload.nota), usuario["id"])
+    return {"ok": True}
+
+
+class EfectivoPrestamoIn(BaseModel):
+    monto: float
+    abono_quincenal: float
+    fecha: Optional[str] = None
+    motivo: Optional[str] = None
+
+
+@app.post("/api/rh/efectivo/empleado/{numero}/prestamo")
+def api_rh_efectivo_prestamo(numero: str, payload: EfectivoPrestamoIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_efectivo(usuario)
+    try:
+        pid = efectivo_rh.nuevo_prestamo(eid, numero.strip(), _valor(payload.monto, "El monto"),
+                                         _valor(payload.abono_quincenal, "El abono"),
+                                         (payload.fecha or db.ahora().date().isoformat())[:10], _limpio(payload.motivo), usuario["id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, "id": pid}
+
+
+class EfectivoPrestamoCambioIn(BaseModel):
+    estado: Optional[str] = None      # liquidado | cancelado
+    abono_quincenal: Optional[float] = None
+
+
+@app.put("/api/rh/efectivo/prestamo/{prestamo_id}")
+def api_rh_efectivo_prestamo_cambio(prestamo_id: int, payload: EfectivoPrestamoCambioIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_efectivo(usuario)
+    if payload.estado and payload.estado not in ("liquidado", "cancelado"):
+        raise HTTPException(status_code=400, detail="Estado inválido.")
+    try:
+        ok = efectivo_rh.cambiar_prestamo(eid, prestamo_id, payload.estado,
+                                          _valor(payload.abono_quincenal, "El abono") if payload.abono_quincenal is not None else None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Préstamo no encontrado.")
+    return {"ok": True}
+
+
+class EfectivoAhorroMovIn(BaseModel):
+    tipo: str          # saldo_inicial | retiro | ajuste
+    monto: float
+    fecha: Optional[str] = None
+    nota: Optional[str] = None
+
+
+@app.post("/api/rh/efectivo/empleado/{numero}/ahorro")
+def api_rh_efectivo_ahorro_mov(numero: str, payload: EfectivoAhorroMovIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_efectivo(usuario)
+    try:
+        efectivo_rh.movimiento_ahorro(eid, numero.strip(), payload.tipo, payload.monto,
+                                      (payload.fecha or db.ahora().date().isoformat())[:10], _limpio(payload.nota), usuario["id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
+
+
+@app.get("/api/rh/efectivo/empleado/{numero}/historial")
+def api_rh_efectivo_historial(numero: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    return efectivo_rh.historial(_rh_efectivo(usuario), numero.strip())
+
+
+@app.get("/api/rh/efectivo/pdf")
+def api_rh_efectivo_pdf(inicio: Optional[str] = None, tipo: str = "lista", numero: Optional[str] = None,
+                        usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """tipo=lista: la lista de la quincena para RH. tipo=comprobantes: un comprobante por empleado (o solo `numero`)."""
+    import efectivo_pdf
+    eid = _rh_efectivo(usuario)
+    ms, _ = _empleados_ms_seguro(eid)
+    datos = efectivo_rh.filas_quincena(eid, inicio, ms)
+    if numero:
+        datos["filas"] = [f for f in datos["filas"] if f["numero"] == str(numero).strip()]
+    empresa = (db.obtener_empresa(eid) or {}).get("nombre", "") if hasattr(db, "obtener_empresa") else ""
+    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
+    q = datos["quincena"]
+    if tipo == "comprobantes":
+        pdf = efectivo_pdf.comprobantes(efectivo_rh.agregar_restante_prestamo(eid, datos), empresa, logo)
+        nombre = f"Comprobantes_efectivo_{q['inicio']}{'_' + str(numero) if numero else ''}.pdf"
+    else:
+        pdf = efectivo_pdf.lista(datos, empresa, logo)
+        nombre = f"Efectivo_quincena_{q['inicio']}_al_{q['fin']}.pdf"
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{nombre}"'})
+
+
 @app.get("/api/rh/personal")
 def api_personal_rh(bajas: bool = False, usuario: dict = Depends(requiere_datos_empleado_rh)):
     _requiere_rh_sin_microsip(usuario)

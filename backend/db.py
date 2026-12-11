@@ -2268,6 +2268,75 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
             actualizado_en TEXT,
             PRIMARY KEY (empresa_id, numero_empleado)
         );
+        -- Pago en efectivo y caja de ahorro (11 dic 2026, solo Mark Inc). Por No. de empleado de Microsip.
+        -- efectivo_empleados: lo que se le da en efectivo cada quincena y lo que ahorra (se descuenta del efectivo).
+        CREATE TABLE IF NOT EXISTS efectivo_empleados (
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            numero_empleado TEXT NOT NULL,
+            nombre TEXT,
+            efectivo_quincenal NUMERIC NOT NULL DEFAULT 0,
+            ahorro_quincenal NUMERIC NOT NULL DEFAULT 0,
+            activo BOOLEAN NOT NULL DEFAULT TRUE,
+            nota TEXT,
+            actualizado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            actualizado_en TEXT,
+            PRIMARY KEY (empresa_id, numero_empleado)
+        );
+        -- Préstamos (uno activo por empleado): se abonan del efectivo cada quincena con el abono que acuerda RH.
+        CREATE TABLE IF NOT EXISTS efectivo_prestamos (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            numero_empleado TEXT NOT NULL,
+            monto NUMERIC NOT NULL,
+            abono_quincenal NUMERIC NOT NULL,
+            fecha TEXT NOT NULL,
+            motivo TEXT,
+            estado TEXT NOT NULL DEFAULT 'activo',   -- activo | liquidado | cancelado
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT,
+            cerrado_en TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_efe_prest ON efectivo_prestamos (empresa_id, numero_empleado, estado);
+        -- Quincenas de pago en efectivo. Mientras no se cierra, los renglones de efectivo_pagos son ajustes de RH
+        -- (si no hay renglón se usa lo configurado); al cerrar se guarda la foto de todos.
+        CREATE TABLE IF NOT EXISTS efectivo_quincenas (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            inicio TEXT NOT NULL,
+            fin TEXT NOT NULL,
+            cerrada BOOLEAN NOT NULL DEFAULT FALSE,
+            cerrada_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            cerrada_en TEXT,
+            UNIQUE (empresa_id, inicio)
+        );
+        CREATE TABLE IF NOT EXISTS efectivo_pagos (
+            id SERIAL PRIMARY KEY,
+            quincena_id INTEGER NOT NULL REFERENCES efectivo_quincenas(id) ON DELETE CASCADE,
+            numero_empleado TEXT NOT NULL,
+            nombre TEXT,
+            puesto TEXT,
+            efectivo NUMERIC NOT NULL DEFAULT 0,
+            ahorro NUMERIC NOT NULL DEFAULT 0,
+            abono NUMERIC NOT NULL DEFAULT 0,
+            prestamo_id INTEGER REFERENCES efectivo_prestamos(id) ON DELETE SET NULL,
+            nota TEXT,
+            editado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            editado_en TEXT,
+            UNIQUE (quincena_id, numero_empleado)
+        );
+        -- Movimientos de la caja de ahorro fuera de la quincena: saldo inicial, retiro/devolución, ajuste.
+        CREATE TABLE IF NOT EXISTS efectivo_ahorro_movs (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            numero_empleado TEXT NOT NULL,
+            tipo TEXT NOT NULL,       -- saldo_inicial | retiro | ajuste
+            monto NUMERIC NOT NULL,   -- con signo: retiro negativo
+            fecha TEXT NOT NULL,
+            nota TEXT,
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_efe_ahorro ON efectivo_ahorro_movs (empresa_id, numero_empleado);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_por_id INTEGER REFERENCES users(id);
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS cancelada_en TEXT;
         ALTER TABLE vacaciones_ajuste_usuario ADD COLUMN IF NOT EXISTS motivo_cancelacion TEXT;
