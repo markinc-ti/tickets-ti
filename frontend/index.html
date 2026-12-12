@@ -455,6 +455,47 @@
     .nav-contraer { display: none; }
   }
 
+  /* ===== Mark Inc (dic 2026): ventanas y menús de botón con el estilo nuevo (Mi cuenta / menú del usuario).
+     Solo aplica con body.ui-mark (empresas que no son Peymar). ===== */
+  body.ui-mark .modal { border-radius: 18px; padding: 28px 30px; border: 1px solid rgba(216,25,47,.55); }
+  body.ui-mark .modal h2 { font-size: 20px; letter-spacing: .04em; margin-bottom: 6px; }
+  body.ui-mark .modal .close-btn { border-radius: 10px; padding: 8px 16px; }
+  /* Títulos de campo y de sección: monoespaciados, en mayúsculas y discretos, como "MIS DATOS". */
+  body.ui-mark .modal .field label, body.ui-mark .modal h3, body.ui-mark .modal h4 {
+    font-family: 'JetBrains Mono', monospace; font-size: 11px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .07em; color: var(--ui-etiqueta); margin: 0 0 7px;
+  }
+  body.ui-mark .modal h3, body.ui-mark .modal h4 { margin: 20px 0 8px; }
+  body.ui-mark .modal .field { margin: 16px 0; }
+  /* Campos: cajas redondeadas y claras como el selector de año de Mi cuenta. */
+  body.ui-mark .modal input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=color]),
+  body.ui-mark .modal select, body.ui-mark .modal textarea {
+    background: var(--ui-caja); border: 1px solid var(--ui-borde); border-radius: 10px; padding: 11px 12px;
+    font-size: 14px; box-shadow: none;
+  }
+  body.ui-mark .modal input[type=checkbox], body.ui-mark .modal input[type=radio] { width: auto; accent-color: #D8192F; }
+  body.ui-mark .modal input[type=file] { border: 1px dashed var(--ui-borde); border-radius: 10px; padding: 10px; background: var(--ui-caja); }
+  /* Tablas dentro de ventanas: en un cuadro redondeado con renglones separados. */
+  body.ui-mark .modal table { border-collapse: separate; border-spacing: 0; width: 100%; border: 1px solid var(--ui-borde); border-radius: 10px; overflow: hidden; }
+  body.ui-mark .modal table th { font-family: 'JetBrains Mono', monospace; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--ui-etiqueta); background: var(--ui-caja); padding: 9px 10px; border-bottom: 1px solid var(--ui-borde); text-align: left; }
+  body.ui-mark .modal table td { padding: 9px 10px; border-bottom: 1px solid var(--ui-borde); }
+  body.ui-mark .modal table tr:last-child td { border-bottom: 0; }
+  body.ui-mark .modal details > summary { cursor: pointer; padding: 10px 12px; border: 1px solid var(--ui-borde); border-radius: 10px; background: var(--ui-caja); }
+  body.ui-mark .modal details[open] > summary { margin-bottom: 8px; }
+  body.ui-mark .modal button.primary { border-radius: 10px; }
+  body.ui-mark .modal button.secondary { border-radius: 10px; }
+  /* Menús de botón: el de notificaciones queda igual que "Más ⌄" y el del usuario. */
+  body.ui-mark .nav-pop { border-radius: 14px; padding: 8px; min-width: 240px; }
+  body.ui-mark .nav-pop > button, body.ui-mark .nav-pop > a { border-radius: 8px; font-size: 13px; padding: 11px 14px !important; }
+  body.ui-mark .nav-pop .whoami { padding: 10px 14px 12px; }
+  body.ui-mark #panelNotificaciones { border-radius: 14px !important; padding: 8px; box-shadow: var(--shadow-lg) !important; top: 52px !important; width: 340px !important; }
+  body.ui-mark #panelNotificaciones > * { border-radius: 8px; }
+  body.ui-mark #panelNotificaciones > div + div { border-top-color: var(--ui-borde) !important; }
+  body.ui-mark details.menu-desplegable .menu-opciones { padding: 8px; border: 1px solid var(--ui-borde); border-radius: 14px; background: var(--panel); box-shadow: var(--shadow-lg); }
+  /* Colores tomados del tema activo (claro u oscuro). */
+  body.ui-mark { --ui-caja: var(--panel-2); --ui-borde: rgba(155,157,159,.30); --ui-etiqueta: var(--muted); }
+
   /* Soporte: lista desplegable con buscador (+ agregar, − quitar) */
   .sop-cb-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .sop-cb-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 4px 4px 4px 10px; border-radius: 14px; border: 1px solid #2E9E6B; background: rgba(46,158,107,.22); }
@@ -2234,6 +2275,8 @@ async function iniciarApp() {
     document.getElementById('menuEmpresaChip').style.display = 'none';
   }
   document.getElementById('empresaNombre').textContent = META.empresa_nombre || 'Tickets TI';
+  // Estilo nuevo de ventanas y menús de botón: solo Mark Inc (Peymar se queda como está).
+  document.body.classList.toggle('ui-mark', !/peymar/i.test(META.empresa_nombre || ''));
   document.getElementById('menuEmpresaNombre').textContent = META.empresa_nombre || 'Tickets TI';
 
   document.getElementById('whoami').innerHTML = `<b>${escapeHtml(SESION.usuario.nombre)}</b><br>${NOMBRES_ROL[SESION.usuario.rol]}`;
