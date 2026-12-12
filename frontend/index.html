@@ -15244,10 +15244,12 @@ function dibujarAusenciasRH() {
         Amarillo = por aprobar. Las faltas y retardos salen del checador; una falta cubierta por vacaciones o por una incidencia aprobada ya no sale como falta.
         Dale clic a un día para ver el detalle.
       </p>
-      <div style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px; text-align:center; font-size:11px; color:var(--muted); text-transform:uppercase; margin-bottom:6px;">
-        ${['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map(d => `<div>${d}</div>`).join('')}
+      <!-- Mismas columnas iguales arriba y abajo (minmax(0,1fr)): antes un nombre largo ensanchaba su columna
+           y los días ya no quedaban debajo de su nombre (Dom/Lun/…). -->
+      <div style="display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:4px; text-align:center; font-size:11px; font-weight:700; color:var(--text); text-transform:uppercase; margin-bottom:6px;">
+        ${['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map(d => `<div style="padding:6px 0; border-radius:6px; background:rgba(155,157,159,0.12);">${d}</div>`).join('')}
       </div>
-      <div id="ausGrid" style="display:grid; grid-template-columns:repeat(7, 1fr); gap:4px;"></div>
+      <div id="ausGrid" style="display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:4px;"></div>
     `;
   }
   _ausPintar();
@@ -15335,7 +15337,7 @@ function _ausPintar() {
     const esDomingo = new Date(anio, mes - 1, d).getDay() === 0;
     return `
       <div onclick="abrirDetalleDiaAusenciasRH('${fecha}')"
-           style="min-height:92px; border:1px solid rgba(155,157,159,0.25); border-radius:6px; padding:4px; cursor:pointer; text-align:left;
+           style="min-height:92px; min-width:0; overflow:hidden; border:1px solid rgba(155,157,159,0.25); border-radius:6px; padding:4px; cursor:pointer; text-align:left;
                   ${esHoy ? 'background:rgba(216,25,47,0.08); border-color:var(--copper);' : (esDomingo ? 'background:rgba(155,157,159,0.06);' : '')}">
         <div style="font-size:11px; color:${esHoy ? 'var(--copper)' : 'var(--muted)'}; font-weight:${esHoy ? 'bold' : 'normal'};">${d}</div>
         ${visibles.slice(0, 3).map(e => `
