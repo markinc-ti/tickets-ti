@@ -2282,6 +2282,22 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
             actualizado_en TEXT,
             PRIMARY KEY (empresa_id, numero_empleado)
         );
+        -- Juegos de horarios con fecha de inicio (dic 2026): ej. "Horarios 2027" desde 2027-01-01.
+        -- datos_json = {"general": horario, "sucursales": {"<id>": horario}, "rotacion": bool}; un horario puede traer
+        -- "turnos": [{nombre, hora_entrada, hora_salida, comida_min}] (el turno sale de la hora de entrada).
+        -- Antes de la fecha del juego activo más reciente mandan los horarios normales (rh_horarios_sucursal y general).
+        CREATE TABLE IF NOT EXISTS rh_horario_juegos (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            nombre TEXT NOT NULL,
+            desde TEXT NOT NULL,
+            activo BOOLEAN NOT NULL DEFAULT FALSE,
+            datos_json TEXT NOT NULL,
+            actualizado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            actualizado_en TEXT,
+            activado_en TEXT,
+            UNIQUE (empresa_id, desde)
+        );
         -- Préstamos (uno activo por empleado): se abonan del efectivo cada quincena con el abono que acuerda RH.
         CREATE TABLE IF NOT EXISTS efectivo_prestamos (
             id SERIAL PRIMARY KEY,
@@ -17843,3 +17859,46 @@ def poner_nomina_impresion(empresa_id, numeros, permitido, usuario_id):
                     (empresa_id, str(n).strip(), bool(permitido), usuario_id, momento))
     conn.commit()
     cur.close(); conn.close()
+
+
+# ---------- Juegos de horarios con fecha de inicio (dic 2026) ----------
+
+def juegos_horario(empresa_id, solo_activos=False):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"""SELECT id, nombre, desde, activo, datos_json, actualizado_en, activado_en FROM rh_horario_juegos
+                    WHERE empresa_id = %s {'AND activo' if solo_activos else ''} ORDER BY desde""", (empresa_id,))
+    out = []
+    for r in cur.fetchall():
+        d = dict(r)
+        d["datos"] = _json_o_nada(d.pop("datos_json")) or {}
+        out.append(d)
+    cur.close(); conn.close()
+    return out
+
+
+def guardar_juego_horario(empresa_id, nombre, desde, datos, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO rh_horario_juegos (empresa_id, nombre, desde, datos_json, actualizado_por_id, actualizado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (empresa_id, desde) DO UPDATE SET nombre = EXCLUDED.nombre, datos_json = EXCLUDED.datos_json,
+                       actualizado_por_id = EXCLUDED.actualizado_por_id, actualizado_en = EXCLUDED.actualizado_en
+                   RETURNING id""",
+                (empresa_id, nombre, desde, json.dumps(datos), usuario_id, ahora().isoformat(timespec="seconds")))
+    jid = cur.fetchone()["id"]
+    conn.commit()
+    cur.close(); conn.close()
+    return jid
+
+
+def activar_juego_horario(empresa_id, juego_id, activo, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""UPDATE rh_horario_juegos SET activo = %s, activado_en = %s, actualizado_por_id = %s
+                   WHERE id = %s AND empresa_id = %s""",
+                (bool(activo), ahora().isoformat(timespec="seconds") if activo else None, usuario_id, juego_id, empresa_id))
+    n = cur.rowcount
+    conn.commit()
+    cur.close(); conn.close()
+    return n > 0

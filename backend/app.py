@@ -14513,6 +14513,38 @@ def _rango_fechas(desde: Optional[str], hasta: Optional[str]):
     return d, h
 
 
+def _calcular_por_juegos(empresa_id, empleados, checadas, desde, hasta, justificaciones):
+    """Asistencia con los horarios que tocaban cada día: antes del primer juego activo (ej. "Horarios 2027" desde
+    2027-01-01) mandan los horarios normales; desde su fecha, los del juego. Se calcula por tramos y se une."""
+    hoy, inicio = db.ahora().date(), db.primera_checada(empresa_id)
+    personales = db.horarios_asistencia(empresa_id)
+    base = (_horario_default(empresa_id), db.horarios_sucursal_asistencia(empresa_id), _sucursal_por_checador(empresa_id))
+    tramos = [(desde, base)]
+    for j in db.juegos_horario(empresa_id, solo_activos=True):
+        try:
+            jd = date.fromisoformat(str(j["desde"])[:10])
+        except ValueError:
+            continue
+        if jd > hasta:
+            break
+        datos = j["datos"] or {}
+        conf = ({**base[0], **(datos.get("general") or {})},
+                {int(k): v for k, v in (datos.get("sucursales") or {}).items() if str(k).isdigit() and v},
+                base[2] if datos.get("rotacion") else None)
+        if jd <= desde:
+            tramos = [(desde, conf)]
+        else:
+            tramos.append((jd, conf))
+    partes = []
+    for i, (ini, (general, por_suc, por_equipo)) in enumerate(tramos):
+        fin = (tramos[i + 1][0] - timedelta(days=1)) if i + 1 < len(tramos) else hasta
+        if fin < ini:
+            continue
+        partes.append(asistencia.calcular_reporte(empleados, checadas, personales, general, ini, fin, hoy, justificaciones,
+                                                  inicio, por_suc, por_equipo))
+    return asistencia.unir_reportes(partes)
+
+
 def _sucursal_por_checador(empresa_id):
     """{sn: (sucursal_id, nombre)} según la sucursal de cada checador (para la rotación de horarios)."""
     clave = lambda t: " ".join(str(t or "").strip().lower().split())
@@ -14634,10 +14666,7 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
     except Exception as e:
         print(f"[asistencia] vacaciones de Microsip no disponibles: {e}")
         avisos.append("No se pudieron consultar las vacaciones de Microsip.")
-    reporte = asistencia.calcular_reporte(empleados, checadas, db.horarios_asistencia(empresa_id),
-                                       _horario_default(empresa_id), desde, hasta, db.ahora().date(), justificaciones,
-                                       db.primera_checada(empresa_id), db.horarios_sucursal_asistencia(empresa_id),
-                                       _sucursal_por_checador(empresa_id))
+    reporte = _calcular_por_juegos(empresa_id, empleados, checadas, desde, hasta, justificaciones)
     reporte["avisos"] = avisos
     reporte["codigos_ligados"] = ligados
     checadores = {k["sn"]: k for k in db.listar_checadores_adms(empresa_id)}
@@ -16567,6 +16596,82 @@ def api_asistencia(desde: Optional[str] = None, hasta: Optional[str] = None, che
             **_reporte_asistencia(usuario["empresa_id"], d, h, checador=checador or None, sucursal=sucursal or None),
             "horario_general": _horario_default(usuario["empresa_id"]), **_opciones_asistencia(usuario["empresa_id"]),
             "ultima_sync": cfg.get("checador_ultima_sync"), "ultimo_equipo": cfg.get("checador_ultimo_equipo")}
+
+
+# ---- Juegos de horarios con fecha de inicio (ej. Horarios 2027) ----
+
+_SUCURSALES_TURNOS = ("dentigo", "13 sur", "33 pte")
+
+
+def _propuesta_horarios_2027(empresa_id):
+    """Lo que pidió David para 2027 (Mark Inc): corporativo y áreas L-V 8:30-18:30 (comida 50, viernes 40), sin sábado;
+    Dentigo / 13 Sur / 33 Pte con turno A 8:30-17:00 y B 10:00-18:30 (comida 30) y sábado 9:00-15:00 sin comida."""
+    corpo = {"hora_entrada": "08:30", "hora_salida": "18:30", "dias": "1,2,3,4,5", "tolerancia_min": 5, "comida_min": 50,
+             "por_dia": {"5": {"hora_entrada": "08:30", "hora_salida": "18:30", "comida_min": 40}}}
+    suc = {"hora_entrada": "08:30", "hora_salida": "17:00", "dias": "1,2,3,4,5,6", "tolerancia_min": 5, "comida_min": 30,
+           "turnos": [{"nombre": "A", "hora_entrada": "08:30", "hora_salida": "17:00", "comida_min": 30},
+                      {"nombre": "B", "hora_entrada": "10:00", "hora_salida": "18:30", "comida_min": 30}],
+           "por_dia": {"6": {"hora_entrada": "09:00", "hora_salida": "15:00", "comida_min": 0}}}
+    sucursales = {}
+    for x in db.listar_sucursales_reparacion(empresa_id, solo_activas=True):
+        nombre = " ".join(str(x["nombre"]).lower().split())
+        sucursales[str(x["id"])] = suc if any(k in nombre for k in _SUCURSALES_TURNOS) else corpo
+    return {"general": corpo, "sucursales": sucursales, "rotacion": False}
+
+
+@app.get("/api/rh/asistencia/juegos-horario")
+def api_juegos_horario(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = usuario["empresa_id"]
+    juegos = db.juegos_horario(eid)
+    return {"juegos": juegos, "sucursales": [{"id": x["id"], "nombre": x["nombre"]} for x in db.listar_sucursales_reparacion(eid, solo_activas=True)],
+            "propuesta_2027": None if any(str(j["desde"]).startswith("2027-01-01") for j in juegos) else
+            {"nombre": "Horarios 2027", "desde": "2027-01-01", "datos": _propuesta_horarios_2027(eid)}}
+
+
+class TurnoIn(BaseModel):
+    nombre: str = Field(min_length=1, max_length=20)
+    hora_entrada: str = Field(pattern=r"^\d{2}:\d{2}$")
+    hora_salida: str = Field(pattern=r"^\d{2}:\d{2}$")
+    comida_min: Optional[int] = Field(default=None, ge=0, le=240)
+
+
+class HorarioJuegoIn(HorarioIn):
+    turnos: Optional[List[TurnoIn]] = None
+
+
+class JuegoDatosIn(BaseModel):
+    general: HorarioJuegoIn
+    sucursales: Dict[str, Optional[HorarioJuegoIn]] = {}
+    rotacion: bool = False
+
+
+class JuegoHorarioIn(BaseModel):
+    nombre: str = Field(min_length=1, max_length=60)
+    desde: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    datos: JuegoDatosIn
+
+
+@app.put("/api/rh/asistencia/juegos-horario")
+def api_guardar_juego_horario(payload: JuegoHorarioIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    try:
+        date.fromisoformat(payload.desde)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida.")
+    datos = payload.datos.model_dump(exclude_none=True)
+    datos["sucursales"] = {k: v for k, v in datos.get("sucursales", {}).items() if v}
+    jid = db.guardar_juego_horario(usuario["empresa_id"], payload.nombre.strip(), payload.desde, datos, usuario["id"])
+    return {"ok": True, "id": jid}
+
+
+class JuegoActivarIn(BaseModel):
+    activo: bool
+
+
+@app.post("/api/rh/asistencia/juegos-horario/{juego_id}/activar")
+def api_activar_juego_horario(juego_id: int, payload: JuegoActivarIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if not db.activar_juego_horario(usuario["empresa_id"], juego_id, payload.activo, usuario["id"]):
+        raise HTTPException(status_code=404, detail="No existe ese juego de horarios.")
+    return {"ok": True}
 
 
 @app.put("/api/rh/asistencia/horarios-sucursal/{sucursal_id}")

@@ -11790,7 +11790,7 @@ function asis_pintarTabla() {
                   <td>${x.entrada || '—'}</td><td>${x.salida || '—'}</td>
                   <td>${x.comida ? `${x.comida} min` : '—'}${x.comida_excedida ? ` <span style="font-size:11px; color:#e8a33d; font-weight:700;">+${x.comida_excedida}</span>` : ''}</td>
                   <td>${x.minutos ? asis_hhmm(x.minutos) : '—'}</td>
-                  <td>${asis_badge(x.estatus)}${x.minutos_retardo ? ` <span style="font-size:11px;">+${x.minutos_retardo} min</span>` : ''}${x.motivo ? ` <span style="font-size:11px; color:var(--muted);">${escapeHtml(x.motivo)}</span>` : ''}${x.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(x.rotacion)}${x.horario_dia ? ' ' + escapeHtml(x.horario_dia) : ''}</span>` : ''}</td>
+                  <td>${asis_badge(x.estatus)}${x.minutos_retardo ? ` <span style="font-size:11px;">+${x.minutos_retardo} min</span>` : ''}${x.motivo ? ` <span style="font-size:11px; color:var(--muted);">${escapeHtml(x.motivo)}</span>` : ''}${x.turno ? ` <span style="font-size:11px; color:var(--muted);">turno ${escapeHtml(x.turno)}</span>` : ''}${x.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(x.rotacion)}${x.horario_dia ? ' ' + escapeHtml(x.horario_dia) : ''}</span>` : ''}</td>
                   <td style="font-size:11px; color:var(--muted);">${x.checadas.join(', ') || '—'}${(x.dispositivos || []).length ? `<div style="font-size:10px;">${x.dispositivos.map(escapeHtml).join(' · ')}</div>` : ''}</td>
                 </tr>`).join('')}</tbody>
             </table></td></tr>` : ''}`;
@@ -11900,6 +11900,113 @@ function asis_leerHorario(prefijo) {
   };
 }
 
+// ---- Horarios por año con fecha de inicio (ej. Horarios 2027 desde el 1 de enero) ----
+// Antes de esa fecha los reportes usan los horarios de esta ventana; desde esa fecha, los del juego. No se recalcula hacia atrás.
+let ASIS_JUEGOS = null;
+const _hj = (id) => document.getElementById(id);
+
+async function asis_avisoJuego() {
+  try {
+    const r = await api('/api/rh/asistencia/juegos-horario');
+    const act = (r.juegos || []).filter(j => j.activo);
+    const el = _hj('asisJuegoAviso');
+    if (el) el.innerHTML = act.length ? act.map(j => `✅ <b>${escapeHtml(j.nombre)}</b> activo desde ${_mnFecha(j.desde)}`).join(' · ')
+      + ' — desde esa fecha mandan esos horarios, no los de esta ventana.' : '';
+  } catch (_) {}
+}
+
+async function asis_abrirJuegos() {
+  try { ASIS_JUEGOS = await api('/api/rh/asistencia/juegos-horario'); } catch (e) { alert(e.message); return; }
+  const j = (ASIS_JUEGOS.juegos || []).find(x => String(x.desde).startsWith('2027-01-01'))
+    || (ASIS_JUEGOS.propuesta_2027 ? { ...ASIS_JUEGOS.propuesta_2027, id: null, activo: false } : null);
+  if (!j) { alert('No hay juego de horarios.'); return; }
+  const datos = j.datos;
+  // Dos plantillas: la de corporativo (= general) y la de sucursales con turnos.
+  const suc = Object.values(datos.sucursales || {}).find(h => h && h.turnos) || {
+    hora_entrada: '08:30', hora_salida: '17:00', comida_min: 30,
+    turnos: [{ nombre: 'A', hora_entrada: '08:30', hora_salida: '17:00', comida_min: 30 }, { nombre: 'B', hora_entrada: '10:00', hora_salida: '18:30', comida_min: 30 }],
+    por_dia: { '6': { hora_entrada: '09:00', hora_salida: '15:00', comida_min: 0 } } };
+  const co = datos.general;
+  const vie = (co.por_dia || {})['5'] || {}, sabC = (co.por_dia || {})['6'];
+  const sabS = (suc.por_dia || {})['6'] || {};
+  const tA = suc.turnos[0], tB = suc.turnos[1] || suc.turnos[0];
+  const plantillaDe = (id) => { const h = (datos.sucursales || {})[String(id)]; return h && h.turnos ? 'suc' : 'corpo'; };
+  const inp = (id, v, w = 74) => `<input id="${id}" value="${escapeHtml(String(v ?? ''))}" style="width:${w}px; display:inline-block;" />`;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="asis_abrirHorarios()">← volver</button>
+    <h2>📅 ${escapeHtml(j.nombre)}</h2>
+    <p style="font-size:13px; margin:0 0 6px;">Empiezan el <b>${_mnFecha(j.desde)}</b>.
+      ${j.activo ? '<span style="color:#1f7a3a; font-weight:700;">✅ ACTIVADO</span>' : '<span style="color:#c98a00; font-weight:700;">Sin activar</span>'}</p>
+    <p style="font-size:12px; color:var(--muted);">Antes de esa fecha los reportes siguen con los horarios actuales; desde esa fecha usan estos. En este juego <b>no hay rotación</b>: cada quien se revisa con el horario de su sucursal. En sucursales el turno sale de la hora de entrada (el más cercano: con A 8:30 y B 10:00, antes de las 9:15 es A). Si una persona tiene horario propio, ese manda.</p>
+
+    <h3>🏢 Corporativo (y las áreas que elijas abajo)</h3>
+    <div style="font-size:13px; line-height:2.4;">
+      Lunes a jueves ${inp('hj_c_ent', co.hora_entrada)} a ${inp('hj_c_sal', co.hora_salida)} · comida ${inp('hj_c_com', co.comida_min, 54)} min<br>
+      Viernes ${inp('hj_c_vent', vie.hora_entrada || co.hora_entrada)} a ${inp('hj_c_vsal', vie.hora_salida || co.hora_salida)} · comida ${inp('hj_c_vcom', vie.comida_min ?? co.comida_min, 54)} min<br>
+      <label style="display:inline-flex; gap:6px; align-items:center;"><input type="checkbox" id="hj_c_sab" ${sabC || String(co.dias).includes('6') ? 'checked' : ''} /> Sábado se labora</label>
+      ${inp('hj_c_sent', sabC?.hora_entrada || '09:00')} a ${inp('hj_c_ssal', sabC?.hora_salida || '13:00')} · comida ${inp('hj_c_scom', sabC?.comida_min ?? 0, 54)} min
+    </div>
+
+    <h3>🏬 Sucursales con turnos</h3>
+    <div style="font-size:13px; line-height:2.4;">
+      Turno A ${inp('hj_s_aent', tA.hora_entrada)} a ${inp('hj_s_asal', tA.hora_salida)} · Turno B ${inp('hj_s_bent', tB.hora_entrada)} a ${inp('hj_s_bsal', tB.hora_salida)} · comida ${inp('hj_s_com', tA.comida_min ?? suc.comida_min, 54)} min (lunes a viernes)<br>
+      Sábado ${inp('hj_s_sent', sabS.hora_entrada || '09:00')} a ${inp('hj_s_ssal', sabS.hora_salida || '15:00')} · comida ${inp('hj_s_scom', sabS.comida_min ?? 0, 54)} min
+    </div>
+    <div class="field" style="max-width:220px;"><label>Tolerancia de entrada (min)</label>${inp('hj_tol', co.tolerancia_min ?? 5, 80)}</div>
+
+    <h3>¿Qué horario lleva cada sucursal?</h3>
+    <table><thead><tr><th>Sucursal</th><th>Horario 2027</th></tr></thead><tbody>
+      ${(ASIS_JUEGOS.sucursales || []).map(x => `<tr><td>${escapeHtml(x.nombre)}</td><td>
+        <select id="hj_p_${x.id}" style="width:auto;"><option value="corpo" ${plantillaDe(x.id) === 'corpo' ? 'selected' : ''}>🏢 Corporativo</option>
+        <option value="suc" ${plantillaDe(x.id) === 'suc' ? 'selected' : ''}>🏬 Sucursal (turnos A/B)</option></select></td></tr>`).join('')}
+    </tbody></table>
+
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:18px;">
+      ${j.activo ? `<button class="primary" onclick="asis_guardarJuego(${j.id ? `'${j.desde}'` : 'null'}, '${escapeHtml(j.nombre)}', true, this)">Guardar cambios</button>
+                    <button class="danger" onclick="asis_activarJuego(${j.id}, false)">Desactivar</button>`
+                 : `<button class="primary" onclick="asis_guardarJuego('${j.desde}', '${escapeHtml(j.nombre)}', true, this)">✅ Guardar y activar desde el ${_mnFecha(j.desde)}</button>
+                    <button class="secondary" onclick="asis_guardarJuego('${j.desde}', '${escapeHtml(j.nombre)}', false, this)">Solo guardar (sin activar)</button>`}
+    </div>`;
+  abrirModal('admin');
+}
+
+function _hjHorario() {
+  const v = (id) => _hj(id).value.trim();
+  const n = (id) => Number(v(id) || 0);
+  const tol = n('hj_tol');
+  const sabC = _hj('hj_c_sab').checked;
+  const corpo = { hora_entrada: v('hj_c_ent'), hora_salida: v('hj_c_sal'), dias: sabC ? '1,2,3,4,5,6' : '1,2,3,4,5', tolerancia_min: tol, comida_min: n('hj_c_com'),
+    por_dia: { '5': { hora_entrada: v('hj_c_vent'), hora_salida: v('hj_c_vsal'), comida_min: n('hj_c_vcom') } } };
+  if (sabC) corpo.por_dia['6'] = { hora_entrada: v('hj_c_sent'), hora_salida: v('hj_c_ssal'), comida_min: n('hj_c_scom') };
+  const suc = { hora_entrada: v('hj_s_aent'), hora_salida: v('hj_s_asal'), dias: '1,2,3,4,5,6', tolerancia_min: tol, comida_min: n('hj_s_com'),
+    turnos: [{ nombre: 'A', hora_entrada: v('hj_s_aent'), hora_salida: v('hj_s_asal'), comida_min: n('hj_s_com') },
+             { nombre: 'B', hora_entrada: v('hj_s_bent'), hora_salida: v('hj_s_bsal'), comida_min: n('hj_s_com') }],
+    por_dia: { '6': { hora_entrada: v('hj_s_sent'), hora_salida: v('hj_s_ssal'), comida_min: n('hj_s_scom') } } };
+  const sucursales = {};
+  (ASIS_JUEGOS.sucursales || []).forEach(x => { sucursales[String(x.id)] = _hj('hj_p_' + x.id).value === 'suc' ? suc : corpo; });
+  return { general: corpo, sucursales, rotacion: false };
+}
+
+async function asis_guardarJuego(desde, nombre, activar, btn) {
+  const datos = _hjHorario();
+  const malas = JSON.stringify(datos).match(/"hora_(entrada|salida)":"(?!\d{2}:\d{2}")[^"]*"/);
+  if (malas) { alert('Revisa las horas: deben ir como 08:30, 18:30…'); return; }
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/rh/asistencia/juegos-horario', { method: 'PUT', body: JSON.stringify({ nombre, desde, datos }) });
+    if (activar) await api(`/api/rh/asistencia/juegos-horario/${r.id}/activar`, { method: 'POST', body: JSON.stringify({ activo: true }) });
+    mostrarExito(activar ? `Listo: se activan el ${_mnFecha(desde)}` : 'Guardado (sin activar)');
+    await asis_abrirJuegos();
+  } catch (e) { alert(e.message); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+async function asis_activarJuego(id, activo) {
+  if (!activo && !confirm('¿Desactivar? Desde esa fecha se volverán a usar los horarios actuales.')) return;
+  try { await api(`/api/rh/asistencia/juegos-horario/${id}/activar`, { method: 'POST', body: JSON.stringify({ activo }) }); await asis_abrirJuegos(); }
+  catch (e) { alert(e.message); }
+}
+
 async function asis_abrirHorarios() {
   let d = ASIS.datos;
   if (!d) {
@@ -11912,6 +12019,10 @@ async function asis_abrirHorarios() {
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2>🕘 Horarios</h2>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+      <button class="secondary" onclick="asis_abrirJuegos()">📅 Horarios por año (2027)</button>
+      <span id="asisJuegoAviso" style="font-size:12px; color:var(--muted);"></span>
+    </div>
     <p style="font-size:12px;">Entrada · salida · días laborales · <b>tolerancia</b> de entrada en minutos (después cuenta como retardo) · <b>tiempo de comida</b> en minutos.
       Manda el horario <b>de la persona</b>; si no tiene, el <b>de su sucursal</b>; si tampoco, el <b>general</b>.</p>
     <span class="cv-etq">Horario general (para quien no tenga uno propio ni de sucursal)</span>
@@ -11944,6 +12055,7 @@ async function asis_abrirHorarios() {
         </tr>`).join('')}</tbody>
     </table>`;
   abrirModal('admin');
+  asis_avisoJuego();
 }
 
 async function asis_recargarTrasHorario() {
@@ -12710,7 +12822,7 @@ function asis_pintarDia() {
           <td>${escapeHtml(e.nombre)}</td><td>${escapeHtml(e.numero_empleado || '—')}</td>
           <td>${dia.entrada || '—'}</td><td>${dia.salida || '—'}</td><td>${dia.minutos ? asis_hhmm(dia.minutos) : '—'}</td>
           <td>${asis_badge(dia.estatus) || (dia.entrada ? '' : '<span style="color:var(--muted);">sin checar</span>')}${dia.motivo ? ` <span style="font-size:10px;">${escapeHtml(dia.motivo)}</span>` : ''}</td>
-          <td>${dia.minutos_retardo ? dia.minutos_retardo + ' min' : ''}${dia.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(dia.rotacion)}${dia.horario_dia ? ' ' + escapeHtml(dia.horario_dia) : ''}</span>` : ''}</td><td style="font-size:11px;">${escapeHtml((dia.dispositivos || []).join(', '))}</td></tr>`).join('')}</tbody></table>
+          <td>${dia.minutos_retardo ? dia.minutos_retardo + ' min' : ''}${dia.turno ? ` <span style="font-size:11px; color:var(--muted);">turno ${escapeHtml(dia.turno)}</span>` : ''}${dia.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(dia.rotacion)}${dia.horario_dia ? ' ' + escapeHtml(dia.horario_dia) : ''}</span>` : ''}</td><td style="font-size:11px;">${escapeHtml((dia.dispositivos || []).join(', '))}</td></tr>`).join('')}</tbody></table>
       </div>`;
     }).join('') || '<p style="font-size:13px; color:var(--muted);">— nadie con esos filtros —</p>'}`;
 }
@@ -12758,7 +12870,7 @@ async function renderMiAsistenciaRH() {
       <table class="users" style="font-size:13px;"><thead><tr><th>Día</th><th>Entrada</th><th>Salida</th><th>Horas</th><th>Estatus</th></tr></thead>
       <tbody>${e.dias.slice().reverse().map(d => `<tr><td>${escapeHtml(d.dia)} ${d.fecha.slice(8, 10)}/${d.fecha.slice(5, 7)}</td>
         <td>${d.entrada || '—'}</td><td>${d.salida || '—'}</td><td>${d.minutos ? asis_hhmm(d.minutos) : '—'}</td>
-        <td>${asis_badge(d.estatus)}${d.minutos_retardo ? ` <span style="font-size:11px;">+${d.minutos_retardo} min</span>` : ''}${d.motivo ? ` <span style="font-size:11px;">${escapeHtml(d.motivo)}</span>` : ''}${d.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(d.rotacion)}${d.horario_dia ? ' ' + escapeHtml(d.horario_dia) : ''}</span>` : ''}</td></tr>`).join('')}</tbody></table>`}`;
+        <td>${asis_badge(d.estatus)}${d.minutos_retardo ? ` <span style="font-size:11px;">+${d.minutos_retardo} min</span>` : ''}${d.motivo ? ` <span style="font-size:11px;">${escapeHtml(d.motivo)}</span>` : ''}${d.turno ? ` <span style="font-size:11px; color:var(--muted);">turno ${escapeHtml(d.turno)}</span>` : ''}${d.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(d.rotacion)}${d.horario_dia ? ' ' + escapeHtml(d.horario_dia) : ''}</span>` : ''}</td></tr>`).join('')}</tbody></table>`}`;
 }
 
 // ---- Checadores conectados directo (ADMS), sin PC ----

@@ -28,9 +28,48 @@ def horario_del_dia(h, dia_semana):
             int(h.get("comida_min") or 0) if comida is None else int(comida))
 
 
+def elegir_turno(turnos, primera_checada=None):
+    """El turno cuya entrada está más cerca de la primera checada (A 8:30 / B 10:00 → antes de 9:15 es A).
+    Sin checada: el que sale más tarde."""
+    if primera_checada is None:
+        return max(turnos, key=lambda t: a_minutos(t["hora_salida"]))
+    m = primera_checada.hour * 60 + primera_checada.minute
+    return min(turnos, key=lambda t: (abs(a_minutos(t["hora_entrada"]) - m), a_minutos(t["hora_entrada"])))
+
+
+def unir_reportes(partes):
+    """Une reportes de tramos de fechas seguidos (cada uno calculado con su juego de horarios)."""
+    if len(partes) == 1:
+        return partes[0]
+    por_id, orden = {}, []
+    for p in partes:
+        for e in p["empleados"]:
+            if e["usuario_id"] not in por_id:
+                por_id[e["usuario_id"]] = {**e, "dias": list(e["dias"]), "resumen": dict(e["resumen"])}
+                orden.append(e["usuario_id"])
+            else:
+                x = por_id[e["usuario_id"]]
+                x["dias"] += e["dias"]
+                for k, v in e["resumen"].items():
+                    x["resumen"][k] = (x["resumen"].get(k) or 0) + (v or 0)
+                # El horario que se muestra es el del tramo más reciente.
+                x["horario"], x["origen_horario"], x["tiene_horario_propio"] = e["horario"], e["origen_horario"], e["tiene_horario_propio"]
+    empleados = [por_id[i] for i in orden]
+    empleados.sort(key=lambda r: (-(r["resumen"]["faltas"] + r["resumen"]["retardos"]), r["nombre"] or ""))
+    sin = {}
+    for p in partes:
+        for c in p["codigos_sin_empleado"]:
+            if c["codigo"] in sin:
+                sin[c["codigo"]]["checadas"] += c["checadas"]
+            else:
+                sin[c["codigo"]] = dict(c)
+    return {"empleados": empleados, "codigos_sin_empleado": sorted(sin.values(), key=lambda x: x["codigo"])}
+
+
 def texto_horario(h):
     """'08:00-18:00 · Vie 08:00-15:00 · Sáb 08:00-13:00' para mostrar/exportar."""
-    t = f"{h['hora_entrada']}-{h['hora_salida']}"
+    t = (" / ".join(f"Turno {x['nombre']} {x['hora_entrada']}-{x['hora_salida']}" for x in h["turnos"])
+         if h.get("turnos") else f"{h['hora_entrada']}-{h['hora_salida']}")
     for k, v in sorted(((h or {}).get("por_dia") or {}).items()):
         if str(k).isdigit() and 1 <= int(k) <= 7 and v:
             t += f" · {NOMBRES_DIA[int(k)]} {v.get('hora_entrada') or h['hora_entrada']}-{v.get('hora_salida') or h['hora_salida']}"
@@ -497,6 +536,13 @@ def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date
             tol = int(h_dia.get("tolerancia_min") or 0)
             # Horario de ESE día (puede cambiar viernes, sábado…).
             h_ent, h_sal, comida = horario_del_dia(h_dia, d.isoweekday())
+            # Turnos (2027, sucursales): sin horario especial para ese día, el turno sale de la hora de entrada
+            # (el más cercano a la primera checada; sin checadas se toma el que sale más tarde para no adelantar faltas).
+            turno = None
+            if h_dia.get("turnos") and str(d.isoweekday()) not in (h_dia.get("por_dia") or {}):
+                turno = elegir_turno(h_dia["turnos"], lista[0]["fecha_hora"] if lista else None)
+                h_ent, h_sal = turno["hora_entrada"], turno["hora_salida"]
+                comida = int(turno.get("comida_min") if turno.get("comida_min") is not None else comida)
             ent_min, sal_min = a_minutos(h_ent), a_minutos(h_sal)
             dia = {"fecha": d.isoformat(), "dia": NOMBRES_DIA[d.isoweekday()], "laborable": laborable,
                    "checadas": [x["fecha_hora"].strftime("%H:%M") for x in lista],
@@ -504,7 +550,7 @@ def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date
                    "equipos": sorted({x.get("equipo") for x in lista if x.get("equipo")}),
                    "entrada": None, "salida": None, "minutos": 0, "estatus": None, "minutos_retardo": 0, "motivo": None,
                    "comida": None, "comida_excedida": 0, "horario_dia": f"{h_ent}-{h_sal}" if laborable else None,
-                   "rotacion": rotacion}
+                   "rotacion": rotacion, "turno": turno["nombre"] if turno else None}
             if lista:
                 entrada = lista[0]["fecha_hora"]
                 dia["entrada"] = entrada.strftime("%H:%M")
