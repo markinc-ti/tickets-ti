@@ -434,7 +434,7 @@ def _rangos_justificados(lista):
 
 
 def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date, hasta: date, hoy: date, justificaciones,
-                     inicio_datos: date | None = None, horarios_sucursal=None):
+                     inicio_datos: date | None = None, horarios_sucursal=None, sucursal_por_equipo=None):
     """
     empleados: [{id, nombre, numero_empleado, sucursal, sucursal_id}]
     checadas: [{codigo, fecha_hora(datetime), dispositivo, equipo}]
@@ -444,6 +444,10 @@ def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date
     se descuenta el tiempo de comida del horario.
     justificaciones: {usuario_id: [(desde, hasta, motivo)]}
     inicio_datos: primer día con checadas en la empresa; antes de eso no se cuentan faltas
+    sucursal_por_equipo: {sn_checador: (sucursal_id, nombre)} — ROTACIÓN (dic 2026): si alguien checa su entrada
+        en el checador de otra sucursal que tiene horario propio, ese día se revisa con el horario de esa sucursal
+        (ej. alguien de corporativo que mandan a 33 Pte entra 9:00 ese día). Si la persona tiene horario propio
+        (caso especial), ese manda siempre. Sin checadas o con la app: el horario de su sucursal.
     """
     por_codigo = {}
     for c in checadas:
@@ -479,16 +483,28 @@ def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date
         d = desde
         while d <= hasta:
             lista = sorted(del_empleado.get(d, []), key=lambda x: x["fecha_hora"])
-            laborable = d.isoweekday() in dias_lab
+            # Rotación: el checador de la primera checada del día decide el horario (si no tiene horario propio).
+            h_dia, rotacion = h, None
+            if lista and not propio and sucursal_por_equipo:
+                destino = sucursal_por_equipo.get(lista[0].get("equipo"))
+                if destino and destino[0] != e.get("sucursal_id") and (horarios_sucursal or {}).get(destino[0]):
+                    hs = horarios_sucursal[destino[0]]
+                    h_dia = {**horario_default, **{k: v for k, v in hs.items() if v is not None}}
+                    h_dia["por_dia"] = hs.get("por_dia") or {}
+                    rotacion = destino[1]
+            dias_lab_dia = dias_lab if h_dia is h else {int(x) for x in str(h_dia["dias"]).split(",") if x.strip().isdigit()}
+            laborable = d.isoweekday() in dias_lab_dia
+            tol = int(h_dia.get("tolerancia_min") or 0)
             # Horario de ESE día (puede cambiar viernes, sábado…).
-            h_ent, h_sal, comida = horario_del_dia(h, d.isoweekday())
+            h_ent, h_sal, comida = horario_del_dia(h_dia, d.isoweekday())
             ent_min, sal_min = a_minutos(h_ent), a_minutos(h_sal)
             dia = {"fecha": d.isoformat(), "dia": NOMBRES_DIA[d.isoweekday()], "laborable": laborable,
                    "checadas": [x["fecha_hora"].strftime("%H:%M") for x in lista],
                    "dispositivos": sorted({x.get("dispositivo") for x in lista if x.get("dispositivo")}),
                    "equipos": sorted({x.get("equipo") for x in lista if x.get("equipo")}),
                    "entrada": None, "salida": None, "minutos": 0, "estatus": None, "minutos_retardo": 0, "motivo": None,
-                   "comida": None, "comida_excedida": 0, "horario_dia": f"{h_ent}-{h_sal}" if laborable else None}
+                   "comida": None, "comida_excedida": 0, "horario_dia": f"{h_ent}-{h_sal}" if laborable else None,
+                   "rotacion": rotacion}
             if lista:
                 entrada = lista[0]["fecha_hora"]
                 dia["entrada"] = entrada.strftime("%H:%M")
@@ -637,7 +653,8 @@ def excel_reporte(reporte: dict, desde: date, hasta: date, empresa: str) -> byte
         hoja.column_dimensions[col].width = ancho
 
     det = libro.create_sheet("Detalle")
-    enc = ["Empleado", "No. empleado", "Fecha", "Día", "Entrada", "Salida", "Horas", "Estatus", "Min. retardo", "Motivo", "Todas las checadas", "Comida (min)", "Comida excedida (min)"]
+    enc = ["Empleado", "No. empleado", "Fecha", "Día", "Entrada", "Salida", "Horas", "Estatus", "Min. retardo", "Motivo", "Todas las checadas", "Comida (min)", "Comida excedida (min)",
+           "Horario del día", "Checó en otra sucursal"]
     det.append(enc)
     for c in det[1]:
         c.font, c.fill = negrita, relleno
@@ -648,7 +665,7 @@ def excel_reporte(reporte: dict, desde: date, hasta: date, empresa: str) -> byte
             det.append([e["nombre"], e["numero_empleado"], d["fecha"], d["dia"], d["entrada"] or "", d["salida"] or "",
                         _hhmm(d["minutos"]) if d["minutos"] else "", NOMBRES_ESTATUS.get(d["estatus"], d["estatus"]),
                         d["minutos_retardo"] or "", d["motivo"] or "", ", ".join(d["checadas"]),
-                        d.get("comida") or "", d.get("comida_excedida") or ""])
+                        d.get("comida") or "", d.get("comida_excedida") or "", d.get("horario_dia") or "", d.get("rotacion") or ""])
             color = colores.get(d["estatus"])
             if color:
                 for c in det[det.max_row]:

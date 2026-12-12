@@ -11790,7 +11790,7 @@ function asis_pintarTabla() {
                   <td>${x.entrada || '—'}</td><td>${x.salida || '—'}</td>
                   <td>${x.comida ? `${x.comida} min` : '—'}${x.comida_excedida ? ` <span style="font-size:11px; color:#e8a33d; font-weight:700;">+${x.comida_excedida}</span>` : ''}</td>
                   <td>${x.minutos ? asis_hhmm(x.minutos) : '—'}</td>
-                  <td>${asis_badge(x.estatus)}${x.minutos_retardo ? ` <span style="font-size:11px;">+${x.minutos_retardo} min</span>` : ''}${x.motivo ? ` <span style="font-size:11px; color:var(--muted);">${escapeHtml(x.motivo)}</span>` : ''}</td>
+                  <td>${asis_badge(x.estatus)}${x.minutos_retardo ? ` <span style="font-size:11px;">+${x.minutos_retardo} min</span>` : ''}${x.motivo ? ` <span style="font-size:11px; color:var(--muted);">${escapeHtml(x.motivo)}</span>` : ''}${x.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(x.rotacion)}${x.horario_dia ? ' ' + escapeHtml(x.horario_dia) : ''}</span>` : ''}</td>
                   <td style="font-size:11px; color:var(--muted);">${x.checadas.join(', ') || '—'}${(x.dispositivos || []).length ? `<div style="font-size:10px;">${x.dispositivos.map(escapeHtml).join(' · ')}</div>` : ''}</td>
                 </tr>`).join('')}</tbody>
             </table></td></tr>` : ''}`;
@@ -12710,7 +12710,7 @@ function asis_pintarDia() {
           <td>${escapeHtml(e.nombre)}</td><td>${escapeHtml(e.numero_empleado || '—')}</td>
           <td>${dia.entrada || '—'}</td><td>${dia.salida || '—'}</td><td>${dia.minutos ? asis_hhmm(dia.minutos) : '—'}</td>
           <td>${asis_badge(dia.estatus) || (dia.entrada ? '' : '<span style="color:var(--muted);">sin checar</span>')}${dia.motivo ? ` <span style="font-size:10px;">${escapeHtml(dia.motivo)}</span>` : ''}</td>
-          <td>${dia.minutos_retardo ? dia.minutos_retardo + ' min' : ''}</td><td style="font-size:11px;">${escapeHtml((dia.dispositivos || []).join(', '))}</td></tr>`).join('')}</tbody></table>
+          <td>${dia.minutos_retardo ? dia.minutos_retardo + ' min' : ''}${dia.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(dia.rotacion)}${dia.horario_dia ? ' ' + escapeHtml(dia.horario_dia) : ''}</span>` : ''}</td><td style="font-size:11px;">${escapeHtml((dia.dispositivos || []).join(', '))}</td></tr>`).join('')}</tbody></table>
       </div>`;
     }).join('') || '<p style="font-size:13px; color:var(--muted);">— nadie con esos filtros —</p>'}`;
 }
@@ -12725,6 +12725,7 @@ function asis_excelDia() {
     { header: 'Horas', valor: x => x.dia.minutos ? asis_hhmm(x.dia.minutos) : '' },
     { header: 'Estatus', valor: x => nombres[x.dia.estatus] || (x.dia.entrada ? '' : 'Sin checar') },
     { header: 'Minutos de retardo', valor: x => x.dia.minutos_retardo || 0 },
+    { header: 'Checó en otra sucursal (horario usado)', valor: x => x.dia.rotacion ? `${x.dia.rotacion} ${x.dia.horario_dia || ''}` : '' },
     { header: 'Checador', valor: x => (x.dia.dispositivos || []).join(', ') },
   ], 'Asistencia del dia', `asistencia_${ASIS_DIA.fecha}`);
 }
@@ -12757,7 +12758,7 @@ async function renderMiAsistenciaRH() {
       <table class="users" style="font-size:13px;"><thead><tr><th>Día</th><th>Entrada</th><th>Salida</th><th>Horas</th><th>Estatus</th></tr></thead>
       <tbody>${e.dias.slice().reverse().map(d => `<tr><td>${escapeHtml(d.dia)} ${d.fecha.slice(8, 10)}/${d.fecha.slice(5, 7)}</td>
         <td>${d.entrada || '—'}</td><td>${d.salida || '—'}</td><td>${d.minutos ? asis_hhmm(d.minutos) : '—'}</td>
-        <td>${asis_badge(d.estatus)}${d.minutos_retardo ? ` <span style="font-size:11px;">+${d.minutos_retardo} min</span>` : ''}${d.motivo ? ` <span style="font-size:11px;">${escapeHtml(d.motivo)}</span>` : ''}</td></tr>`).join('')}</tbody></table>`}`;
+        <td>${asis_badge(d.estatus)}${d.minutos_retardo ? ` <span style="font-size:11px;">+${d.minutos_retardo} min</span>` : ''}${d.motivo ? ` <span style="font-size:11px;">${escapeHtml(d.motivo)}</span>` : ''}${d.rotacion ? ` <span style="font-size:11px; color:#2f7fd6;" title="Ese día checó en otra sucursal: se revisó con su horario">🔁 ${escapeHtml(d.rotacion)}${d.horario_dia ? ' ' + escapeHtml(d.horario_dia) : ''}</span>` : ''}</td></tr>`).join('')}</tbody></table>`}`;
 }
 
 // ---- Checadores conectados directo (ADMS), sin PC ----

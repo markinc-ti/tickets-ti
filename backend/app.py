@@ -7396,10 +7396,12 @@ def _eventos_checador(empresa_id, desde, hasta):
             ev = {**base, "categoria": est, "fecha_inicio": dia["fecha"], "fecha_fin": dia["fecha"],
                   "estado": "sin_justificar" if est == "falta" else None,
                   "tipo": {"falta": "Falta (no checó)", "retardo": "Retardo", "sin_salida": "Sin checada de salida"}[est],
-                  "horario": dia.get("horario_dia"), "entrada": dia.get("entrada"), "salida": dia.get("salida")}
+                  "horario": dia.get("horario_dia"), "entrada": dia.get("entrada"), "salida": dia.get("salida"),
+                  "rotacion": dia.get("rotacion")}
             if est == "retardo":
                 ev["minutos"] = dia.get("minutos_retardo") or 0
-                ev["detalle"] = f"Entró {dia.get('entrada') or '—'} (+{ev['minutos']} min) · horario {dia.get('horario_dia') or '—'}"
+                ev["detalle"] = (f"Entró {dia.get('entrada') or '—'} (+{ev['minutos']} min) · horario {dia.get('horario_dia') or '—'}"
+                                 + (f" (checó en {dia['rotacion']})" if dia.get("rotacion") else ""))
             elif est == "sin_salida":
                 ev["detalle"] = f"Solo checó la entrada a las {dia.get('entrada') or '—'}"
             else:
@@ -14511,6 +14513,17 @@ def _rango_fechas(desde: Optional[str], hasta: Optional[str]):
     return d, h
 
 
+def _sucursal_por_checador(empresa_id):
+    """{sn: (sucursal_id, nombre)} según la sucursal de cada checador (para la rotación de horarios)."""
+    clave = lambda t: " ".join(str(t or "").strip().lower().split())
+    try:
+        sucursales = {clave(s["nombre"]): (s["id"], s["nombre"]) for s in db.listar_sucursales_reparacion(empresa_id)}
+    except Exception:
+        return {}
+    return {k["sn"]: sucursales[clave(k.get("sucursal"))] for k in db.listar_checadores_adms(empresa_id)
+            if k.get("empresa_id") == empresa_id and clave(k.get("sucursal")) in sucursales}
+
+
 def _horario_default(empresa_id):
     cfg = db.config_checador(empresa_id)
     return {**asistencia.HORARIO_DEFAULT, **(cfg.get("horario") or {})}
@@ -14623,7 +14636,8 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
         avisos.append("No se pudieron consultar las vacaciones de Microsip.")
     reporte = asistencia.calcular_reporte(empleados, checadas, db.horarios_asistencia(empresa_id),
                                        _horario_default(empresa_id), desde, hasta, db.ahora().date(), justificaciones,
-                                       db.primera_checada(empresa_id), db.horarios_sucursal_asistencia(empresa_id))
+                                       db.primera_checada(empresa_id), db.horarios_sucursal_asistencia(empresa_id),
+                                       _sucursal_por_checador(empresa_id))
     reporte["avisos"] = avisos
     reporte["codigos_ligados"] = ligados
     checadores = {k["sn"]: k for k in db.listar_checadores_adms(empresa_id)}
