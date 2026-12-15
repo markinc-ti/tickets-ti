@@ -15507,6 +15507,7 @@ function _ausRefrescar() {
 }
 
 // ---- Justificar faltas (RH, a mano y rápido): incapacidad, accidente, permiso… con documento opcional ----
+const JF_VACACIONES = 'Vacaciones';
 const TIPOS_JUSTIFICACION = ['Incapacidad (IMSS)', 'Accidente / enfermedad', 'Permiso', 'Asunto familiar', 'Sí vino (error del checador)', 'Otro'];
 let JF = { personas: null, doc: null };
 
@@ -15527,17 +15528,19 @@ async function justificarFaltasUI(usuarioId = null, fecha = null, nombre = '') {
     <div class="field"><label>Persona</label>
       ${usuarioId ? `<div style="font-weight:700;">${escapeHtml(nombre || '')}</div><input type="hidden" id="jfPersona" value="${usuarioId}">`
         : `<input id="jfBuscar" placeholder="Buscar por nombre o No…" oninput="_jfFiltrar()" autocomplete="off">
-           <select id="jfPersona" size="6" style="margin-top:6px;"><option value="">Cargando…</option></select>`}
+           <select id="jfPersona" size="6" style="margin-top:6px;" onchange="if (document.getElementById('jfTipo').value === JF_VACACIONES) _jfCambioTipo()"><option value="">Cargando…</option></select>`}
     </div>
     <div style="display:flex; gap:10px;">
       <div class="field" style="flex:1;"><label>Desde</label><input type="date" id="qfDesde" value="${fecha || hoy}"></div>
       <div class="field" style="flex:1;"><label>Hasta</label><input type="date" id="qfHasta" value="${fecha || hoy}"></div>
     </div>
     <div class="field"><label>Tipo</label>
-      <select id="jfTipo">${TIPOS_JUSTIFICACION.map(t => `<option>${t}</option>`).join('')}</select></div>
+      <select id="jfTipo" onchange="_jfCambioTipo()">${TIPOS_JUSTIFICACION.map(t => `<option>${t}</option>`).join('')}
+        ${rhSinMicrosip() ? '' : `<option value="${JF_VACACIONES}">🏖️ Vacaciones (se descuentan de sus días)</option>`}</select>
+      <div id="jfVacInfo" style="display:none; font-size:12px; margin-top:6px; padding:8px 10px; border-radius:8px; background:rgba(40,160,80,.10);"></div></div>
     <div class="field"><label>Motivo / nota</label>
       <input type="text" id="qfMotivo" maxlength="300" placeholder="Ej. Accidente, reposo por indicación del IMSS · avisó su hermana"></div>
-    <div class="field"><label>Documento (opcional: foto o PDF del IMSS, receta…)</label>
+    <div class="field" id="jfDocCampo"><label>Documento (opcional: foto o PDF del IMSS, receta…)</label>
       <input type="file" id="jfDoc" accept="image/*,application/pdf" onchange="_jfLeerDoc(this)">
       <div id="jfDocInfo" style="font-size:11px; color:var(--muted); margin-top:4px;"></div></div>
     <div id="qfError" class="error-msg"></div>
@@ -15549,6 +15552,25 @@ async function justificarFaltasUI(usuarioId = null, fecha = null, nombre = '') {
     _jfFiltrar();
     setTimeout(() => { const b = document.getElementById('jfBuscar'); if (b) b.focus(); }, 50);
   } else setTimeout(() => { const m = document.getElementById('qfMotivo'); if (m) m.focus(); }, 50);
+}
+
+// Vacaciones: no solo justifica, se registran como vacaciones aprobadas (se descuentan y van a Microsip).
+async function _jfCambioTipo() {
+  const vac = document.getElementById('jfTipo').value === JF_VACACIONES;
+  const info = document.getElementById('jfVacInfo');
+  document.getElementById('jfDocCampo').style.display = vac ? 'none' : '';
+  info.style.display = vac ? '' : 'none';
+  if (!vac) return;
+  const uid = Number(document.getElementById('jfPersona').value || 0);
+  info.innerHTML = '🏖️ Se registran como <b>vacaciones aprobadas por RH</b>: se descuentan de sus días disponibles y se registran en Microsip (sin domingos ni festivos).'
+    + (uid ? ' <span id="jfSaldo">Consultando sus días…</span>' : ' Elige primero a la persona para ver sus días.');
+  if (!uid) return;
+  try {
+    const r = await api(`/api/rh/empleado/${uid}/vacaciones-dias`);
+    const sal = r.saldo || {};
+    document.getElementById('jfSaldo').innerHTML = sal.asignados == null ? '<br>⚠️ RH todavía no le asigna sus días de vacaciones.'
+      : `<br>Tiene <b>${Number(sal.para_pedir ?? sal.disponibles ?? 0)}</b> día(s) disponibles.`;
+  } catch (_) { const x = document.getElementById('jfSaldo'); if (x) x.textContent = ''; }
 }
 
 function _jfFiltrar() {
@@ -15580,6 +15602,19 @@ async function _guardarQuitarFalta(btn) {
   if (!usuarioId) return err('Elige a la persona.');
   if (!desde) return err('Elige la fecha.');
   if (hasta && hasta < desde) return err('"Hasta" no puede ser antes de "Desde".');
+  if (tipo === JF_VACACIONES) {
+    if (!confirm('¿Registrar esos días como vacaciones? Se descuentan de sus días disponibles y se registran en Microsip.')) return;
+    return conBloqueoDeBoton(btn, async () => {
+      try {
+        const r = await api('/api/rh/asistencia/justificar-vacaciones', { method: 'POST', body: JSON.stringify({ usuario_id: usuarioId, desde, hasta: hasta || desde,
+          motivo: document.getElementById('qfMotivo').value.trim() || null }) });
+        cerrarModal();
+        alert(`🏖️ Listo: ${r.dias} día(s) de vacaciones registrados.` + (r.saldo ? `\nLe quedan ${r.saldo.para_pedir ?? r.saldo.disponibles} día(s).` : '')
+          + (r.errores && r.errores.length ? `\n\n⚠️ Estos no se pudieron registrar en Microsip (quedaron pendientes en Vacaciones):\n${r.errores.join('\n')}` : ''));
+        _ausRefrescar();
+      } catch (e) { err(e.message); }
+    });
+  }
   await conBloqueoDeBoton(btn, async () => {
     try {
       await api('/api/rh/asistencia/quitar-falta', { method: 'POST', body: JSON.stringify({ usuario_id: usuarioId, desde, hasta: hasta || desde,
