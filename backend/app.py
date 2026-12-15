@@ -1126,6 +1126,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "acceso_shopify": usuario.get("acceso_shopify", True),
             "acceso_turnos": usuario.get("acceso_turnos", True),
             "acceso_soporte": usuario.get("acceso_soporte", False),
+            "admin_soporte": bool(usuario.get("admin_soporte", False) or usuario["rol"] == "admin"),
             "acceso_inventarios": bool(usuario.get("acceso_inventarios", False) or usuario["rol"] == "admin"),
             "acceso_dashboard": usuario.get("acceso_dashboard", True) if es_admin else True,
             "restriccion_categoria": usuario.get("restriccion_categoria") if es_admin else None,
@@ -2764,6 +2765,7 @@ class ActualizacionUsuario(BaseModel):
     acceso_shopify: Optional[bool] = None
     acceso_turnos: Optional[bool] = None
     acceso_soporte: Optional[bool] = None
+    admin_soporte: Optional[bool] = None
     ventanilla_turnos: Optional[str] = None
     monitoreo_activo: Optional[bool] = None
     sucursal_id: Optional[int] = None
@@ -2962,7 +2964,7 @@ def api_actualizar_usuario(usuario_id: int, payload: ActualizacionUsuario, admin
                            acceso_monitoreo=payload.acceso_monitoreo,
                            acceso_shopify=payload.acceso_shopify,
                            acceso_turnos=payload.acceso_turnos,
-                           acceso_soporte=payload.acceso_soporte,
+                           acceso_soporte=payload.acceso_soporte, admin_soporte=payload.admin_soporte,
                            monitoreo_activo=payload.monitoreo_activo,
                            **kwargs_extra)
     return {"ok": True}
@@ -19154,8 +19156,7 @@ def api_soporte_catalogo_agregar(payload: CatalogoSoporteIn, usuario: dict = Dep
     """Botón + del reporte: agrega un tipo de cliente, técnico, depósito dental o falla y ya queda para elegirlo."""
     if payload.tipo not in db.CATALOGOS_SOPORTE:
         raise HTTPException(status_code=400, detail="Lista desconocida")
-    if payload.tipo == "modelo" and usuario.get("rol") not in ("admin", "master"):
-        raise HTTPException(status_code=403, detail="Solo el administrador agrega modelos.")
+    _solo_admin_soporte(usuario)
     nombre = db.agregar_catalogo_soporte(usuario["empresa_id"], payload.tipo, payload.nombre, usuario["id"])
     return {"nombre": nombre, "listas": db.listar_catalogos_soporte(usuario["empresa_id"])}
 
@@ -19173,9 +19174,14 @@ class CausaSoporteIn(BaseModel):
     nombre: str = Field(min_length=2, max_length=150)
 
 
+def _es_admin_soporte(usuario):
+    """Rol administrador o el permiso "Admin. Soporte" (solo para Soporte, no para toda la empresa)."""
+    return usuario.get("rol") in ("admin", "master") or bool(usuario.get("admin_soporte"))
+
+
 def _solo_admin_soporte(usuario):
-    if usuario.get("rol") not in ("admin", "master"):
-        raise HTTPException(status_code=403, detail="Solo el administrador puede cambiar la lista de problemas.")
+    if not _es_admin_soporte(usuario):
+        raise HTTPException(status_code=403, detail="Solo quien tiene permiso de Admin. Soporte agrega o quita opciones de las listas.")
 
 
 @app.post("/api/soporte/causas")

@@ -26296,7 +26296,7 @@ function _sopMarcarModelos(texto, origen) {
   const nota = document.getElementById('sn_modelo_nota');
   if (nota) nota.textContent = no.length ? `${origen} "${no.join(', ')}" y no está en la lista de modelos${_sopEsAdmin() ? ': agrégalo con el +.' : ': pídele al administrador que lo agregue.'}` : '';
 }
-function _sopEsAdmin() { return !!(SESION && SESION.usuario && ['admin', 'master'].includes(SESION.usuario.rol)); }
+function _sopEsAdmin() { return !!(SESION && SESION.usuario && (['admin', 'master'].includes(SESION.usuario.rol) || (META && META.mis_permisos && META.mis_permisos.admin_soporte))); }
 const SOP_CHIP_CLASE = { falla: 'sn_falla', modelo: 'sn_modelo_op' };
 const SOP_CB_ALTA = { falla: 'sn_fallas', modelo: 'sn_modelos', falla_especifica: 'sn_fallas_esp' };
 // Botones que se prenden/apagan (selección múltiple) para fallas y modelos del alta.
@@ -26414,7 +26414,7 @@ function _sopCbOpciones(cb) {
   const lst = cb.tipo === 'causa' ? ((SOP.catalogos || {}).causas || []) : (_sopListas()[cb.tipo] || []);
   return [...lst, ...cb.sel.filter(s => !lst.some(x => _sopCbNorm(x) === _sopCbNorm(s)))];
 }
-function _sopCbPuedeAgregar(tipo) { return ['modelo', 'causa'].includes(tipo) ? _sopEsAdmin() : true; }
+function _sopCbPuedeAgregar(tipo) { return _sopEsAdmin(); }  // solo Admin. Soporte agrega; los demás solo llenan
 function sopComboHtml(id, tipo, opts = {}) {
   SOP_CB[id] = { tipo, multi: !!opts.multi, sel: [...new Set((opts.sel || []).filter(Boolean))], deshabilitado: !!opts.deshabilitado, q: '' };
   return `<div class="sop-cb" id="cb_${id}">${_sopCbInterior(id)}</div>`;
@@ -29592,7 +29592,7 @@ function renderAccesosModulos(tabsHtml, usuarios) {
       <thead><tr>
         <th>Persona</th><th>Rol</th>
         <th class="col-check">Tickets${casillaTodoColumna('acceso_tickets')}</th><th class="col-check">Reparaciones${casillaTodoColumna('acceso_reparaciones')}</th><th class="col-check">Laboratorio${casillaTodoColumna('acceso_laboratorio')}</th><th class="col-check" title="Puede recibir de vuelta y entregar trabajos de Laboratorio en su sucursal">Recibir/Entregar Lab.${casillaTodoColumna('acceso_laboratorio_entrega')}</th><th class="col-check" title="Logística de reparaciones: revisión por calidad, listo para envío y entrega al chofer (ve todas las reparaciones)">Logística Rep.${casillaTodoColumna('acceso_logistica_reparaciones')}</th><th class="col-check" title="Ve el módulo de Proyectos (los suyos)">Proyectos${casillaTodoColumna('acceso_proyectos')}</th><th class="col-check" title="Crea y administra proyectos: fechas, horas, tareas y firmas (web y app)">Admin. Proyectos${casillaTodoColumna('admin_proyectos')}</th><th class="col-check" title="Checa entrada, comida y salida desde la app con selfie y ubicación (RH registra su foto en RH → Checador app)">Checador app${casillaTodoColumna('acceso_checador')}</th><th class="col-check">Entregas${casillaTodoColumna('acceso_entregas')}</th><th class="col-check">Precios${casillaTodoColumna('acceso_checador_precio')}</th><th class="col-check" title="Inventarios a puerta abierta en la app (contar con lote, ubicación, máximo y mínimo)">Inventarios${casillaTodoColumna('acceso_inventarios')}</th><th class="col-check">Equipos${casillaTodoColumna('acceso_equipos')}</th>
-        <th class="col-check">Compras${casillaTodoColumna('acceso_compras')}</th><th class="col-check">RH${casillaTodoColumna('acceso_rh')}</th><th class="col-check">Marketing${casillaTodoColumna('acceso_marketing')}</th><th class="col-check">CRM${casillaTodoColumna('acceso_crm')}</th><th class="col-check">🐭${casillaTodoColumna('acceso_asistente_ia')}</th><th class="col-check" title="Ver datos sensibles de empleados">Datos RH${casillaTodoColumna('acceso_datos_empleado_rh')}</th><th class="col-check" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad) — distinto de la columna 'Monitoreo' de más adelante, que es si a ESA persona se le vigila">Ver Monitoreo${casillaTodoColumna('acceso_monitoreo')}</th><th class="col-check">🛍️ Shopify${casillaTodoColumna('acceso_shopify')}</th><th class="col-check" title="Tomar/llamar turnos en su sucursal">🎫 Turnos${casillaTodoColumna('acceso_turnos')}</th>${META.modulo_soporte ? `<th class="col-check" title="Área de soporte técnico: crear y atender reportes">🛠️ Soporte${casillaTodoColumna('acceso_soporte')}</th>` : ''}
+        <th class="col-check">Compras${casillaTodoColumna('acceso_compras')}</th><th class="col-check">RH${casillaTodoColumna('acceso_rh')}</th><th class="col-check">Marketing${casillaTodoColumna('acceso_marketing')}</th><th class="col-check">CRM${casillaTodoColumna('acceso_crm')}</th><th class="col-check">🐭${casillaTodoColumna('acceso_asistente_ia')}</th><th class="col-check" title="Ver datos sensibles de empleados">Datos RH${casillaTodoColumna('acceso_datos_empleado_rh')}</th><th class="col-check" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad) — distinto de la columna 'Monitoreo' de más adelante, que es si a ESA persona se le vigila">Ver Monitoreo${casillaTodoColumna('acceso_monitoreo')}</th><th class="col-check">🛍️ Shopify${casillaTodoColumna('acceso_shopify')}</th><th class="col-check" title="Tomar/llamar turnos en su sucursal">🎫 Turnos${casillaTodoColumna('acceso_turnos')}</th>${META.modulo_soporte ? `<th class="col-check" title="Área de soporte técnico: crear y atender reportes">🛠️ Soporte${casillaTodoColumna('acceso_soporte')}</th><th class="col-check" title="Admin. Soporte: agrega y quita opciones de las listas (modelos, fallas, técnicos…). Sin esto solo llena reportes.">Admin. Soporte${casillaTodoColumna('admin_soporte')}</th>` : ''}
         <th class="col-check">Dashboard${casillaTodoColumna('acceso_dashboard')}</th><th class="col-check">Admin.${casillaTodoColumna('acceso_administracion')}</th><th class="col-check">Monitoreo${casillaTodoColumna('monitoreo_activo')}</th>
       </tr></thead>
       <tbody id="tbody_accesos">
@@ -29631,7 +29631,7 @@ function renderAccesosModulos(tabsHtml, usuarios) {
             <td class="col-check"><input type="checkbox" ${u.acceso_monitoreo ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_monitoreo', this)" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad de empleados)" data-campo="acceso_monitoreo" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_shopify ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_shopify', this)" title="Acceso al módulo de Shopify" data-campo="acceso_shopify" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_turnos ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_turnos', this)" title="Tomar/llamar turnos en su sucursal" data-campo="acceso_turnos" /></td>
-            ${META.modulo_soporte ? `<td class="col-check"><input type="checkbox" ${u.acceso_soporte ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_soporte', this)" title="Área de soporte técnico" data-campo="acceso_soporte" /></td>` : ''}
+            ${META.modulo_soporte ? `<td class="col-check"><input type="checkbox" ${u.acceso_soporte ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_soporte', this)" title="Área de soporte técnico" data-campo="acceso_soporte" /></td><td class="col-check"><input type="checkbox" ${u.admin_soporte ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'admin_soporte', this)" title="Admin. Soporte: agrega y quita opciones de las listas" data-campo="admin_soporte" /></td>` : ''}
             ${u.rol === 'admin' ? `
               <td class="col-check"><input type="checkbox" ${u.acceso_dashboard ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_dashboard', this)" data-campo="acceso_dashboard" /></td>
               <td class="col-check"><input type="checkbox" ${u.acceso_administracion ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_administracion', this)" data-campo="acceso_administracion" /></td>
@@ -32748,6 +32748,9 @@ async function abrirEditarUsuario(id) {
         </label>
         ${META.modulo_soporte ? `<label style="font-size:12px; display:flex; align-items:center; gap:6px;">
           <input type="checkbox" id="e_acceso_soporte" ${u.acceso_soporte ? 'checked' : ''} /> Área de 🛠️ Soporte técnico (crear y atender reportes)
+        </label>
+        <label style="font-size:12px; display:flex; align-items:center; gap:6px;">
+          <input type="checkbox" id="e_admin_soporte" ${u.admin_soporte ? 'checked' : ''} /> Admin. Soporte (agrega y quita modelos, fallas y demás opciones de las listas)
         </label>` : ''}
       </div>
       <div class="field"><label>Ventanilla/Caja fija para Turnos (opcional)</label><input id="e_ventanilla_turnos" value="${u.ventanilla_turnos ? escapeHtml(u.ventanilla_turnos) : ''}" placeholder="ej. Caja 1, Ventanilla 3" /></div>
@@ -32818,6 +32821,7 @@ async function guardarEdicionUsuario(id) {
     payload.acceso_shopify = document.getElementById('e_acceso_shopify').checked;
     payload.acceso_turnos = document.getElementById('e_acceso_turnos').checked;
     if (document.getElementById('e_acceso_soporte')) payload.acceso_soporte = document.getElementById('e_acceso_soporte').checked;
+    if (document.getElementById('e_admin_soporte')) payload.admin_soporte = document.getElementById('e_admin_soporte').checked;
     payload.ventanilla_turnos = document.getElementById('e_ventanilla_turnos').value.trim() || null;
   }
   if (rol === 'admin') {

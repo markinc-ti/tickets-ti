@@ -2728,6 +2728,9 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
             END IF;
         END $$;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS acceso_soporte BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Admin. Soporte (dic 2026): agrega/quita opciones de las listas de Soporte (modelos, fallas,
+        -- técnicos, tipos de cliente, depósitos, causas). Los demás del área solo llenan reportes.
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_soporte BOOLEAN NOT NULL DEFAULT FALSE;
         CREATE TABLE IF NOT EXISTS soporte_reportes (
             id SERIAL PRIMARY KEY,
             empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
@@ -4149,7 +4152,7 @@ def listar_usuarios(empresa_id):
                   u.restriccion_categoria, u.acceso_equipos, u.acceso_administracion, u.acceso_compras,
                   u.acceso_rh, u.acceso_dashboard, u.acceso_tickets, u.acceso_reparaciones, u.acceso_laboratorio, u.acceso_laboratorio_entrega, u.acceso_logistica_reparaciones, u.acceso_proyectos, u.admin_proyectos, u.acceso_checador, u.acceso_entregas,
                   u.acceso_checador_precio, u.acceso_marketing, u.acceso_crm, u.acceso_asistente_ia, u.acceso_datos_empleado_rh, u.acceso_monitoreo, u.acceso_shopify, u.monitoreo_activo,
-                  u.acceso_turnos, u.ventanilla_turnos, u.acceso_soporte, u.acceso_inventarios,
+                  u.acceso_turnos, u.ventanilla_turnos, u.acceso_soporte, u.admin_soporte, u.acceso_inventarios,
                   (SELECT MAX(fecha_aceptacion) FROM consentimientos_monitoreo c WHERE c.usuario_id = u.id) AS monitoreo_aceptado_en,
                   u.numero_empleado, u.sucursal_id, s.nombre AS sucursal_nombre,
                   u.rfc, u.curp, u.numero_licencia, u.tipo_licencia, u.vigencia_licencia,
@@ -4212,7 +4215,7 @@ def obtener_permisos_usuario(usuario_id):
         """SELECT restriccion_categoria, acceso_equipos, acceso_administracion, acceso_compras, acceso_rh,
                   acceso_dashboard, acceso_tickets, acceso_reparaciones, acceso_laboratorio, acceso_laboratorio_entrega, acceso_logistica_reparaciones, acceso_proyectos, admin_proyectos, acceso_checador, acceso_entregas, acceso_checador_precio,
                   acceso_marketing, acceso_crm, acceso_asistente_ia, acceso_datos_empleado_rh, acceso_monitoreo, acceso_shopify, monitoreo_activo,
-                  acceso_turnos, ventanilla_turnos, ver_mi_asistencia, acceso_soporte, acceso_inventarios
+                  acceso_turnos, ventanilla_turnos, ver_mi_asistencia, acceso_soporte, admin_soporte, acceso_inventarios
            FROM users WHERE id = %s""",
         (usuario_id,),
     )
@@ -4722,7 +4725,7 @@ def actualizar_usuario(usuario_id, nombre_completo=None, rol=None, telefono_what
                         acceso_logistica_reparaciones=None, acceso_proyectos=None, admin_proyectos=None, acceso_checador=None,
                         acceso_checador_precio=None, acceso_marketing=None, acceso_crm=None, acceso_asistente_ia=None, acceso_inventarios=None,
                         acceso_datos_empleado_rh=None, acceso_monitoreo=None, acceso_shopify=None, acceso_turnos=None,
-                        acceso_soporte=None,
+                        acceso_soporte=None, admin_soporte=None,
                         monitoreo_activo=None,
                         sucursal_id="__sin_cambio__", numero_empleado="__sin_cambio__",
                         rfc="__sin_cambio__", curp="__sin_cambio__", numero_licencia="__sin_cambio__",
@@ -4793,6 +4796,8 @@ def actualizar_usuario(usuario_id, nombre_completo=None, rol=None, telefono_what
         campos.append("acceso_turnos = %s"); valores.append(acceso_turnos)
     if acceso_soporte is not None:
         campos.append("acceso_soporte = %s"); valores.append(acceso_soporte)
+    if admin_soporte is not None:
+        campos.append("admin_soporte = %s"); valores.append(admin_soporte)
     if ventanilla_turnos != "__sin_cambio__":  # permite mandar None explícito para quitarla
         campos.append("ventanilla_turnos = %s"); valores.append(ventanilla_turnos)
     if monitoreo_activo is not None:
