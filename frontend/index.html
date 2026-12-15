@@ -2184,6 +2184,9 @@ function cerrarSesion() {
   document.getElementById('checadorPrecioScreen').style.display = 'none';
   document.getElementById('menuScreen').style.display = 'none';
   document.getElementById('dashboardScreen').style.display = 'none';
+  // Y cualquier otra pantalla de módulo (Soporte, Turnos…): al cambiar de usuario se quedaban
+  // abiertas debajo del menú de la sesión nueva y la pantalla se veía duplicada.
+  document.querySelectorAll('[id$="Screen"]').forEach(el => { if (el.id !== 'loginScreen') el.style.display = 'none'; });
   cerrarModal();
 
   // Limpia todo el estado en memoria de la sesión anterior, para que
@@ -2234,6 +2237,8 @@ async function iniciarApp() {
   document.getElementById('checadorPrecioScreen').style.display = 'none';
   document.getElementById('menuScreen').style.display = 'none';
   document.getElementById('dashboardScreen').style.display = 'none';
+  // Cualquier otra pantalla de módulo que se haya quedado abierta (Soporte, Turnos…).
+  document.querySelectorAll('[id$="Screen"]').forEach(el => { if (el.id !== 'loginScreen') el.style.display = 'none'; });
   reiniciarTimerInactividad();
 
   if (SESION.usuario.rol === 'superadmin') {
