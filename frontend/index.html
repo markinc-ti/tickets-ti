@@ -26212,6 +26212,7 @@ const sopChip = (e) => { const [t, c] = SOP_ESTADOS[e] || [e, '#888']; return `<
 const sopTipo = (t) => t === 'garantia' ? '<span style="font-size:11px; font-weight:800; color:#0E4C92;">🛡️ GARANTÍA</span>'
   : t === 'asesoria' ? '<span style="font-size:11px; font-weight:800; color:#8E6BD1;">💬 ASESORÍA</span>'
   : t === 'otro' ? '<span style="font-size:11px; font-weight:800; color:#777;">• OTRO</span>'
+  : (t && t !== 'mantenimiento') ? `<span style="font-size:11px; font-weight:800; color:#B5651D;">🔹 ${escapeHtml(String(t).toUpperCase())}</span>`
   : '<span style="font-size:11px; font-weight:800; color:#2E7D4F;">🛠️ MANTENIMIENTO</span>';
 const sopLiga = (r) => `${window.location.origin}/soporte/${r.token}`;
 
@@ -26559,7 +26560,7 @@ function sopAgregarALista(tipo, destino) {
 // queda como etiquetas con ✕. El + agrega una opción nueva (y la deja elegida); el − (solo administrador) quita opciones
 // de la lista (los reportes que ya la tenían la conservan).
 const SOP_CB = {};
-const SOP_CB_NOMBRE = { tipo_cliente: 'tipo de cliente', tecnico: 'técnico', deposito: 'depósito dental', modelo: 'modelo',
+const SOP_CB_NOMBRE = { servicio: 'tipo de servicio', tipo_cliente: 'tipo de cliente', tecnico: 'técnico', deposito: 'depósito dental', modelo: 'modelo',
   falla: 'falla general', falla_especifica: 'falla específica', causa: 'problema' };
 function _sopCbNorm(s) { return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim(); }
 function _sopCbOpciones(cb) {
@@ -26730,6 +26731,69 @@ function sopCbQuitarVentana(id) {
   pintar();
 }
 
+// ---- 2. Tipo de servicio: Mantenimiento y Garantía (fijos) + los que agregue Admin. Soporte con + (15 dic 2026) ----
+function _sopTiposServicioHtml(sel) {
+  const tipos = [['mantenimiento', '🛠️ Mantenimiento'], ['garantia', '🛡️ Garantía'],
+                 ...(_sopListas().servicio || []).map(x => [x, '🔹 ' + escapeHtml(x)])];
+  return `<div style="display:flex; gap:10px; margin:6px 0 4px; flex-wrap:wrap; align-items:stretch;">
+    ${tipos.map(([v, t]) => `<label class="cv-caja" style="flex:1; min-width:150px; cursor:pointer; display:flex; gap:8px; align-items:center;"><input style="width:auto;" type="radio" name="sn_tipo" value="${escapeHtml(v)}" ${v === sel ? 'checked' : ''} /> <b>${t}</b></label>`).join('')}
+    ${_sopEsAdmin() ? `<button type="button" class="secondary" style="padding:6px 14px; font-size:18px;" title="Agregar tipo de servicio" onclick="sopServicioMas()">+</button>
+      <button type="button" class="secondary" style="padding:6px 14px; font-size:18px;" title="Quitar tipos de servicio" onclick="sopServicioMenos()">−</button>` : ''}
+  </div>`;
+}
+function _sopRepintarTipos(sel) {
+  const caja = document.getElementById('sn_tipos'); if (!caja) return;
+  const actual = sel !== undefined ? sel : ((document.querySelector('input[name="sn_tipo"]:checked') || {}).value || '');
+  caja.innerHTML = _sopTiposServicioHtml(actual);
+}
+function sopServicioMas() {
+  const capa = _sopCbCapa(`<h3 style="margin:0 0 8px;">➕ Nuevo tipo de servicio</h3>
+    <input id="sop_mini_txt" placeholder="Ej. Instalación, Capacitación…" maxlength="60" />
+    <div id="sop_mini_err" class="error-msg"></div>
+    <div style="display:flex; gap:8px; margin-top:10px;"><button class="secondary" style="flex:1;" id="sop_mini_no">Cancelar</button>
+      <button class="primary" style="flex:1;" id="sop_mini_ok">Agregar</button></div>`);
+  const txt = document.getElementById('sop_mini_txt');
+  const guardar = async () => {
+    const nombre = txt.value.trim();
+    if (nombre.length < 2) { document.getElementById('sop_mini_err').textContent = 'Escribe el nombre.'; return; }
+    if (['mantenimiento', 'garantia', 'garantía'].includes(nombre.toLowerCase())) { document.getElementById('sop_mini_err').textContent = 'Ese ya existe.'; return; }
+    try {
+      const r = await api('/api/soporte/catalogos', { method: 'POST', body: JSON.stringify({ tipo: 'servicio', nombre }) });
+      _sopCbUsarListas(r);
+      capa.remove();
+      _sopRepintarTipos(r.nombre || nombre);
+    } catch (e) { document.getElementById('sop_mini_err').textContent = e.message; }
+  };
+  document.getElementById('sop_mini_ok').onclick = guardar;
+  document.getElementById('sop_mini_no').onclick = () => capa.remove();
+  txt.addEventListener('keydown', (e) => { if (e.key === 'Enter') guardar(); });
+  txt.focus();
+}
+function sopServicioMenos() {
+  let capa;
+  const pintar = (msg) => {
+    const lst = _sopListas().servicio || [];
+    const html = `<h3 style="margin:0 0 4px;">➖ Quitar tipos de servicio</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">Mantenimiento y Garantía son fijos. Quitar uno solo lo saca de la lista; los reportes que ya lo tenían lo conservan.</p>
+      ${lst.map(c => `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 0; border-bottom:1px dashed var(--line);">
+        <span style="font-size:13px;">${escapeHtml(c)}</span>
+        <button class="secondary" style="font-size:11px; padding:3px 10px; color:#D8192F;" data-q="${escapeHtml(c)}">− Quitar</button></div>`).join('') || '<p style="font-size:12px; color:var(--muted);">No hay tipos agregados.</p>'}
+      <div class="error-msg">${msg ? escapeHtml(msg) : ''}</div>
+      <button class="secondary" style="width:100%; margin-top:10px;" id="sop_quitar_ok">Listo</button>`;
+    if (!capa) capa = _sopCbCapa(html); else capa.firstElementChild.innerHTML = html;
+    capa.querySelectorAll('[data-q]').forEach(b => b.onclick = async () => {
+      if (!confirm(`¿Quitar "${b.dataset.q}" de la lista?`)) return;
+      try {
+        _sopCbUsarListas(await api(`/api/soporte/catalogos?tipo=servicio&nombre=${encodeURIComponent(b.dataset.q)}`, { method: 'DELETE' }));
+        _sopRepintarTipos();
+        pintar();
+      } catch (e) { pintar(e.message); }
+    });
+    document.getElementById('sop_quitar_ok').onclick = () => capa.remove();
+  };
+  pintar();
+}
+
 let SOP_NUEVO = { fotoSerie: null };
 async function abrirNuevoSoporte() {
   if (!SOP.catalogos || !SOP.catalogos.listas) { try { SOP.catalogos = await api('/api/soporte?estado=abiertos'); } catch (e) { SOP.catalogos = SOP.catalogos || {}; } }
@@ -26751,10 +26815,7 @@ async function abrirNuevoSoporte() {
     <label style="font-size:12px; display:inline-flex; gap:6px; align-items:center; margin-top:4px;"><input type="checkbox" id="sn_sinserie" style="width:auto;" onchange="document.getElementById('sn_serie').disabled = this.checked" /> No tiene / no se lee la serie</label>
     <div id="sn_serie_info" style="font-size:12px; margin-top:4px;"></div>
     ${et('2. Tipo de servicio *')}
-    <div style="display:flex; gap:10px; margin:6px 0 4px;">
-      <label class="cv-caja" style="flex:1; cursor:pointer; display:flex; gap:8px; align-items:center;"><input style="width:auto;" type="radio" name="sn_tipo" value="mantenimiento" /> <b>🛠️ Mantenimiento</b></label>
-      <label class="cv-caja" style="flex:1; cursor:pointer; display:flex; gap:8px; align-items:center;"><input style="width:auto;" type="radio" name="sn_tipo" value="garantia" /> <b>🛡️ Garantía</b></label>
-    </div>
+    <div id="sn_tipos">${_sopTiposServicioHtml('')}</div>
     ${et('3. Datos del cliente (todo es obligatorio, menos el correo)')}
     <div class="row-2">
       <div class="field"><label>Tipo de cliente *</label>${_sopSelectMas('sn_ctipo', 'tipo_cliente', '')}</div>
@@ -27644,7 +27705,7 @@ function whatsappSoporte(cual) {
   const r = SOP.actual;
   const empresa = META.empresa_nombre || '';
   const texto = cual === 'orden'
-    ? `Hola ${r.cliente_nombre}, te saluda Soporte Técnico de ${empresa}. Generamos tu orden de servicio ${r.folio_txt} (${r.tipo_servicio === 'garantia' ? 'garantía' : 'mantenimiento'}${r.numero_serie ? ', serie ' + r.numero_serie : ''}). Por favor revísala y fírmala aquí desde tu celular: ${sopLiga(r)}`
+    ? `Hola ${r.cliente_nombre}, te saluda Soporte Técnico de ${empresa}. Generamos tu orden de servicio ${r.folio_txt} (${r.tipo_servicio === 'garantia' ? 'garantía' : r.tipo_servicio === 'mantenimiento' ? 'mantenimiento' : String(r.tipo_servicio || '').toLowerCase()}${r.numero_serie ? ', serie ' + r.numero_serie : ''}). Por favor revísala y fírmala aquí desde tu celular: ${sopLiga(r)}`
     : `Hola ${r.cliente_nombre}, ya tenemos el diagnóstico de tu equipo (orden ${r.folio_txt}). Aquí puedes ver el diagnóstico, qué se le va a hacer y ${((r.seguimiento || {}).atencion || 'envio') === 'visita' ? 'los datos de la visita' : 'el envío'}: ${sopLiga(r)}`;
   const tel = _telWhatsApp(r.cliente_telefono);
   window.open(`https://wa.me/${tel}?text=${encodeURIComponent(texto)}`, '_blank');

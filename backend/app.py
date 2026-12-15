@@ -19333,7 +19333,7 @@ def _limpiar_seguimiento(sg):
     }
 
 
-def _limpiar_soporte(datos: dict):
+def _limpiar_soporte(datos: dict, empresa_id=None):
     for k, v in list(datos.items()):
         if isinstance(v, str):
             datos[k] = v.strip() or None
@@ -19346,7 +19346,12 @@ def _limpiar_soporte(datos: dict):
                     vistas.add(f.lower()); fallas.append(f)
             datos[campo] = fallas
     if "tipo_servicio" in datos and datos["tipo_servicio"] not in db.TIPOS_SERVICIO_SOPORTE:
-        raise HTTPException(status_code=400, detail="Elige el tipo de servicio: mantenimiento, garantía, asesoría u otro.")
+        # Tipos de servicio que agregó la empresa con el + (se guardan con su nombre).
+        extras = _tipos_servicio_extra(empresa_id) if empresa_id else []
+        extra = next((x for x in extras if x.lower() == str(datos["tipo_servicio"] or "").strip().lower()), None)
+        if not extra:
+            raise HTTPException(status_code=400, detail="Elige el tipo de servicio de la lista.")
+        datos["tipo_servicio"] = extra
     if "refacciones" in datos and datos["refacciones"] is not None:
         limpias = []
         for x in datos["refacciones"][:100]:
@@ -19396,17 +19401,25 @@ def _limpiar_soporte(datos: dict):
     return datos
 
 
+def _tipos_servicio_extra(empresa_id):
+    return db.listar_catalogos_soporte(empresa_id).get("servicio", [])
+
+
+def _tipos_servicio_todos(empresa_id):
+    return {**db.TIPOS_SERVICIO_SOPORTE, **{x: x for x in _tipos_servicio_extra(empresa_id)}}
+
+
 @app.get("/api/soporte")
 def api_soporte_lista(estado: Optional[str] = None, q: Optional[str] = None, desde: Optional[str] = None,
                       hasta: Optional[str] = None, tipo: Optional[str] = None, usuario: dict = Depends(requiere_acceso_soporte)):
     reportes = db.listar_soporte(usuario["empresa_id"], estado or None, (q or "").strip() or None,
                                  desde=(desde or "").strip() or None, hasta=(hasta or "").strip() or None,
-                                 tipo=tipo if tipo in db.TIPOS_SERVICIO_SOPORTE else None)
+                                 tipo=tipo if (tipo in db.TIPOS_SERVICIO_SOPORTE or tipo in _tipos_servicio_extra(usuario["empresa_id"])) else None)
     for r in reportes:
         r["folio_txt"] = soporte_pdf.folio_txt(r)
         r["estado_nombre"] = db.ESTADOS_SOPORTE.get(r["estado"], r["estado"])
         r["costo_total"] = (r.pop("interno", None) or {}).get("costo_total")
-    return {"reportes": reportes, "estados": db.ESTADOS_SOPORTE, "tipos": db.TIPOS_SERVICIO_SOPORTE,
+    return {"reportes": reportes, "estados": db.ESTADOS_SOPORTE, "tipos": _tipos_servicio_todos(usuario["empresa_id"]),
             "causas": db.causas_soporte(usuario["empresa_id"]), "tipos_paqueteria": TIPOS_PAQUETERIA_SOPORTE,
             "paqueterias": PAQUETERIAS_SOPORTE, "sugerencias": db.sugerencias_soporte(usuario["empresa_id"]),
             "listas": db.listar_catalogos_soporte(usuario["empresa_id"]), "veredictos": VEREDICTOS_SOPORTE, "marcas": MARCAS_SOPORTE}
@@ -19832,7 +19845,7 @@ def api_geo_cp(cp: str):
 
 @app.post("/api/soporte")
 def api_soporte_crear(payload: SoporteIn, usuario: dict = Depends(requiere_acceso_soporte)):
-    datos = _limpiar_soporte(payload.model_dump(exclude_unset=True))
+    datos = _limpiar_soporte(payload.model_dump(exclude_unset=True), usuario["empresa_id"])
     if not datos.get("tipo_servicio"):
         raise HTTPException(status_code=400, detail="Elige el tipo de servicio: mantenimiento o garantía.")
     if not datos.get("numero_serie"):
@@ -19860,7 +19873,7 @@ def api_soporte_editar(reporte_id: int, payload: SoporteIn, usuario: dict = Depe
     _soporte_bloqueado(r)
     if r["estado"] in ("cerrado", "cancelado"):
         raise HTTPException(status_code=400, detail="El reporte está cerrado. Reábrelo para cambiarlo.")
-    datos = _limpiar_soporte(payload.model_dump(exclude_unset=True))
+    datos = _limpiar_soporte(payload.model_dump(exclude_unset=True), usuario["empresa_id"])
     # Los datos de la orden no se mueven una vez creada: si vienen iguales se ignoran; si cambian, se rechaza.
     for k in CAMPOS_ORDEN_SOPORTE:
         if k in datos:

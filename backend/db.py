@@ -17424,11 +17424,13 @@ def borrar_evidencia_soporte(reporte_id, evidencia_id):
 
 # Listas de Soporte que se arman con el botón +. Las de base salen aunque nadie haya agregado nada.
 CATALOGOS_SOPORTE = {"tipo_cliente": "Tipo de cliente", "tecnico": "Técnico que instaló", "deposito": "Depósito dental",
-                     "falla": "Falla general", "falla_especifica": "Falla específica", "modelo": "Modelo"}
+                     "falla": "Falla general", "falla_especifica": "Falla específica", "modelo": "Modelo",
+                     # Tipos de servicio extra (además de Mantenimiento y Garantía, que son fijos): 15 dic 2026.
+                     "servicio": "Tipo de servicio"}
 # Tipos de cliente de siempre: se guardan una vez como opciones normales para que el administrador también las pueda quitar.
 TIPOS_CLIENTE_SOPORTE_INICIALES = ["Doctor / consultorio", "Clínica", "Escuela / universidad", "Hospital / gobierno", "Depósito dental"]
 CATALOGOS_SOPORTE_BASE = {
-    "tipo_cliente": [], "falla_especifica": [],
+    "tipo_cliente": [], "falla_especifica": [], "servicio": [],
     "tecnico": [], "deposito": [],
     # Fallas: empiezan en cero (pedido de Soporte, 9 dic 2026) y se van creando con el botón +.
     "falla": [],
