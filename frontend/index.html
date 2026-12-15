@@ -2047,11 +2047,11 @@ async function imprimirReciboNomina(url, btn) {
   finally { if (btn) { btn.disabled = false; btn.textContent = original; } }
 }
 
-async function descargarReciboNomina(url, tipo, btn) {
+async function descargarReciboNomina(ruta, tipo, btn) {
   const original = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '…'; }
   try {
-    const r = await fetch(url, { headers: headers(false) });
+    const r = await fetch(ruta, { headers: headers(false) });
     if (!r.ok) { let m = 'No se pudo obtener el recibo.'; try { m = (await r.json()).detail || m; } catch (_) {} throw new Error(m); }
     const disp = r.headers.get('Content-Disposition') || '';
     const nombre = (disp.match(/filename="([^"]+)"/) || [])[1] || `recibo.${tipo}`;
