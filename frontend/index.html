@@ -15342,7 +15342,8 @@ function dibujarAusenciasRH() {
           <button class="primary" onclick="_ausExcelMes(this)">📥 Excel del mes</button>
           <button class="secondary" onclick="abrirExcelAusenciasUI('dia')">📥 De un día</button>
           <button class="secondary" onclick="abrirExcelAusenciasUI('periodo')">📥 De un periodo</button>
-          <button class="secondary" title="Faltas que quitaste y personas que no checan" onclick="abrirQuitadasAusenciasUI()">🧹 Quitadas</button>
+          <button class="secondary" title="RH justifica a mano las faltas de alguien (incapacidad, accidente, permiso…)" onclick="justificarFaltasUI()">✅ Justificar faltas</button>
+          <button class="secondary" title="Faltas justificadas, personas que no checan y practicantes" onclick="abrirQuitadasAusenciasUI()">🧹 Justificadas</button>
         </div>
       </div>
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
@@ -15488,7 +15489,8 @@ function abrirDetalleDiaAusenciasRH(fecha) {
           ${e.detalle ? `<div style="font-size:12px; margin-top:4px;">${escapeHtml(e.detalle)}</div>` : ''}
           ${_ausCategoria(e) === 'falta' && e.usuario_id ? `
             <div style="display:flex; gap:6px; margin-top:6px; flex-wrap:wrap;">
-              <button class="secondary" style="padding:4px 10px; font-size:11px;" onclick="quitarFaltaUI(${eventos.indexOf(e)})">🧹 Quitar falta</button>
+              <button class="secondary" style="padding:4px 10px; font-size:11px;" onclick="quitarFaltaUI(${eventos.indexOf(e)})">✅ Justificar</button>
+              <button class="secondary" style="padding:4px 10px; font-size:11px;" title="Viene cuando puede y no se le paga: nunca le salen faltas ni retardos" onclick="practicanteUI(${eventos.indexOf(e)})">🎓 Practicante</button>
               <button class="secondary" style="padding:4px 10px; font-size:11px;" onclick="noChecaUI(${eventos.indexOf(e)})">🚫 No checa (quitar de asistencia)</button>
             </div>` : ''}
         </div>
@@ -15504,42 +15506,113 @@ function _ausRefrescar() {
   if (document.getElementById('ausGrid')) { _ausPintar(); _ausCargarChecador(); }
 }
 
+// ---- Justificar faltas (RH, a mano y rápido): incapacidad, accidente, permiso… con documento opcional ----
+const TIPOS_JUSTIFICACION = ['Incapacidad (IMSS)', 'Accidente / enfermedad', 'Permiso', 'Asunto familiar', 'Sí vino (error del checador)', 'Otro'];
+let JF = { personas: null, doc: null };
+
 function quitarFaltaUI(idx) {
   const e = ((window.__AUS_DIA || {}).eventos || [])[idx];
   if (!e) return;
-  const fecha = window.__AUS_DIA.fecha;
-  document.getElementById('modalContent').innerHTML = `
-    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
-    <h2>🧹 Quitar falta</h2>
-    <p style="font-size:13px;"><b>${escapeHtml(e.persona || '')}</b></p>
-    <p style="font-size:12px; color:var(--muted);">La falta deja de contar en asistencia, el calendario, el Excel y la nómina; queda como justificada con el motivo. Se puede regresar en 🧹 Quitadas.</p>
-    <div style="display:flex; gap:10px;">
-      <div class="field" style="flex:1;"><label>Desde</label><input type="date" id="qfDesde" value="${fecha}"></div>
-      <div class="field" style="flex:1;"><label>Hasta</label><input type="date" id="qfHasta" value="${fecha}"></div>
-    </div>
-    <div class="field"><label>Motivo</label>
-      <input type="text" id="qfMotivo" maxlength="300" placeholder="Ej. Sí vino, el checador no la registró · Trabajó en otra sucursal">
-    </div>
-    <div id="qfError" class="error-msg"></div>
-    <button class="primary" style="width:100%; margin-top:10px; padding:10px;" onclick="_guardarQuitarFalta(this, ${e.usuario_id})">Quitar falta</button>
-  `;
-  abrirModal();
-  setTimeout(() => { const m = document.getElementById('qfMotivo'); if (m) m.focus(); }, 50);
+  justificarFaltasUI(e.usuario_id, window.__AUS_DIA.fecha, e.persona);
 }
 
-async function _guardarQuitarFalta(btn, usuarioId) {
+async function justificarFaltasUI(usuarioId = null, fecha = null, nombre = '') {
+  const hoy = new Date().toISOString().slice(0, 10);
+  JF.doc = null;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>✅ Justificar faltas</h2>
+    <p style="font-size:12px; color:var(--muted);">Para cuando la persona no pudo pedirlo en la app (ej. tuvo un accidente y avisó su familia con el documento del IMSS).
+      Las faltas de esos días quedan <b>justificadas</b> en asistencia, calendario, Excel y nómina, y en el calendario salen como ✅ con el tipo. Se puede regresar en 🧹 Justificadas.</p>
+    <div class="field"><label>Persona</label>
+      ${usuarioId ? `<div style="font-weight:700;">${escapeHtml(nombre || '')}</div><input type="hidden" id="jfPersona" value="${usuarioId}">`
+        : `<input id="jfBuscar" placeholder="Buscar por nombre o No…" oninput="_jfFiltrar()" autocomplete="off">
+           <select id="jfPersona" size="6" style="margin-top:6px;"><option value="">Cargando…</option></select>`}
+    </div>
+    <div style="display:flex; gap:10px;">
+      <div class="field" style="flex:1;"><label>Desde</label><input type="date" id="qfDesde" value="${fecha || hoy}"></div>
+      <div class="field" style="flex:1;"><label>Hasta</label><input type="date" id="qfHasta" value="${fecha || hoy}"></div>
+    </div>
+    <div class="field"><label>Tipo</label>
+      <select id="jfTipo">${TIPOS_JUSTIFICACION.map(t => `<option>${t}</option>`).join('')}</select></div>
+    <div class="field"><label>Motivo / nota</label>
+      <input type="text" id="qfMotivo" maxlength="300" placeholder="Ej. Accidente, reposo por indicación del IMSS · avisó su hermana"></div>
+    <div class="field"><label>Documento (opcional: foto o PDF del IMSS, receta…)</label>
+      <input type="file" id="jfDoc" accept="image/*,application/pdf" onchange="_jfLeerDoc(this)">
+      <div id="jfDocInfo" style="font-size:11px; color:var(--muted); margin-top:4px;"></div></div>
+    <div id="qfError" class="error-msg"></div>
+    <button class="primary" style="width:100%; margin-top:10px; padding:10px;" onclick="_guardarQuitarFalta(this)">✅ Justificar</button>
+  `;
+  abrirModal();
+  if (!usuarioId) {
+    try { JF.personas = JF.personas || await api('/api/rh/asistencia/usuarios-ligables'); } catch (e) { JF.personas = []; }
+    _jfFiltrar();
+    setTimeout(() => { const b = document.getElementById('jfBuscar'); if (b) b.focus(); }, 50);
+  } else setTimeout(() => { const m = document.getElementById('qfMotivo'); if (m) m.focus(); }, 50);
+}
+
+function _jfFiltrar() {
+  const sel = document.getElementById('jfPersona'); if (!sel || sel.type === 'hidden') return;
+  const q = (document.getElementById('jfBuscar').value || '').trim().toLowerCase();
+  const lista = (JF.personas || []).filter(p => !q || `${p.nombre} ${p.numero_empleado || ''} ${p.sucursal || ''}`.toLowerCase().includes(q)).slice(0, 200);
+  sel.innerHTML = lista.map(p => `<option value="${p.id}">${escapeHtml(p.nombre)}${p.numero_empleado ? ' · No. ' + escapeHtml(p.numero_empleado) : ''}${p.sucursal ? ' · ' + escapeHtml(p.sucursal) : ''}</option>`).join('')
+    || '<option value="">— nadie con ese nombre —</option>';
+  if (lista.length === 1) sel.value = String(lista[0].id);
+}
+
+function _jfLeerDoc(inp) {
+  const f = inp.files && inp.files[0];
+  JF.doc = null;
+  const info = document.getElementById('jfDocInfo');
+  if (!f) { info.textContent = ''; return; }
+  if (f.size > 8 * 1024 * 1024) { info.textContent = '⚠️ Pesa más de 8 MB.'; inp.value = ''; return; }
+  const r = new FileReader();
+  r.onload = () => { JF.doc = { base64: r.result, nombre: f.name }; info.textContent = `📎 ${f.name} (${Math.round(f.size / 1024)} KB)`; };
+  r.readAsDataURL(f);
+}
+
+async function _guardarQuitarFalta(btn) {
+  const usuarioId = Number(document.getElementById('jfPersona').value || 0);
   const desde = document.getElementById('qfDesde').value, hasta = document.getElementById('qfHasta').value;
-  const motivo = document.getElementById('qfMotivo').value.trim();
-  if (!desde) return document.getElementById('qfError').textContent = 'Elige la fecha.';
-  if (motivo.length < 3) return document.getElementById('qfError').textContent = 'Escribe el motivo.';
+  const tipo = document.getElementById('jfTipo').value;
+  const motivo = document.getElementById('qfMotivo').value.trim() || tipo;
+  const err = (m) => { document.getElementById('qfError').textContent = m; };
+  if (!usuarioId) return err('Elige a la persona.');
+  if (!desde) return err('Elige la fecha.');
+  if (hasta && hasta < desde) return err('"Hasta" no puede ser antes de "Desde".');
   await conBloqueoDeBoton(btn, async () => {
     try {
-      await api('/api/rh/asistencia/quitar-falta', { method: 'POST', body: JSON.stringify({ usuario_id: usuarioId, desde, hasta: hasta || desde, motivo }) });
+      await api('/api/rh/asistencia/quitar-falta', { method: 'POST', body: JSON.stringify({ usuario_id: usuarioId, desde, hasta: hasta || desde,
+        motivo, tipo, documento_base64: JF.doc ? JF.doc.base64 : null, documento_nombre: JF.doc ? JF.doc.nombre : null }) });
       cerrarModal();
-      mostrarExito('Falta quitada: ya no cuenta.');
+      mostrarExito('Listo: faltas justificadas.');
       _ausRefrescar();
-    } catch (err) { document.getElementById('qfError').textContent = err.message; }
+    } catch (e) { err(e.message); }
   });
+}
+
+async function practicanteUI(idx) {
+  const e = ((window.__AUS_DIA || {}).eventos || [])[idx];
+  if (!e) return;
+  const nota = prompt(`${e.persona || ''} quedará como 🎓 PRACTICANTE: se guardan sus checadas (para saber cuándo vino), pero nunca le salen faltas ni retardos.\nSe puede regresar en 🧹 Justificadas.\n\nNota (opcional):`, 'Practicante');
+  if (nota === null) return;
+  try {
+    await api(`/api/rh/asistencia/practicante/${e.usuario_id}`, { method: 'POST', body: JSON.stringify({ practicante: true, nota: nota.trim() || null }) });
+    cerrarModal();
+    mostrarExito('Listo: quedó como practicante.');
+    _ausRefrescar();
+  } catch (err) { alert(err.message); }
+}
+
+async function _quitarPracticante(id, btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try { await api(`/api/rh/asistencia/practicante/${id}`, { method: 'POST', body: JSON.stringify({ practicante: false }) }); _ausRefrescar(); await abrirQuitadasAusenciasUI(); }
+    catch (e) { alert(e.message); }
+  });
+}
+
+function _verDocumentoFalta(id, btn) {
+  return descargarReciboNomina(`/api/rh/asistencia/quitadas/${id}/documento`, 'pdf', btn);
 }
 
 async function noChecaUI(idx) {
@@ -15560,12 +15633,13 @@ async function abrirQuitadasAusenciasUI() {
   try { d = await api('/api/rh/asistencia/quitadas'); } catch (e) { return alert(e.message); }
   document.getElementById('modalContent').innerHTML = `
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
-    <h2>🧹 Quitadas</h2>
-    <h3 style="font-size:13px; margin:12px 0 4px;">Faltas que no cuentan (${d.faltas.length})</h3>
-    ${d.faltas.length ? `<table class="users"><thead><tr><th>Persona</th><th>Fechas</th><th>Motivo</th><th>Quién</th><th></th></tr></thead><tbody>
+    <h2>🧹 Justificadas</h2>
+    <h3 style="font-size:13px; margin:12px 0 4px;">Faltas justificadas por RH (${d.faltas.length})</h3>
+    ${d.faltas.length ? `<table class="users"><thead><tr><th>Persona</th><th>Fechas</th><th>Tipo y motivo</th><th>Quién</th><th></th></tr></thead><tbody>
       ${d.faltas.map(q => `<tr><td>${escapeHtml(q.usuario_nombre || '')}</td>
         <td>${q.fecha_desde}${q.fecha_hasta !== q.fecha_desde ? ' al ' + q.fecha_hasta : ''}</td>
-        <td>${escapeHtml(q.motivo || '')}</td>
+        <td>${q.tipo ? `<b>${escapeHtml(q.tipo)}</b><br>` : ''}${escapeHtml(q.motivo || '')}
+          ${q.tiene_documento ? `<div><button class="secondary" style="padding:2px 8px; font-size:11px; margin-top:4px;" onclick="_verDocumentoFalta(${q.id}, this)">📎 Ver documento</button></div>` : ''}</td>
         <td style="font-size:11px; color:var(--muted);">${escapeHtml(q.creado_por_nombre || '')}<br>${String(q.creado_en || '').slice(0, 10)}</td>
         <td><button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="_regresarFalta(${q.id}, this)">Regresar</button></td></tr>`).join('')}
     </tbody></table>` : '<p style="font-size:12px; color:var(--muted);">No has quitado faltas.</p>'}
@@ -15575,6 +15649,13 @@ async function abrirQuitadasAusenciasUI() {
         <td>${escapeHtml(p.sin_asistencia_motivo || '—')}</td>
         <td><button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="_regresarPersonaAsistencia(${p.id}, this)">Regresar a asistencia</button></td></tr>`).join('')}
     </tbody></table>` : '<p style="font-size:12px; color:var(--muted);">Todas las personas con número de empleado salen en asistencia.</p>'}
+    <h3 style="font-size:13px; margin:16px 0 4px;">🎓 Practicantes (${(d.practicantes || []).length})</h3>
+    <p style="font-size:11px; color:var(--muted); margin:0 0 6px;">Se guardan sus checadas, pero nunca les salen faltas ni retardos.</p>
+    ${(d.practicantes || []).length ? `<table class="users"><thead><tr><th>Persona</th><th>No.</th><th>Nota</th><th></th></tr></thead><tbody>
+      ${d.practicantes.map(p => `<tr><td>${escapeHtml(p.nombre_completo || '')}</td><td>${escapeHtml(p.numero_empleado || '')}</td>
+        <td>${escapeHtml(p.practicante_nota || '—')}</td>
+        <td><button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="_quitarPracticante(${p.id}, this)">Ya no es practicante</button></td></tr>`).join('')}
+    </tbody></table>` : '<p style="font-size:12px; color:var(--muted);">No hay practicantes.</p>'}
   `;
   abrirModal();
 }

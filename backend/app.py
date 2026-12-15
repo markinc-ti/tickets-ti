@@ -7391,6 +7391,12 @@ def _eventos_checador(empresa_id, desde, hasta):
                 "numero_empleado": e.get("numero_empleado"), "sucursal": e.get("sucursal")}
         for dia in e.get("dias") or []:
             est = dia.get("estatus")
+            if est == "justificada" and str(dia.get("motivo") or "").startswith("Justificada por RH"):
+                # Justificada por RH desde el calendario (incapacidad, accidente…): sale como incidencia aprobada.
+                eventos.append({**base, "categoria": "incidencia", "fecha_inicio": dia["fecha"], "fecha_fin": dia["fecha"],
+                                "estado": "aprobada", "tipo": "✅ " + dia["motivo"].split(":", 1)[0],
+                                "detalle": dia["motivo"], "horario": dia.get("horario_dia")})
+                continue
             if est not in ("falta", "retardo", "sin_salida"):
                 continue
             ev = {**base, "categoria": est, "fecha_inicio": dia["fecha"], "fecha_fin": dia["fecha"],
@@ -7430,6 +7436,15 @@ class QuitarFaltaIn(BaseModel):
     desde: str
     hasta: Optional[str] = None
     motivo: str = Field(min_length=3, max_length=300)
+    # Justificar faltas (15 dic 2026): tipo y documento opcional (foto o PDF del IMSS, receta…).
+    tipo: Optional[str] = Field(default=None, max_length=60)
+    documento_base64: Optional[str] = None
+    documento_nombre: Optional[str] = Field(default=None, max_length=200)
+
+
+class PracticanteIn(BaseModel):
+    practicante: bool = True
+    nota: Optional[str] = Field(default=None, max_length=300)
 
 
 class SinAsistenciaIn(BaseModel):
@@ -7441,7 +7456,8 @@ class SinAsistenciaIn(BaseModel):
 def api_faltas_quitadas_rh(usuario: dict = Depends(requiere_datos_empleado_rh)):
     """Lo que RH quitó: faltas que no cuentan y personas que no checan (para poder regresarlo)."""
     eid = usuario["empresa_id"]
-    return {"faltas": db.listar_faltas_quitadas(eid), "personas": db.listar_sin_asistencia(eid)}
+    return {"faltas": db.listar_faltas_quitadas(eid), "personas": db.listar_sin_asistencia(eid),
+            "practicantes": db.listar_practicantes(eid)}
 
 
 @app.post("/api/rh/asistencia/quitar-falta")
@@ -7452,8 +7468,45 @@ def api_quitar_falta_rh(payload: QuitarFaltaIn, usuario: dict = Depends(requiere
     if not db.obtener_usuario_por_id(eid, payload.usuario_id):
         raise HTTPException(status_code=404, detail="Persona no encontrada")
     d, h = _rango_ausencias(payload.desde, payload.hasta, 186)
-    nuevo = db.quitar_falta(eid, payload.usuario_id, d.isoformat(), h.isoformat(), payload.motivo.strip(), usuario["id"])
+    doc = mime = None
+    if payload.documento_base64:
+        crudo = payload.documento_base64.split(",", 1)[-1]
+        try:
+            doc = base64.b64decode(crudo, validate=False)
+        except Exception:
+            raise HTTPException(status_code=400, detail="El documento no se pudo leer.")
+        if len(doc) > 8 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="El documento pesa más de 8 MB.")
+        if doc[:4] == b"%PDF":
+            mime = "application/pdf"
+        elif doc[:3] == b"\xff\xd8\xff":
+            mime = "image/jpeg"
+        elif doc[:8] == b"\x89PNG\r\n\x1a\n":
+            mime = "image/png"
+        else:
+            raise HTTPException(status_code=400, detail="El documento debe ser PDF, JPG o PNG.")
+    nuevo = db.quitar_falta(eid, payload.usuario_id, d.isoformat(), h.isoformat(), payload.motivo.strip(), usuario["id"],
+                            tipo=(payload.tipo or "").strip() or None, documento=doc,
+                            documento_nombre=(payload.documento_nombre or "").strip() or None, documento_mime=mime)
     return {"ok": True, "id": nuevo}
+
+
+@app.get("/api/rh/asistencia/quitadas/{registro_id}/documento")
+def api_documento_falta_rh(registro_id: int, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    r = db.documento_falta_quitada(usuario["empresa_id"], registro_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Sin documento")
+    contenido, nombre, mime = r
+    return Response(content=contenido, media_type=mime or "application/octet-stream",
+                    headers={"Content-Disposition": f'inline; filename="{(nombre or "documento").replace(chr(34), "")}"'})
+
+
+@app.post("/api/rh/asistencia/practicante/{usuario_id}")
+def api_practicante_rh(usuario_id: int, payload: PracticanteIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Practicante: sus checadas se guardan (para saber cuándo vino) pero nunca le salen faltas ni retardos."""
+    if not db.poner_practicante(usuario["empresa_id"], usuario_id, payload.practicante, (payload.nota or "").strip() or None):
+        raise HTTPException(status_code=404, detail="Persona no encontrada")
+    return {"ok": True}
 
 
 @app.delete("/api/rh/asistencia/quitadas/{registro_id}")
@@ -14678,6 +14731,11 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
     for e in reporte["empleados"]:
         if e["usuario_id"] in sin_numero_ids:
             e["numero_empleado"] = None
+    # Practicantes: vienen cuando pueden y no se les paga → los días que no vinieron no son falta y no hay retardos.
+    practicantes = db.ids_practicantes(empresa_id)
+    for e in reporte["empleados"]:
+        if e["usuario_id"] in practicantes:
+            asistencia.como_practicante(e)
     # Quien RH marcó "no checa" no sale en asistencia (ni faltas ni retardos).
     fuera = db.ids_sin_asistencia(empresa_id)
     if fuera:

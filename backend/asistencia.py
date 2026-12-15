@@ -28,6 +28,18 @@ def horario_del_dia(h, dia_semana):
             int(h.get("comida_min") or 0) if comida is None else int(comida))
 
 
+def como_practicante(e):
+    """Practicante: los días que no vino no son falta y no hay retardos; se queda el registro de cuándo vino."""
+    e["practicante"] = True
+    r = e["resumen"]
+    for d in e["dias"]:
+        if d["estatus"] in ("falta", "sin_conexion"):
+            d["estatus"], d["motivo"] = "dia_no_laboral", "Practicante: no vino"
+        elif d["estatus"] == "retardo":
+            d["estatus"], d["minutos_retardo"] = "puntual", 0
+    r["faltas"] = r["retardos"] = r["minutos_retardo"] = 0
+
+
 def elegir_turno(turnos, primera_checada=None):
     """El turno cuya entrada está más cerca de la primera checada (A 8:30 / B 10:00 → antes de 9:15 es A).
     Sin checada: el que sale más tarde."""
@@ -524,7 +536,10 @@ def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date
             lista = sorted(del_empleado.get(d, []), key=lambda x: x["fecha_hora"])
             # Rotación: el checador de la primera checada del día decide el horario (si no tiene horario propio).
             h_dia, rotacion = h, None
-            if lista and not propio and sucursal_por_equipo:
+            # Si ese día checó en algún checador de SU sucursal, no es rotación (ej. pasa a Matriz a las 7:55 y
+            # luego llega a Dentigo): se queda con su horario.
+            en_su_sucursal = any((sucursal_por_equipo or {}).get(c.get("equipo"), (None,))[0] == e.get("sucursal_id") for c in lista)
+            if lista and not propio and sucursal_por_equipo and not en_su_sucursal:
                 destino = sucursal_por_equipo.get(lista[0].get("equipo"))
                 if destino and destino[0] != e.get("sucursal_id") and (horarios_sucursal or {}).get(destino[0]):
                     hs = horarios_sucursal[destino[0]]

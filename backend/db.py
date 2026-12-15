@@ -2820,6 +2820,14 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         CREATE INDEX IF NOT EXISTS idx_rh_faltas_quitadas ON rh_faltas_quitadas (empresa_id, fecha_desde);
         ALTER TABLE users ADD COLUMN IF NOT EXISTS sin_asistencia BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS sin_asistencia_motivo TEXT;
+        -- Justificar faltas desde RH (15 dic 2026): tipo (Incapacidad IMSS, Accidente…) y documento opcional.
+        ALTER TABLE rh_faltas_quitadas ADD COLUMN IF NOT EXISTS tipo TEXT;
+        ALTER TABLE rh_faltas_quitadas ADD COLUMN IF NOT EXISTS documento BYTEA;
+        ALTER TABLE rh_faltas_quitadas ADD COLUMN IF NOT EXISTS documento_nombre TEXT;
+        ALTER TABLE rh_faltas_quitadas ADD COLUMN IF NOT EXISTS documento_mime TEXT;
+        -- Practicantes: checan cuando vienen, no se les paga; nunca les salen faltas ni retardos.
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS practicante BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS practicante_nota TEXT;
         -- Listas que el área de Soporte va armando con el botón +: tipos de cliente, técnicos que instalan,
         -- depósitos dentales y fallas.
         CREATE TABLE IF NOT EXISTS soporte_catalogos (
@@ -14410,7 +14418,8 @@ def incidencias_justifican_asistencia(empresa_id, desde, hasta):
             b = _date_asis.fromisoformat(q["fecha_hasta"][:10])
         except ValueError:
             continue
-        r.setdefault(q["usuario_id"], []).append((a, b, f"No cuenta (RH): {q['motivo']}"))
+        r.setdefault(q["usuario_id"], []).append(
+            (a, b, f"Justificada por RH · {q['tipo']}: {q['motivo']}" if q.get("tipo") else f"No cuenta (RH): {q['motivo']}"))
     return r
 
 
@@ -14422,7 +14431,9 @@ def listar_faltas_quitadas(empresa_id, desde=None, hasta=None):
         filtro = " AND q.fecha_desde <= %s AND q.fecha_hasta >= %s"
         params += [hasta.isoformat() if hasattr(hasta, "isoformat") else str(hasta),
                    desde.isoformat() if hasattr(desde, "isoformat") else str(desde)]
-    cur.execute(f"""SELECT q.*, u.nombre_completo AS usuario_nombre, u.numero_empleado, c.nombre_completo AS creado_por_nombre
+    cur.execute(f"""SELECT q.id, q.empresa_id, q.usuario_id, q.fecha_desde, q.fecha_hasta, q.motivo, q.tipo,
+                            q.creado_por_id, q.creado_en, q.documento_nombre, (q.documento IS NOT NULL) AS tiene_documento,
+                            u.nombre_completo AS usuario_nombre, u.numero_empleado, c.nombre_completo AS creado_por_nombre
                      FROM rh_faltas_quitadas q
                      JOIN users u ON u.id = q.usuario_id
                      LEFT JOIN users c ON c.id = q.creado_por_id
@@ -14433,12 +14444,15 @@ def listar_faltas_quitadas(empresa_id, desde=None, hasta=None):
     return rows
 
 
-def quitar_falta(empresa_id, usuario_id, desde, hasta, motivo, por_id):
+def quitar_falta(empresa_id, usuario_id, desde, hasta, motivo, por_id, tipo=None, documento=None,
+                 documento_nombre=None, documento_mime=None):
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("""INSERT INTO rh_faltas_quitadas (empresa_id, usuario_id, fecha_desde, fecha_hasta, motivo, creado_por_id, creado_en)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
-                (empresa_id, usuario_id, desde, hasta, motivo, por_id, ahora().isoformat(timespec="seconds")))
+    cur.execute("""INSERT INTO rh_faltas_quitadas (empresa_id, usuario_id, fecha_desde, fecha_hasta, motivo, creado_por_id, creado_en,
+                                                   tipo, documento, documento_nombre, documento_mime)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (empresa_id, usuario_id, desde, hasta, motivo, por_id, ahora().isoformat(timespec="seconds"),
+                 tipo, psycopg2.Binary(documento) if documento else None, documento_nombre, documento_mime))
     nuevo = cur.fetchone()["id"]
     conn.commit()
     cur.close(); conn.close()
@@ -17902,3 +17916,45 @@ def activar_juego_horario(empresa_id, juego_id, activo, usuario_id):
     conn.commit()
     cur.close(); conn.close()
     return n > 0
+
+
+# ---- Justificar faltas con documento y practicantes (15 dic 2026) ----
+
+def documento_falta_quitada(empresa_id, registro_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT documento, documento_nombre, documento_mime FROM rh_faltas_quitadas
+                   WHERE id = %s AND empresa_id = %s AND documento IS NOT NULL""", (registro_id, empresa_id))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return (bytes(r["documento"]), r["documento_nombre"], r["documento_mime"]) if r else None
+
+
+def ids_practicantes(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM users WHERE empresa_id = %s AND practicante = TRUE", (empresa_id,))
+    r = {x["id"] for x in cur.fetchall()}
+    cur.close(); conn.close()
+    return r
+
+
+def listar_practicantes(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, nombre_completo, numero_empleado, practicante_nota FROM users
+                   WHERE empresa_id = %s AND practicante = TRUE ORDER BY nombre_completo""", (empresa_id,))
+    r = [dict(x) for x in cur.fetchall()]
+    cur.close(); conn.close()
+    return r
+
+
+def poner_practicante(empresa_id, usuario_id, si, nota=None):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET practicante = %s, practicante_nota = %s WHERE id = %s AND empresa_id = %s",
+                (bool(si), nota if si else None, usuario_id, empresa_id))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
