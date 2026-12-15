@@ -285,3 +285,15 @@ def netos_quincena(config, inicio, fin):
         return out
     finally:
         con.close()
+
+
+def puesto_empleado(config, numero):
+    con = microsip._conectar(config)
+    try:
+        cur = con.cursor()
+        cur.execute("""SELECT FIRST 1 p.NOMBRE FROM EMPLEADOS e LEFT JOIN PUESTOS_NO p ON p.PUESTO_NO_ID = e.PUESTO_NO_ID
+                       WHERE e.NUMERO = ?""", (int(str(numero).strip()),))
+        r = cur.fetchone()
+        return _nombre(r[0]) if r and r[0] else ""
+    finally:
+        con.close()

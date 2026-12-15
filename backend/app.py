@@ -1242,7 +1242,77 @@ def api_mi_cuenta_nomina(usuario: dict = Depends(requiere_empresa)):
             "empleado": {k: emp[k] for k in ("numero", "nombre", "rfc", "curp", "nss", "fecha_ingreso")},
             # RH decide quién puede imprimir (PDF/XML) sus recibos: RH → Empleados (Microsip).
             "puede_imprimir": db.nomina_impresion_permitida(usuario["empresa_id"], persona["numero_empleado"]),
-            "recibos": recibos}
+            "recibos": recibos,
+            "quincenas": _mis_quincenas(usuario["empresa_id"], persona["numero_empleado"], recibos)}
+
+
+def _mis_quincenas(empresa_id, numero, recibos):
+    """Recibo único por quincena (dic 2026): nómina depositada + efectivo − ahorro − préstamo.
+    El efectivo solo cuenta en quincenas que RH ya cerró (pagadas). Recibos de nómina fuera de quincena
+    (aguinaldo, finiquito…) salen aparte con solo la nómina."""
+    try:
+        efectivo = efectivo_rh.pagos_cerrados_empleado(empresa_id, numero)
+    except Exception:
+        efectivo = {}
+    out, usados = {}, set()
+    for r in recibos:
+        if r.get("cancelado"):
+            continue
+        clave = r.get("periodo_inicio") or r.get("fecha_pago")
+        x = out.setdefault((clave, r.get("tipo")), {"inicio": r.get("periodo_inicio"), "fin": r.get("periodo_fin"),
+                                                    "fecha_pago": r.get("fecha_pago"), "tipo": r.get("tipo"), "nomina": 0.0, "pago_ids": []})
+        x["nomina"] = round(x["nomina"] + (r.get("neto") or 0), 2)
+        x["pago_ids"].append(r["pago_id"])
+        x["timbrado"] = r.get("timbrado")
+        if r.get("tipo") in ("Normal", "") and clave in efectivo and clave not in usados:
+            x["efectivo"] = efectivo[clave]
+            usados.add(clave)
+    for ini, ef in efectivo.items():
+        if ini not in usados:
+            out[(ini, "Normal")] = {"inicio": ini, "fin": ef["fin"], "fecha_pago": ef["fin"], "tipo": "Normal", "nomina": None,
+                                    "pago_ids": [], "efectivo": ef}
+    lista = []
+    for x in out.values():
+        ef = x.pop("efectivo", None)
+        x.update({"efectivo": ef["efectivo"] if ef else 0, "ahorro": ef["ahorro"] if ef else 0, "abono": ef["abono"] if ef else 0,
+                  "efectivo_neto": ef["neto"] if ef else 0, "con_efectivo": bool(ef)})
+        x["total"] = round((x["nomina"] or 0) + x["efectivo_neto"], 2)
+        lista.append(x)
+    lista.sort(key=lambda x: (x.get("fecha_pago") or x.get("inicio") or ""), reverse=True)
+    return lista
+
+
+@app.get("/api/mi-cuenta/recibo-quincena")
+def api_mi_recibo_quincena(inicio: str, tipo: str = "Normal", usuario: dict = Depends(requiere_empresa)):
+    """PDF del recibo único de la quincena del propio empleado (nómina + efectivo − ahorro − préstamo)."""
+    import efectivo_pdf
+    persona, config, motivo = _mi_nomina_contexto(usuario)
+    if motivo:
+        raise HTTPException(status_code=400, detail=motivo)
+    eid, num = usuario["empresa_id"], persona["numero_empleado"]
+    try:
+        emp, recibos = microsip_nomina.listar_recibos(config, num)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+    q = next((x for x in _mis_quincenas(eid, num, recibos) if x["inicio"] == inicio and (x.get("tipo") or "Normal") == tipo), None)
+    if not q:
+        raise HTTPException(status_code=404, detail="No hay recibo de esa quincena.")
+    ef = efectivo_rh.pagos_cerrados_empleado(eid, num).get(inicio) if q["con_efectivo"] else None
+    try:
+        puesto = microsip_nomina.puesto_empleado(config, num)
+    except Exception:
+        puesto = (ef or {}).get("puesto") or ""
+    fila = {"numero": str(emp["numero"]) if emp else str(num), "nombre": (emp or {}).get("nombre") or persona.get("nombre_completo") or "",
+            "puesto": puesto, "nomina": q["nomina"], "efectivo": q["efectivo"], "ahorro": q["ahorro"], "abono": q["abono"],
+            "neto": q["efectivo_neto"], "nota": (ef or {}).get("nota"), "prestamo_id": (ef or {}).get("prestamo_id")}
+    datos = {"quincena": {"inicio": q["inicio"] or inicio, "fin": q["fin"] or inicio, "cerrada": True}, "filas": [fila],
+             "totales": {k: fila[k] for k in ("efectivo", "ahorro", "abono", "neto")}}
+    efectivo_rh.agregar_restante_prestamo(eid, datos)
+    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
+    empresa = (db.obtener_empresa(eid) or {}).get("nombre", "")
+    pdf = efectivo_pdf.comprobantes(datos, empresa, logo, uno=True)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="Recibo_quincena_{inicio}.pdf"'})
 
 
 def _mi_recibo(usuario, pago_id):

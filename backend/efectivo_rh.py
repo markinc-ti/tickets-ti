@@ -364,3 +364,21 @@ def agregar_restante_prestamo(empresa_id, datos):
             monto, pag = pagado[f["prestamo_id"]]
             f["prestamo_restante"] = _r(max(monto - pag - (0 if cerrada else f["abono"]), 0))
     return datos
+
+
+def pagos_cerrados_empleado(empresa_id, numero):
+    """{inicio: renglón} de las quincenas YA CERRADAS (pagadas) de un empleado, para su recibo en Mi cuenta."""
+    conn, cur = _con()
+    try:
+        cur.execute("""SELECT q.inicio, q.fin, p.efectivo, p.ahorro, p.abono, p.nota, p.prestamo_id, p.nombre, p.puesto
+                       FROM efectivo_pagos p JOIN efectivo_quincenas q ON q.id = p.quincena_id
+                       WHERE q.empresa_id = %s AND q.cerrada AND p.numero_empleado = %s""", (empresa_id, str(numero)))
+        out = {}
+        for r in cur.fetchall():
+            ef, ah, ab = _r(r["efectivo"]), _r(r["ahorro"]), _r(r["abono"])
+            out[r["inicio"]] = {"inicio": r["inicio"], "fin": r["fin"], "efectivo": ef, "ahorro": ah, "abono": ab,
+                                "neto": _r(ef - ah - ab), "nota": r["nota"], "prestamo_id": r["prestamo_id"],
+                                "nombre": r["nombre"], "puesto": r["puesto"]}
+        return out
+    finally:
+        cur.close(); conn.close()

@@ -92,7 +92,7 @@ def lista(datos, empresa="", logo=None):
     return buf.getvalue()
 
 
-def comprobantes(datos, empresa="", logo=None):
+def comprobantes(datos, empresa="", logo=None, uno=False):
     """Recibo único de la quincena, dos por hoja carta: nómina depositada + efectivo − ahorro − abono = total.
     Sin desglose del sueldo ni datos fiscales. No muestra el saldo de la caja de ahorro (solo lo ve RH)."""
     buf = io.BytesIO()
@@ -118,7 +118,8 @@ def comprobantes(datos, empresa="", logo=None):
         renglones = []
         if nomina is not None:
             renglones.append(("Nómina (depositada en tu cuenta)", nomina, False))
-        renglones.append(("Pago en efectivo", f["efectivo"], False))
+        if f["efectivo"] or nomina is None:
+            renglones.append(("Pago en efectivo", f["efectivo"], False))
         if f["ahorro"]:
             renglones.append(("Menos: caja de ahorro", -f["ahorro"], False))
         if f["abono"]:
@@ -135,9 +136,10 @@ def comprobantes(datos, empresa="", logo=None):
                 c.setStrokeColor(LINEA); c.line(M, y - 7, M + ancho, y - 7)
             c.drawString(M + 8, y, t); c.drawRightString(M + ancho - 8, y, _m(v) if v >= 0 else f"−{_m(-v)}")
             y -= 24
-        c.setFillColor(TINTA); c.setFont("Helvetica-Bold", 9.5)
-        c.drawString(M, y, f"Hoy recibes en efectivo: {_m(f['neto'])}")
-        y -= 13
+        if f["efectivo"]:
+            c.setFillColor(TINTA); c.setFont("Helvetica-Bold", 9.5)
+            c.drawString(M, y, f"{'Recibiste' if uno else 'Hoy recibes'} en efectivo: {_m(f['neto'])}")
+            y -= 13
         c.setFillColor(GRIS); c.setFont("Helvetica", 8)
         if nomina is None:
             c.drawString(M, y, "La nómina de esta quincena todavía no está en Microsip."); y -= 11
@@ -150,7 +152,7 @@ def comprobantes(datos, empresa="", logo=None):
         c.setFillColor(GRIS); c.setFont("Helvetica", 7.5)
         c.drawCentredString(fx + 85, top - 180, "Recibí de conformidad")
         c.drawCentredString(fx + 85, top - 190, f["nombre"][:40])
-        if i % 2 == 0:
+        if i % 2 == 0 and not uno:
             c.setStrokeColor(LINEA); c.setDash(3, 3); c.line(20, H / 2, W - 20, H / 2); c.setDash()
     if not datos["filas"]:
         c.setFont("Helvetica", 11); c.drawString(40, H - 60, "No hay pagos en efectivo en esta quincena.")
