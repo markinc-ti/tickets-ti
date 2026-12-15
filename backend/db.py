@@ -2731,6 +2731,32 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         -- Admin. Soporte (dic 2026): agrega/quita opciones de las listas de Soporte (modelos, fallas,
         -- técnicos, tipos de cliente, depósitos, causas). Los demás del área solo llenan reportes.
         ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_soporte BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Sistemas (dic 2026): liga las altas de personal a una cuenta y las sube a Microsip.
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS acceso_sistemas BOOLEAN NOT NULL DEFAULT FALSE;
+        -- Alta de empleados de Mark Inc desde la app (dic 2026).
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS sueldo_quincenal NUMERIC(12,2);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS en_nomina BOOLEAN;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS nomina_desde DATE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS apellido_paterno TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS apellido_materno TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS nombres TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS alta_rh_en TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS alta_rh_por INTEGER;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS cuenta_ligada_en TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS cuenta_ligada_por INTEGER;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS microsip_subido_en TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS microsip_subido_por INTEGER;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS microsip_empleado_id BIGINT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS microsip_base TEXT;
+        CREATE TABLE IF NOT EXISTS rh_puestos_locales (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL,
+            nombre TEXT NOT NULL,
+            microsip_id BIGINT,
+            creado_por INTEGER,
+            creado_en TEXT,
+            UNIQUE (empresa_id, nombre)
+        );
         CREATE TABLE IF NOT EXISTS soporte_reportes (
             id SERIAL PRIMARY KEY,
             empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
@@ -4152,7 +4178,7 @@ def listar_usuarios(empresa_id):
                   u.restriccion_categoria, u.acceso_equipos, u.acceso_administracion, u.acceso_compras,
                   u.acceso_rh, u.acceso_dashboard, u.acceso_tickets, u.acceso_reparaciones, u.acceso_laboratorio, u.acceso_laboratorio_entrega, u.acceso_logistica_reparaciones, u.acceso_proyectos, u.admin_proyectos, u.acceso_checador, u.acceso_entregas,
                   u.acceso_checador_precio, u.acceso_marketing, u.acceso_crm, u.acceso_asistente_ia, u.acceso_datos_empleado_rh, u.acceso_monitoreo, u.acceso_shopify, u.monitoreo_activo,
-                  u.acceso_turnos, u.ventanilla_turnos, u.acceso_soporte, u.admin_soporte, u.acceso_inventarios,
+                  u.acceso_turnos, u.ventanilla_turnos, u.acceso_soporte, u.admin_soporte, u.acceso_sistemas, u.acceso_inventarios,
                   (SELECT MAX(fecha_aceptacion) FROM consentimientos_monitoreo c WHERE c.usuario_id = u.id) AS monitoreo_aceptado_en,
                   u.numero_empleado, u.sucursal_id, s.nombre AS sucursal_nombre,
                   u.rfc, u.curp, u.numero_licencia, u.tipo_licencia, u.vigencia_licencia,
@@ -4215,7 +4241,7 @@ def obtener_permisos_usuario(usuario_id):
         """SELECT restriccion_categoria, acceso_equipos, acceso_administracion, acceso_compras, acceso_rh,
                   acceso_dashboard, acceso_tickets, acceso_reparaciones, acceso_laboratorio, acceso_laboratorio_entrega, acceso_logistica_reparaciones, acceso_proyectos, admin_proyectos, acceso_checador, acceso_entregas, acceso_checador_precio,
                   acceso_marketing, acceso_crm, acceso_asistente_ia, acceso_datos_empleado_rh, acceso_monitoreo, acceso_shopify, monitoreo_activo,
-                  acceso_turnos, ventanilla_turnos, ver_mi_asistencia, acceso_soporte, admin_soporte, acceso_inventarios
+                  acceso_turnos, ventanilla_turnos, ver_mi_asistencia, acceso_soporte, admin_soporte, acceso_sistemas, acceso_inventarios
            FROM users WHERE id = %s""",
         (usuario_id,),
     )
@@ -4725,7 +4751,7 @@ def actualizar_usuario(usuario_id, nombre_completo=None, rol=None, telefono_what
                         acceso_logistica_reparaciones=None, acceso_proyectos=None, admin_proyectos=None, acceso_checador=None,
                         acceso_checador_precio=None, acceso_marketing=None, acceso_crm=None, acceso_asistente_ia=None, acceso_inventarios=None,
                         acceso_datos_empleado_rh=None, acceso_monitoreo=None, acceso_shopify=None, acceso_turnos=None,
-                        acceso_soporte=None, admin_soporte=None,
+                        acceso_soporte=None, admin_soporte=None, acceso_sistemas=None,
                         monitoreo_activo=None,
                         sucursal_id="__sin_cambio__", numero_empleado="__sin_cambio__",
                         rfc="__sin_cambio__", curp="__sin_cambio__", numero_licencia="__sin_cambio__",
@@ -4798,6 +4824,8 @@ def actualizar_usuario(usuario_id, nombre_completo=None, rol=None, telefono_what
         campos.append("acceso_soporte = %s"); valores.append(acceso_soporte)
     if admin_soporte is not None:
         campos.append("admin_soporte = %s"); valores.append(admin_soporte)
+    if acceso_sistemas is not None:
+        campos.append("acceso_sistemas = %s"); valores.append(acceso_sistemas)
     if ventanilla_turnos != "__sin_cambio__":  # permite mandar None explícito para quitarla
         campos.append("ventanilla_turnos = %s"); valores.append(ventanilla_turnos)
     if monitoreo_activo is not None:
@@ -17963,3 +17991,115 @@ def poner_practicante(empresa_id, usuario_id, si, nota=None):
     conn.commit()
     cur.close(); conn.close()
     return ok
+
+
+
+# ---------------- Altas de personal de Mark Inc desde la app (dic 2026) ----------------
+# RH da de alta (datos, puesto, sueldo quincenal, biométrico); Sistemas le da acceso a la
+# app y lo sube a Microsip. Cada persona es un renglón de users (como en Peymar).
+
+_COLUMNAS_ALTA = _COLUMNAS_PERSONAL + """, u.sueldo_quincenal, u.en_nomina, u.nomina_desde, u.apellido_paterno,
+       u.apellido_materno, u.nombres, u.alta_rh_en, u.alta_rh_por, u.cuenta_ligada_en, u.cuenta_ligada_por,
+       u.microsip_subido_en, u.microsip_subido_por, u.microsip_empleado_id, u.microsip_base,
+       (SELECT nombre_completo FROM users x WHERE x.id = u.alta_rh_por) AS alta_rh_por_nombre,
+       (SELECT COUNT(*) FROM rh_checador_gente g WHERE g.usuario_id = u.id AND g.baja_en IS NULL) AS en_checadores"""
+
+
+def _alta_limpia(r):
+    r = dict(r)
+    for k in ("sueldo_semanal", "vacaciones_tomadas_previas", "bono_semanal", "sueldo_quincenal"):
+        if r.get(k) is not None:
+            r[k] = float(r[k])
+    for k in ("nomina_desde", "fecha_ingreso", "fecha_nacimiento", "fecha_alta_imss", "fecha_baja"):
+        if r.get(k) is not None and not isinstance(r[k], str):
+            r[k] = r[k].isoformat()
+    return r
+
+
+def listar_altas_rh(empresa_id, solo_pendientes=False, dias=120):
+    """Personas dadas de alta desde la app (RH → Personal). Pendientes = les falta cuenta o Microsip."""
+    conn = get_connection()
+    cur = conn.cursor()
+    filtro = "AND (u.cuenta_ligada_en IS NULL OR u.microsip_subido_en IS NULL)" if solo_pendientes else ""
+    cur.execute(
+        f"""SELECT {_COLUMNAS_ALTA}
+            FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+            WHERE u.empresa_id = %s AND u.alta_rh_en IS NOT NULL AND u.activo = TRUE {filtro}
+              AND (u.alta_rh_en >= %s OR u.cuenta_ligada_en IS NULL OR u.microsip_subido_en IS NULL OR u.en_nomina = FALSE)
+            ORDER BY u.alta_rh_en DESC""",
+        (empresa_id, (ahora() - timedelta(days=dias)).strftime("%Y-%m-%d")),
+    )
+    filas = [_alta_limpia(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return filas
+
+
+def obtener_alta_rh(empresa_id, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"""SELECT {_COLUMNAS_ALTA} FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+                    WHERE u.empresa_id = %s AND u.id = %s""", (empresa_id, usuario_id))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return _alta_limpia(r) if r else None
+
+
+_CAMPOS_ALTA = ("sueldo_quincenal", "en_nomina", "nomina_desde", "apellido_paterno", "apellido_materno", "nombres",
+                "alta_rh_en", "alta_rh_por", "cuenta_ligada_en", "cuenta_ligada_por", "microsip_subido_en",
+                "microsip_subido_por", "microsip_empleado_id", "microsip_base")
+
+
+def actualizar_alta_rh(empresa_id, usuario_id, cambios: dict):
+    cambios = {k: v for k, v in cambios.items() if k in _CAMPOS_ALTA}
+    if not cambios:
+        return
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"UPDATE users SET {', '.join(f'{k} = %s' for k in cambios)} WHERE empresa_id = %s AND id = %s",
+                (*cambios.values(), empresa_id, usuario_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def numeros_sin_nomina(empresa_id):
+    """{No. de empleado: nomina_desde|None} de quienes RH dio de alta y todavía no entran a la nómina
+    (o entraron después de cierta fecha). Para el recibo único: "Sueldo de la quincena"."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT numero_empleado, en_nomina, nomina_desde FROM users
+                   WHERE empresa_id = %s AND alta_rh_en IS NOT NULL AND COALESCE(TRIM(numero_empleado), '') <> ''
+                     AND (en_nomina = FALSE OR nomina_desde IS NOT NULL)""", (empresa_id,))
+    out = {}
+    for r in cur.fetchall():
+        out[str(r["numero_empleado"]).strip()] = None if r["en_nomina"] is False else (
+            r["nomina_desde"].isoformat() if r["nomina_desde"] and not isinstance(r["nomina_desde"], str) else r["nomina_desde"])
+    cur.close(); conn.close()
+    return out
+
+
+def puestos_locales(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM rh_puestos_locales WHERE empresa_id = %s ORDER BY nombre", (empresa_id,))
+    filas = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return filas
+
+
+def crear_puesto_local(empresa_id, nombre, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO rh_puestos_locales (empresa_id, nombre, creado_por, creado_en) VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (empresa_id, nombre) DO NOTHING""",
+                (empresa_id, nombre, usuario_id, ahora().strftime("%Y-%m-%d %H:%M:%S")))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def puesto_local_en_microsip(empresa_id, nombre, microsip_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE rh_puestos_locales SET microsip_id = %s WHERE empresa_id = %s AND nombre = %s",
+                (microsip_id, empresa_id, nombre))
+    conn.commit()
+    cur.close(); conn.close()

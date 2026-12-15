@@ -69,7 +69,7 @@ def lista(datos, empresa="", logo=None):
         if i % 2:
             c.setFillColor(FONDO); c.rect(M, y - 8, W - 2 * M, 22, fill=1, stroke=0)
         nom = f.get("nomina")
-        vals = [f["numero"], (f["nombre"] or "")[:30], (f["puesto"] or "")[:20], _m(nom) if nom is not None else "—", _m(f["efectivo"]),
+        vals = [f["numero"], (f["nombre"] or "")[:30], (f["puesto"] or "")[:20], _m(nom) if nom is not None else ("Sin nómina" if f.get("sin_nomina") else "—"), _m(f["efectivo"]),
                 _m(f["ahorro"]) if f["ahorro"] else "—", _m(f["abono"]) if f["abono"] else "—", _m(f["neto"]),
                 _m((nom or 0) + f["neto"]), ""]
         x = M
@@ -118,14 +118,17 @@ def comprobantes(datos, empresa="", logo=None, uno=False):
         renglones = []
         if nomina is not None:
             renglones.append(("Nómina (depositada en tu cuenta)", nomina, False))
-        if f["efectivo"] or nomina is None:
+        sin_nomina = nomina is None and f.get("sin_nomina")
+        if sin_nomina:   # todavía no entra a la nómina: se le paga su sueldo de alta
+            renglones.append(("Sueldo de la quincena", f["efectivo"], False))
+        elif f["efectivo"] or nomina is None:
             renglones.append(("Pago en efectivo", f["efectivo"], False))
         if f["ahorro"]:
             renglones.append(("Menos: caja de ahorro", -f["ahorro"], False))
         if f["abono"]:
             renglones.append(("Menos: abono a tu préstamo", -f["abono"], False))
         total = round((nomina or 0) + f["neto"], 2)
-        renglones.append(("TOTAL DE TU QUINCENA" if nomina is not None else "NETO EN EFECTIVO", total, True))
+        renglones.append(("TOTAL DE TU QUINCENA" if nomina is not None or sin_nomina else "NETO EN EFECTIVO", total, True))
         ancho = 330
         for t, v, fuerte in renglones:
             if fuerte:
@@ -141,7 +144,7 @@ def comprobantes(datos, empresa="", logo=None, uno=False):
             c.drawString(M, y, f"{'Recibiste' if uno else 'Hoy recibes'} en efectivo: {_m(f['neto'])}")
             y -= 13
         c.setFillColor(GRIS); c.setFont("Helvetica", 8)
-        if nomina is None:
+        if nomina is None and not sin_nomina:
             c.drawString(M, y, "La nómina de esta quincena todavía no está en Microsip."); y -= 11
         if f.get("prestamo_restante") is not None:
             c.drawString(M, y, f"Préstamo: después de este abono te quedan {_m(f['prestamo_restante'])} por pagar."); y -= 11

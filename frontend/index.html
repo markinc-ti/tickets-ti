@@ -2018,7 +2018,7 @@ function pintarMisRecibos() {
         <div style="font-weight:600; font-size:13px;">${r.inicio ? `${_mnFecha(r.inicio)} al ${_mnFecha(r.fin)}` : _mnFecha(r.fecha_pago)}
           ${r.tipo && r.tipo !== 'Normal' ? `<span style="color:var(--muted); font-size:11px;"> · ${escapeHtml(r.tipo)}</span>` : ''}</div>
         <div style="font-size:11px; color:var(--muted);">
-          ${r.nomina != null ? `Nómina ${_mnDinero(r.nomina)}` : 'Nómina pendiente'}
+          ${r.nomina != null ? `Nómina ${_mnDinero(r.nomina)}` : (r.sin_nomina ? 'Sueldo de la quincena' : 'Nómina pendiente')}
           ${r.con_efectivo ? ` · Efectivo ${_mnDinero(r.efectivo)}${r.ahorro ? ' · Ahorro ' + menos(r.ahorro) : ''}${r.abono ? ' · Préstamo ' + menos(r.abono) : ''}` : ''}</div>
       </div>
       <div style="font-weight:700; font-size:15px; white-space:nowrap;">${_mnDinero(r.total)}</div>
@@ -14541,7 +14541,7 @@ function _efHtmlQuincena() {
             <td><b>${escapeHtml(f.numero)}</b></td>
             <td>${escapeHtml(f.nombre)}${f.nota ? `<div style="font-size:11px; color:var(--muted);">📝 ${escapeHtml(f.nota)}</div>` : ''}${f.editado && !cerrada ? '<div style="font-size:11px; color:#c98a00;">ajustado esta quincena</div>' : ''}</td>
             <td style="font-size:12px;">${escapeHtml(f.puesto || '—')}</td>
-            <td style="text-align:right;">${f.nomina != null ? _efM(f.nomina) : '<span style="color:var(--muted);" title="La nómina de esta quincena no está en Microsip">—</span>'}</td>
+            <td style="text-align:right;">${f.nomina != null ? _efM(f.nomina) : (f.sin_nomina ? '<span style="color:var(--copper); font-size:11px;" title="Dado de alta desde la app y todavía no entra a la nómina: se le paga su sueldo de alta en efectivo">Sin nómina</span>' : '<span style="color:var(--muted);" title="La nómina de esta quincena no está en Microsip">—</span>')}</td>
             <td style="text-align:right;">${_efM(f.efectivo)}</td>
             <td style="text-align:right;">${f.ahorro ? _efM(f.ahorro) : '—'}</td>
             <td style="text-align:right;">${f.abono ? _efM(f.abono) : '—'}${f.prestamo_saldo != null && !cerrada ? `<div style="font-size:11px; color:var(--muted);">debe ${_efM(f.prestamo_saldo)}</div>` : ''}</td>
@@ -29464,6 +29464,7 @@ async function renderAdmin() {
       ['usuarios', 'Usuarios (altas y bajas)', true],
       ['accesos', 'Accesos por módulo', esAdmin],
       ['estudiantes-laboratorio', '🎓 Estudiantes (portal del laboratorio)', esAdmin],
+      ['altas-sistemas', '🆕 Altas de personal (Sistemas)', !!(META.mis_permisos.acceso_sistemas || META.mis_permisos.acceso_datos_empleado_rh) && !!(META.rh && META.rh.altas_mark)],
     ] },
     { titulo: '🏢 Organización', tabs: [
       ['sucursales', 'Sucursales', true],
@@ -29576,7 +29577,99 @@ async function renderAdmin() {
     await renderMonitoreoAdmin(tabs);
   } else if (ADMIN_TAB === 'borrado' && esAdmin) {
     renderBorradoMasivo(tabs);
+  } else if (ADMIN_TAB === 'altas-sistemas') {
+    await renderAltasSistemas(tabs);
   }
+}
+
+// ---- 🆕 Altas de personal de Mark Inc (dic 2026) ----
+// RH las da de alta desde la app; aquí Sistemas les crea su cuenta y las sube a Microsip.
+let ALTAS_SIS = { datos: null, todas: false };
+
+async function renderAltasSistemas(tabsHtml) {
+  const caja = (html) => { document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button><h2>Administrar</h2>${tabsHtml}${html}`; };
+  caja('<p style="font-size:12px; color:var(--muted);">Cargando…</p>');
+  try { ALTAS_SIS.datos = await api(`/api/rh/altas${ALTAS_SIS.todas ? '' : '?pendientes=true'}`); }
+  catch (e) { caja(`<p style="color:var(--urgente);">${escapeHtml(e.message)}</p>`); return; }
+  const d = ALTAS_SIS.datos;
+  const chip = (ok, txt) => `<span style="font-size:11px; padding:2px 7px; border-radius:10px; white-space:nowrap; ${ok ? 'background:rgba(40,160,80,.15); color:#28A050;' : 'background:rgba(216,25,47,.1); color:var(--urgente);'}">${ok ? '✅' : '⏳'} ${txt}</span>`;
+  const din = (v) => v == null ? '—' : '$' + Number(v).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const filas = d.altas.map(a => `<tr>
+      <td><b>${escapeHtml(a.nombre_completo)}</b><div style="font-size:11px; color:var(--muted);">No. ${escapeHtml(a.numero_empleado || '—')} · ${escapeHtml(a.puesto || 'sin puesto')} · ${escapeHtml(a.departamento || 'sin depto.')}${a.sucursal_nombre ? ' · ' + escapeHtml(a.sucursal_nombre) : ''}</div>
+        <div style="font-size:11px; color:var(--muted);">Ingreso ${escapeHtml(a.fecha_ingreso || '—')} · alta por ${escapeHtml(a.alta_rh_por_nombre || '—')} · sueldo quincenal ${din(a.sueldo_quincenal)}${a.en_nomina === false ? ' · <b>sin nómina</b>' : ''}</div></td>
+      <td style="white-space:nowrap;">${chip(a.pasos.biometrico, 'Biométrico')}<br>${chip(a.pasos.cuenta, a.pasos.cuenta ? 'Cuenta: ' + escapeHtml(a.username || '') : 'Cuenta')}<br>${chip(a.pasos.microsip, a.pasos.microsip ? 'Microsip' + (a.microsip_base ? ' (' + escapeHtml(a.microsip_base) + ')' : '') : 'Microsip')}</td>
+      <td style="white-space:nowrap;">${d.es_sistemas ? `
+        ${a.pasos.cuenta ? '' : `<button class="secondary" style="padding:5px 9px;" onclick="altasCuentaUI(${a.id})">🔗 Crear cuenta</button><br>`}
+        ${a.pasos.microsip ? '' : `<button class="secondary" style="padding:5px 9px; margin-top:4px;" onclick="altasMicrosipUI(${a.id})">📤 Subir a Microsip</button>`}` : '<span style="font-size:11px; color:var(--muted);">Lo hace Sistemas</span>'}</td>
+    </tr>`).join('');
+  caja(`
+    <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">RH da de alta al personal desde la app (RH → Altas). Aquí ${d.es_sistemas ? 'le creas su cuenta para entrar a la app y lo subes a Microsip' : 'ves cómo va cada alta; la cuenta y Microsip los hace Sistemas'}.</p>
+    ${d.aviso ? `<p style="font-size:12px; color:var(--copper);">⚠️ ${escapeHtml(d.aviso)}</p>` : ''}
+    <label style="font-size:12px; display:flex; gap:6px; align-items:center; margin-bottom:8px;"><input type="checkbox" ${ALTAS_SIS.todas ? 'checked' : ''} onchange="ALTAS_SIS.todas = this.checked; renderAdmin()" /> Ver también las ya completas (últimos 4 meses)</label>
+    ${d.altas.length ? `<table class="users" style="font-size:12px;"><thead><tr><th>Persona</th><th>Proceso</th><th></th></tr></thead><tbody>${filas}</tbody></table>`
+      : '<p style="font-size:13px; color:var(--muted);">No hay altas pendientes. 🎉</p>'}`);
+}
+
+function _altaPorId(id) { return (ALTAS_SIS.datos.altas || []).find(a => a.id === id); }
+
+async function altasCuentaUI(id) {
+  const a = _altaPorId(id);
+  const sugerido = ((a.nombres || '').split(' ')[0] + '.' + (a.apellido_paterno || '')).toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ñ/g, 'n').replace(/[^a-z0-9.]/g, '');
+  const username = prompt(`Usuario para ${a.nombre_completo}:`, sugerido);
+  if (!username) return;
+  const password = prompt('Contraseña (mínimo 6). Se la mandas a la persona; puede cambiarla después:',
+    Math.random().toString(36).slice(2, 6) + Math.floor(1000 + Math.random() * 9000));
+  if (!password) return;
+  try {
+    const r = await api(`/api/rh/altas/${id}/cuenta`, { method: 'POST', body: JSON.stringify({ username, password }) });
+    const texto = `Hola ${a.nombres || a.nombre_completo}, ya tienes acceso a la app Mark·Inc.\nUsuario: ${r.username}\nContraseña: ${password}`;
+    if (confirm(`✅ Cuenta creada.\n\n${texto}\n\n¿Copiar este mensaje para mandárselo?`)) {
+      try { await navigator.clipboard.writeText(texto); } catch (e) {}
+    }
+    renderAdmin();
+  } catch (e) { alert(e.message); }
+}
+
+async function altasMicrosipUI(id) {
+  const a = _altaPorId(id);
+  const deptos = ALTAS_SIS.datos.departamentos || [];
+  const sd = a.sueldo_quincenal ? (a.sueldo_quincenal / 15).toFixed(2) : '';
+  document.getElementById('modalContent').insertAdjacentHTML('beforeend', `
+    <div id="altaMsCaja" class="cv-caja" style="position:fixed; inset:10% 20% auto 20%; z-index:3000; background:var(--panel); padding:16px; box-shadow:0 10px 40px rgba(0,0,0,.4);">
+      <h3 style="margin:0 0 8px;">📤 Subir a Microsip</h3>
+      <p style="font-size:12px; margin:0 0 8px;"><b>${escapeHtml(a.nombre_completo)}</b> · No. ${escapeHtml(a.numero_empleado)} · ${escapeHtml(a.puesto || 'sin puesto')}</p>
+      <div class="field"><label>Departamento en Microsip</label><select id="altaMsDepto">${deptos.map(x => `<option ${x === a.departamento ? 'selected' : ''}>${escapeHtml(x)}</option>`).join('')}</select></div>
+      <div class="field"><label>Salario diario para Microsip</label><input id="altaMsSd" type="number" step="0.01" value="${sd}" />
+        <span style="font-size:11px; color:var(--muted);">Propuesto: sueldo quincenal ÷ 15. Ajústalo al salario con el que lo da de alta el despacho.</span></div>
+      <p style="font-size:11px; color:var(--muted);">Registro patronal, frecuencia de pago, régimen y demás se copian del último empleado activo, como los tiene Microsip. Si el puesto es nuevo, también se crea en Microsip.</p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="secondary" onclick="altasMicrosipEnviar(${id}, true, this)">🧪 Probar (no guarda nada)</button>
+        <button class="primary" onclick="altasMicrosipEnviar(${id}, false, this)">📤 Subir</button>
+        <button class="secondary" onclick="document.getElementById('altaMsCaja').remove()">Cancelar</button>
+      </div>
+      <div id="altaMsRes" style="font-size:12px; margin-top:8px;"></div>
+    </div>`);
+}
+
+async function altasMicrosipEnviar(id, probar, btn) {
+  const res = document.getElementById('altaMsRes');
+  const body = { salario_diario: parseFloat(document.getElementById('altaMsSd').value || '0'),
+                 departamento: document.getElementById('altaMsDepto').value, probar };
+  if (!probar && !confirm('¿Dar de alta a esta persona en Microsip? Se guarda en la base de Microsip configurada.')) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api(`/api/rh/altas/${id}/microsip`, { method: 'POST', body: JSON.stringify(body) });
+      if (probar) {
+        res.innerHTML = `<span style="color:#28A050;">✅ Microsip sí lo acepta (base ${escapeHtml(r.base || '')}). No se guardó nada.${r.puesto_creado ? ' El puesto se va a crear.' : ''}</span>`;
+      } else {
+        document.getElementById('altaMsCaja').remove();
+        alert(`✅ Dado de alta en Microsip (${r.base || ''}) con el No. ${r.numero}.${r.puesto_creado ? ' También se creó el puesto.' : ''}`);
+        renderAdmin();
+      }
+    } catch (e) { res.innerHTML = `<span style="color:var(--urgente);">${escapeHtml(e.message)}</span>`; }
+  });
 }
 
 const NOMBRES_TIPO_MONITOREO = { web: '🌐 Web', programa: '🖥️ Programa', documento: '📄 Documento' };
@@ -29739,7 +29832,7 @@ function renderAccesosModulos(tabsHtml, usuarios) {
       <thead><tr>
         <th>Persona</th><th>Rol</th>
         <th class="col-check">Tickets${casillaTodoColumna('acceso_tickets')}</th><th class="col-check">Reparaciones${casillaTodoColumna('acceso_reparaciones')}</th><th class="col-check">Laboratorio${casillaTodoColumna('acceso_laboratorio')}</th><th class="col-check" title="Puede recibir de vuelta y entregar trabajos de Laboratorio en su sucursal">Recibir/Entregar Lab.${casillaTodoColumna('acceso_laboratorio_entrega')}</th><th class="col-check" title="Logística de reparaciones: revisión por calidad, listo para envío y entrega al chofer (ve todas las reparaciones)">Logística Rep.${casillaTodoColumna('acceso_logistica_reparaciones')}</th><th class="col-check" title="Ve el módulo de Proyectos (los suyos)">Proyectos${casillaTodoColumna('acceso_proyectos')}</th><th class="col-check" title="Crea y administra proyectos: fechas, horas, tareas y firmas (web y app)">Admin. Proyectos${casillaTodoColumna('admin_proyectos')}</th><th class="col-check" title="Checa entrada, comida y salida desde la app con selfie y ubicación (RH registra su foto en RH → Checador app)">Checador app${casillaTodoColumna('acceso_checador')}</th><th class="col-check">Entregas${casillaTodoColumna('acceso_entregas')}</th><th class="col-check">Precios${casillaTodoColumna('acceso_checador_precio')}</th><th class="col-check" title="Inventarios a puerta abierta en la app (contar con lote, ubicación, máximo y mínimo)">Inventarios${casillaTodoColumna('acceso_inventarios')}</th><th class="col-check">Equipos${casillaTodoColumna('acceso_equipos')}</th>
-        <th class="col-check">Compras${casillaTodoColumna('acceso_compras')}</th><th class="col-check">RH${casillaTodoColumna('acceso_rh')}</th><th class="col-check">Marketing${casillaTodoColumna('acceso_marketing')}</th><th class="col-check">CRM${casillaTodoColumna('acceso_crm')}</th><th class="col-check">🐭${casillaTodoColumna('acceso_asistente_ia')}</th><th class="col-check" title="Ver datos sensibles de empleados">Datos RH${casillaTodoColumna('acceso_datos_empleado_rh')}</th><th class="col-check" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad) — distinto de la columna 'Monitoreo' de más adelante, que es si a ESA persona se le vigila">Ver Monitoreo${casillaTodoColumna('acceso_monitoreo')}</th><th class="col-check">🛍️ Shopify${casillaTodoColumna('acceso_shopify')}</th><th class="col-check" title="Tomar/llamar turnos en su sucursal">🎫 Turnos${casillaTodoColumna('acceso_turnos')}</th>${META.modulo_soporte ? `<th class="col-check" title="Área de soporte técnico: crear y atender reportes">🛠️ Soporte${casillaTodoColumna('acceso_soporte')}</th><th class="col-check" title="Admin. Soporte: agrega y quita opciones de las listas (modelos, fallas, técnicos…). Sin esto solo llena reportes.">Admin. Soporte${casillaTodoColumna('admin_soporte')}</th>` : ''}
+        <th class="col-check">Compras${casillaTodoColumna('acceso_compras')}</th><th class="col-check">RH${casillaTodoColumna('acceso_rh')}</th><th class="col-check">Marketing${casillaTodoColumna('acceso_marketing')}</th><th class="col-check">CRM${casillaTodoColumna('acceso_crm')}</th><th class="col-check">🐭${casillaTodoColumna('acceso_asistente_ia')}</th><th class="col-check" title="Ver datos sensibles de empleados">Datos RH${casillaTodoColumna('acceso_datos_empleado_rh')}</th>${META.rh && META.rh.altas_mark ? `<th class="col-check" title="Área de Sistemas: liga las altas de personal a una cuenta y las sube a Microsip">🖥️ Sistemas${casillaTodoColumna('acceso_sistemas')}</th>` : ''}<th class="col-check" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad) — distinto de la columna 'Monitoreo' de más adelante, que es si a ESA persona se le vigila">Ver Monitoreo${casillaTodoColumna('acceso_monitoreo')}</th><th class="col-check">🛍️ Shopify${casillaTodoColumna('acceso_shopify')}</th><th class="col-check" title="Tomar/llamar turnos en su sucursal">🎫 Turnos${casillaTodoColumna('acceso_turnos')}</th>${META.modulo_soporte ? `<th class="col-check" title="Área de soporte técnico: crear y atender reportes">🛠️ Soporte${casillaTodoColumna('acceso_soporte')}</th><th class="col-check" title="Admin. Soporte: agrega y quita opciones de las listas (modelos, fallas, técnicos…). Sin esto solo llena reportes.">Admin. Soporte${casillaTodoColumna('admin_soporte')}</th>` : ''}
         <th class="col-check">Dashboard${casillaTodoColumna('acceso_dashboard')}</th><th class="col-check">Admin.${casillaTodoColumna('acceso_administracion')}</th><th class="col-check">Monitoreo${casillaTodoColumna('monitoreo_activo')}</th>
       </tr></thead>
       <tbody id="tbody_accesos">
@@ -29775,6 +29868,7 @@ function renderAccesosModulos(tabsHtml, usuarios) {
               : `<input type="checkbox" ${u.acceso_crm ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_crm', this)" data-campo="acceso_crm" />`}</td>
             <td class="col-check"><input type="checkbox" ${u.acceso_asistente_ia ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_asistente_ia', this)" title="Acceso al asistente Mouse" data-campo="acceso_asistente_ia" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_datos_empleado_rh ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_datos_empleado_rh', this)" title="Ver datos sensibles de empleados (salario, Microsip) en RH" data-campo="acceso_datos_empleado_rh" /></td>
+            ${META.rh && META.rh.altas_mark ? `<td class="col-check"><input type="checkbox" ${u.acceso_sistemas ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_sistemas', this)" title="Sistemas: ligar altas a una cuenta y subirlas a Microsip" data-campo="acceso_sistemas" /></td>` : ''}
             <td class="col-check"><input type="checkbox" ${u.acceso_monitoreo ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_monitoreo', this)" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad de empleados)" data-campo="acceso_monitoreo" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_shopify ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_shopify', this)" title="Acceso al módulo de Shopify" data-campo="acceso_shopify" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_turnos ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_turnos', this)" title="Tomar/llamar turnos en su sucursal" data-campo="acceso_turnos" /></td>
@@ -32884,6 +32978,9 @@ async function abrirEditarUsuario(id) {
         <label style="font-size:12px; display:flex; align-items:center; gap:6px;">
           <input type="checkbox" id="e_acceso_datos_empleado_rh" ${u.acceso_datos_empleado_rh ? 'checked' : ''} /> Ver datos sensibles de empleados en RH (salario, Microsip)
         </label>
+        ${META.rh && META.rh.altas_mark ? `<label style="font-size:12px; display:flex; align-items:center; gap:6px;">
+          <input type="checkbox" id="e_acceso_sistemas" ${u.acceso_sistemas ? 'checked' : ''} /> 🖥️ Sistemas (liga las altas de personal a una cuenta y las sube a Microsip)
+        </label>` : ''}
         <label style="font-size:12px; display:flex; align-items:center; gap:6px;" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad de empleados)">
           <input type="checkbox" id="e_acceso_monitoreo" ${u.acceso_monitoreo ? 'checked' : ''} /> Ver módulo de 🕵️ Monitoreo
         </label>
@@ -32964,6 +33061,7 @@ async function guardarEdicionUsuario(id) {
     payload.acceso_crm = document.getElementById('e_acceso_crm').checked;
     payload.acceso_asistente_ia = document.getElementById('e_acceso_asistente_ia').checked;
     payload.acceso_datos_empleado_rh = document.getElementById('e_acceso_datos_empleado_rh').checked;
+    if (document.getElementById('e_acceso_sistemas')) payload.acceso_sistemas = document.getElementById('e_acceso_sistemas').checked;
     payload.acceso_monitoreo = document.getElementById('e_acceso_monitoreo').checked;
     payload.acceso_shopify = document.getElementById('e_acceso_shopify').checked;
     payload.acceso_turnos = document.getElementById('e_acceso_turnos').checked;

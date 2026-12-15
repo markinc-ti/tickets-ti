@@ -1127,6 +1127,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "acceso_turnos": usuario.get("acceso_turnos", True),
             "acceso_soporte": usuario.get("acceso_soporte", False),
             "admin_soporte": bool(usuario.get("admin_soporte", False) or usuario["rol"] == "admin"),
+            "acceso_sistemas": bool(usuario.get("acceso_sistemas", False)),
             "acceso_inventarios": bool(usuario.get("acceso_inventarios", False) or usuario["rol"] == "admin"),
             "acceso_dashboard": usuario.get("acceso_dashboard", True) if es_admin else True,
             "restriccion_categoria": usuario.get("restriccion_categoria") if es_admin else None,
@@ -1148,7 +1149,9 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
         "mi_ventanilla_turnos": usuario.get("ventanilla_turnos"),
         "terminos": _terminos_empresa(usuario["empresa_id"]) if usuario["rol"] != "master" else {},
         # RH sin Microsip (ej. Peymar): alta de personal y nómina semanal aquí; bienvenida opcional.
-        "rh": db.config_rh_empresa(usuario["empresa_id"]) if usuario.get("empresa_id") else {},
+        "rh": ({**db.config_rh_empresa(usuario["empresa_id"]),
+                # Mark Inc: RH da de alta al personal desde la app (RH → Altas) y Sistemas lo liga y lo sube a Microsip.
+                "altas_mark": _nomina_microsip_aplica(usuario["empresa_id"])} if usuario.get("empresa_id") else {}),
         # Soporte técnico (Peymar): si la empresa tiene el módulo (para mostrar el permiso en Accesos).
         "modulo_soporte": bool(db.obtener_modulos_empresa(usuario["empresa_id"]).get("acceso_soporte")) if usuario.get("empresa_id") else False,
         # Firma como Dirección los pendientes de Soporte (botón "✍️ Firmas de Dirección").
@@ -1233,10 +1236,21 @@ def api_mi_cuenta_nomina(usuario: dict = Depends(requiere_empresa)):
     persona, config, motivo = _mi_nomina_contexto(usuario)
     if motivo:
         return {"disponible": False, "motivo": motivo, "oculto": not _nomina_microsip_aplica(usuario["empresa_id"])}
+    alta = db.obtener_alta_rh(usuario["empresa_id"], usuario["id"])
+    alta = alta if alta and alta.get("alta_rh_en") else None
     try:
         emp, recibos = microsip_nomina.listar_recibos(config, persona["numero_empleado"])
     except Exception as e:
-        return {"disponible": False, "motivo": f"No se pudo consultar Microsip: {e}"}
+        if not alta:
+            return {"disponible": False, "motivo": f"No se pudo consultar Microsip: {e}"}
+        emp, recibos = None, []
+    if not emp and alta:
+        # Dado de alta desde la app y todavía sin nómina en Microsip: ve sus recibos de efectivo ("Sueldo de la quincena").
+        return {"disponible": True, "sin_microsip": True,
+                "empleado": {"numero": alta["numero_empleado"], "nombre": alta["nombre_completo"], "rfc": alta.get("rfc"),
+                             "curp": alta.get("curp"), "nss": alta.get("nss"), "fecha_ingreso": alta.get("fecha_ingreso")},
+                "puede_imprimir": False, "recibos": [],
+                "quincenas": _mis_quincenas(usuario["empresa_id"], persona["numero_empleado"], [])}
     if not emp:
         return {"disponible": False, "motivo": "Tu número de empleado no está en la nómina de Microsip."}
     return {"disponible": True,
@@ -1255,6 +1269,12 @@ def _mis_quincenas(empresa_id, numero, recibos):
         efectivo = efectivo_rh.pagos_cerrados_empleado(empresa_id, numero)
     except Exception:
         efectivo = {}
+    try:
+        sin = db.numeros_sin_nomina(empresa_id)
+    except Exception:
+        sin = {}
+    num_sin = str(numero).strip() in sin
+    desde_nomina = sin.get(str(numero).strip())
     out, usados = {}, set()
     for r in recibos:
         if r.get("cancelado"):
@@ -1278,6 +1298,7 @@ def _mis_quincenas(empresa_id, numero, recibos):
         x.update({"efectivo": ef["efectivo"] if ef else 0, "ahorro": ef["ahorro"] if ef else 0, "abono": ef["abono"] if ef else 0,
                   "efectivo_neto": ef["neto"] if ef else 0, "con_efectivo": bool(ef)})
         x["total"] = round((x["nomina"] or 0) + x["efectivo_neto"], 2)
+        x["sin_nomina"] = x["nomina"] is None and num_sin and (desde_nomina is None or str(x.get("inicio") or "") < str(desde_nomina))
         lista.append(x)
     lista.sort(key=lambda x: (x.get("fecha_pago") or x.get("inicio") or ""), reverse=True)
     return lista
@@ -1291,21 +1312,27 @@ def api_mi_recibo_quincena(inicio: str, tipo: str = "Normal", usuario: dict = De
     if motivo:
         raise HTTPException(status_code=400, detail=motivo)
     eid, num = usuario["empresa_id"], persona["numero_empleado"]
+    alta = db.obtener_alta_rh(eid, usuario["id"])
+    alta = alta if alta and alta.get("alta_rh_en") else None
     try:
         emp, recibos = microsip_nomina.listar_recibos(config, num)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+        if not alta:
+            raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+        emp, recibos = None, []
     q = next((x for x in _mis_quincenas(eid, num, recibos) if x["inicio"] == inicio and (x.get("tipo") or "Normal") == tipo), None)
     if not q:
         raise HTTPException(status_code=404, detail="No hay recibo de esa quincena.")
     ef = efectivo_rh.pagos_cerrados_empleado(eid, num).get(inicio) if q["con_efectivo"] else None
     try:
-        puesto = microsip_nomina.puesto_empleado(config, num)
+        puesto = microsip_nomina.puesto_empleado(config, num) if emp else ""
     except Exception:
-        puesto = (ef or {}).get("puesto") or ""
+        puesto = ""
+    puesto = puesto or (ef or {}).get("puesto") or (alta or {}).get("puesto") or ""
     fila = {"numero": str(emp["numero"]) if emp else str(num), "nombre": (emp or {}).get("nombre") or persona.get("nombre_completo") or "",
             "puesto": puesto, "nomina": q["nomina"], "efectivo": q["efectivo"], "ahorro": q["ahorro"], "abono": q["abono"],
-            "neto": q["efectivo_neto"], "nota": (ef or {}).get("nota"), "prestamo_id": (ef or {}).get("prestamo_id")}
+            "neto": q["efectivo_neto"], "nota": (ef or {}).get("nota"), "prestamo_id": (ef or {}).get("prestamo_id"),
+            "sin_nomina": q.get("sin_nomina")}
     datos = {"quincena": {"inicio": q["inicio"] or inicio, "fin": q["fin"] or inicio, "cerrada": True}, "filas": [fila],
              "totales": {k: fila[k] for k in ("efectivo", "ahorro", "abono", "neto")}}
     efectivo_rh.agregar_restante_prestamo(eid, datos)
@@ -2766,6 +2793,7 @@ class ActualizacionUsuario(BaseModel):
     acceso_turnos: Optional[bool] = None
     acceso_soporte: Optional[bool] = None
     admin_soporte: Optional[bool] = None
+    acceso_sistemas: Optional[bool] = None
     ventanilla_turnos: Optional[str] = None
     monitoreo_activo: Optional[bool] = None
     sucursal_id: Optional[int] = None
@@ -2964,7 +2992,7 @@ def api_actualizar_usuario(usuario_id: int, payload: ActualizacionUsuario, admin
                            acceso_monitoreo=payload.acceso_monitoreo,
                            acceso_shopify=payload.acceso_shopify,
                            acceso_turnos=payload.acceso_turnos,
-                           acceso_soporte=payload.acceso_soporte, admin_soporte=payload.admin_soporte,
+                           acceso_soporte=payload.acceso_soporte, admin_soporte=payload.admin_soporte, acceso_sistemas=payload.acceso_sistemas,
                            monitoreo_activo=payload.monitoreo_activo,
                            **kwargs_extra)
     return {"ok": True}
@@ -14961,12 +14989,14 @@ class PersonalRHIn(BaseModel):
     pasar_a_checadores: Optional[bool] = None
 
 
-def _pasar_a_checadores(empresa_id, persona, quien_id):
+def _pasar_a_checadores(empresa_id, persona, quien_id, solo=None):
     """Da de alta (o actualiza el nombre de) la persona en TODOS los checadores
     conectados de la empresa, con su No. de empleado. Después solo se registra la
     cara o la huella en el checador. No toca a nadie más: si en un checador ese
     número ya es de otra persona ligada, ese checador se salta y se avisa."""
     checadores, gente, _ = db.datos_red_checadores(empresa_id)
+    if solo:   # solo los checadores elegidos (por SN o por nombre)
+        checadores = [k for k in checadores if k["sn"] in solo or (k.get("nombre") or "") in solo]
     pin = asistencia.normalizar_codigo(persona.get("numero_empleado"))
     enviados, omitidos = [], []
     if not checadores:
@@ -15177,8 +15207,18 @@ def _agregar_nomina_quincena(empresa_id, datos):
     except Exception as e:
         netos = {}
         datos["aviso"] = ((datos.get("aviso") or "") + f" No se pudo leer la nómina de Microsip ({e}).").strip()
+    try:   # dados de alta desde la app que todavía no entran a la nómina: "Sueldo de la quincena"
+        sin_nomina = db.numeros_sin_nomina(empresa_id)
+        altas = {str(p["numero_empleado"]).strip(): p for p in db.listar_altas_rh(empresa_id)}
+    except Exception:
+        sin_nomina, altas = {}, {}
     for f in datos["filas"]:
-        f["nomina"] = netos.get(str(f["numero"]))
+        num = str(f["numero"]).strip()
+        f["nomina"] = netos.get(num)
+        desde = sin_nomina.get(num, "-")
+        f["sin_nomina"] = f["nomina"] is None and num in sin_nomina and (desde is None or q["inicio"] < str(desde))
+        if not f.get("puesto") and num in altas:
+            f["puesto"] = altas[num].get("puesto") or ""
         f["total_quincena"] = round((f["nomina"] or 0) + f["neto"], 2)
     datos["totales"]["nomina"] = round(sum(f["nomina"] or 0 for f in datos["filas"]), 2)
     datos["totales"]["total_quincena"] = round(datos["totales"]["nomina"] + datos["totales"]["neto"], 2)
@@ -15463,6 +15503,326 @@ def api_editar_personal_rh(usuario_id: int, payload: PersonalRHIn, usuario: dict
                                      "caras usa Asistencia → 🔌 Conexión checadores → «Poner el No. de empleado».")
         elif antes.get("nombre_completo") != despues.get("nombre_completo"):
             r["checadores_alta"] = _pasar_a_checadores(usuario["empresa_id"], despues, usuario["id"])
+    return r
+
+
+# ======================= Altas de personal de Mark Inc desde la app (dic 2026) =======================
+# Pedido de David: RH da de alta al empleado desde la app (datos, puesto con +, sueldo quincenal y
+# biométrico). Hay quien entra a la nómina hasta que cumple 1 mes: mientras tanto su recibo único dice
+# "Sueldo de la quincena" (todo en efectivo). Solo Sistemas (permiso aparte) le da acceso a la app y lo
+# sube a Microsip. Solo empresas con Microsip (Mark Inc); Peymar sigue con su RH → Personal.
+
+def _requiere_altas_mark(usuario):
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        raise HTTPException(status_code=403, detail="Esta empresa da de alta a su personal en RH → Personal.")
+
+
+def _es_sistemas(usuario):
+    return bool(usuario.get("acceso_sistemas"))
+
+
+def requiere_sistemas(usuario: dict = Depends(requiere_empresa)):
+    usuario = _con_permisos(usuario)
+    if not _es_sistemas(usuario):
+        raise HTTPException(status_code=403, detail="Solo el área de Sistemas (permiso «Sistemas» en Administrar → Accesos).")
+    _requiere_altas_mark(usuario)
+    return usuario
+
+
+def requiere_rh_o_sistemas(usuario: dict = Depends(requiere_empresa)):
+    usuario = _con_permisos(usuario)
+    if not (usuario.get("acceso_datos_empleado_rh") or _es_sistemas(usuario)):
+        raise HTTPException(status_code=403, detail="Necesitas el permiso «Datos RH» o «Sistemas».")
+    _requiere_altas_mark(usuario)
+    return usuario
+
+
+def _catalogos_ms_seguro(empresa_id):
+    try:
+        config = db.obtener_config_microsip(empresa_id)
+        if MICROSIP_DISPONIBLE and config and config.get("microsip_host"):
+            import microsip_altas
+            return microsip_altas.catalogos(config), None
+        return {"puestos": [], "deptos": [], "numero_maximo": 0}, "Microsip no está configurado."
+    except Exception as e:
+        return {"puestos": [], "deptos": [], "numero_maximo": 0}, f"No se pudo leer Microsip ({e})."
+
+
+def _estado_alta(a):
+    pasos = {
+        "datos": True,
+        "sueldo": a.get("sueldo_quincenal") is not None,
+        "biometrico": bool(a.get("en_checadores")),
+        "cuenta": bool(a.get("cuenta_ligada_en") or (a.get("acceso_app") and not str(a.get("username") or "").startswith("emp"))),
+        "microsip": bool(a.get("microsip_subido_en")),
+    }
+    a["pasos"] = pasos
+    a["pendiente_sistemas"] = not (pasos["cuenta"] and pasos["microsip"])
+    # Aviso a RH: ya cumple 1 mes y sigue sin nómina.
+    a["cumple_mes"] = False
+    if a.get("en_nomina") is False and a.get("fecha_ingreso"):
+        try:
+            a["cumple_mes"] = (db.ahora().date() - date.fromisoformat(str(a["fecha_ingreso"])[:10])).days >= 30
+        except Exception:
+            pass
+    return a
+
+
+@app.get("/api/rh/altas")
+def api_altas_mark(pendientes: bool = False, usuario: dict = Depends(requiere_rh_o_sistemas)):
+    eid = usuario["empresa_id"]
+    cat, aviso = _catalogos_ms_seguro(eid)
+    locales = db.puestos_locales(eid)
+    nombres_ms = {p["nombre"].upper() for p in cat["puestos"]}
+    puestos = [{"nombre": p["nombre"], "microsip": True} for p in cat["puestos"]]
+    puestos += [{"nombre": p["nombre"], "microsip": False} for p in locales if p["nombre"].upper() not in nombres_ms]
+    puestos.sort(key=lambda p: p["nombre"].upper())
+    siguiente = max(int(db.siguiente_numero_empleado(eid)), cat["numero_maximo"] + 1)
+    return {
+        "altas": [_estado_alta(a) for a in db.listar_altas_rh(eid, solo_pendientes=pendientes)],
+        "puestos": puestos,
+        "departamentos": [d["nombre"] for d in cat["deptos"]],
+        "sucursales": [{"id": s["id"], "nombre": s["nombre"]} for s in db.listar_sucursales_reparacion(eid)],
+        "checadores": [{"sn": k["sn"], "nombre": k.get("nombre") or k["sn"], "sucursal": k.get("sucursal")}
+                       for k in db.listar_checadores_adms(eid) if k.get("empresa_id") == eid and k.get("activo")],
+        "siguiente_numero": str(siguiente),
+        "es_sistemas": _es_sistemas(usuario),
+        "es_rh": bool(usuario.get("acceso_datos_empleado_rh")),
+        "aviso": aviso,
+    }
+
+
+class PuestoNuevoIn(BaseModel):
+    nombre: str = Field(min_length=2, max_length=60)
+
+
+@app.post("/api/rh/altas/puestos")
+def api_altas_puesto_nuevo(payload: PuestoNuevoIn, usuario: dict = Depends(requiere_rh_o_sistemas)):
+    """El + del puesto: si no existe en Microsip se crea aquí y Sistemas lo sube a Microsip junto con el empleado."""
+    nombre = re.sub(r"\s+", " ", payload.nombre).strip().upper()
+    db.crear_puesto_local(usuario["empresa_id"], nombre, usuario["id"])
+    return {"nombre": nombre}
+
+
+class AltaMarkIn(BaseModel):
+    nombres: Optional[str] = Field(default=None, max_length=80)
+    apellido_paterno: Optional[str] = Field(default=None, max_length=60)
+    apellido_materno: Optional[str] = Field(default=None, max_length=60)
+    numero_empleado: Optional[str] = None
+    fecha_ingreso: Optional[str] = None
+    sucursal_id: Optional[int] = None
+    departamento: Optional[str] = Field(default=None, max_length=80)
+    puesto: Optional[str] = Field(default=None, max_length=60)
+    jefe_directo: Optional[str] = Field(default=None, max_length=150)
+    telefono_whatsapp: Optional[str] = None
+    email: Optional[str] = Field(default=None, max_length=150)
+    rfc: Optional[str] = None
+    curp: Optional[str] = None
+    nss: Optional[str] = Field(default=None, max_length=20)
+    fecha_nacimiento: Optional[str] = None
+    estado_civil: Optional[str] = Field(default=None, max_length=40)
+    sueldo_quincenal: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    en_nomina: Optional[bool] = None
+    efectivo_quincenal: Optional[float] = Field(default=None, ge=0, le=10_000_000)   # si ya está en nómina
+    ahorro_quincenal: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    # Biométrico: sin foto se da de alta con nombre y número; la foto se manda después con /api/rh/checadores/alta.
+    a_checadores: Optional[bool] = None
+    checadores: Optional[List[str]] = None
+
+
+def _datos_alta(usuario, payload: AltaMarkIn, excluir_id=None, parcial=False):
+    d = payload.model_dump(exclude_unset=parcial)
+    for k in ("nombres", "apellido_paterno", "apellido_materno"):
+        if k in d and d[k] is not None:
+            d[k] = re.sub(r"\s+", " ", d[k]).strip().upper() or None
+    if not parcial and (not d.get("nombres") or not d.get("apellido_paterno")):
+        raise HTTPException(status_code=400, detail="Escribe el nombre(s) y el apellido paterno.")
+    if any(k in d for k in ("nombres", "apellido_paterno", "apellido_materno")):
+        actual = db.obtener_alta_rh(usuario["empresa_id"], excluir_id) if excluir_id else {}
+        partes = [d.get("nombres", actual.get("nombres")), d.get("apellido_paterno", actual.get("apellido_paterno")),
+                  d.get("apellido_materno", actual.get("apellido_materno"))]
+        d["nombre_completo"] = " ".join(p for p in partes if p)
+    fecha = d.pop("fecha_ingreso", None)
+    if fecha:
+        try:
+            f = date.fromisoformat(fecha[:10])
+        except Exception:
+            raise HTTPException(status_code=400, detail="Fecha de ingreso inválida.")
+        if f > db.ahora().date() + timedelta(days=31):
+            raise HTTPException(status_code=400, detail="La fecha de ingreso es de más de un mes adelante.")
+        d["fecha_ingreso"] = f.isoformat()
+    elif not parcial:
+        raise HTTPException(status_code=400, detail="Pon la fecha de ingreso.")
+    depto = d.pop("departamento", None)
+    datos = _validar_personal(usuario, {k: v for k, v in d.items()
+                                        if k in ("nombre_completo", "numero_empleado", "puesto", "sucursal_id", "telefono_whatsapp",
+                                                 "rfc", "curp", "email", "nss", "fecha_nacimiento", "estado_civil", "jefe_directo")},
+                              excluir_id=excluir_id)
+    if fecha:
+        datos["fecha_ingreso"] = d["fecha_ingreso"]
+    if depto is not None or not parcial:
+        datos["departamento"] = (depto or "").strip() or None
+    if datos.get("puesto"):
+        datos["puesto"] = re.sub(r"\s+", " ", datos["puesto"]).strip().upper()
+    return d, datos
+
+
+def _efectivo_de_alta(eid, numero, nombre, sueldo, en_nomina, efectivo, ahorro, quien):
+    """Sin nómina: todo el sueldo quincenal va en efectivo. Con nómina: el efectivo aparte que diga RH."""
+    monto = (sueldo or 0) if en_nomina is False else (efectivo or 0)
+    if not monto and not ahorro:
+        return
+    if (ahorro or 0) > monto:
+        raise HTTPException(status_code=400, detail="El ahorro no puede ser mayor que lo que se le paga en efectivo.")
+    efectivo_rh.guardar_config(eid, str(numero), nombre, monto, ahorro or 0, True,
+                               "Alta desde la app" + (" · sin nómina (sueldo de alta)" if en_nomina is False else ""), quien)
+
+
+@app.post("/api/rh/altas")
+def api_alta_mark(payload: AltaMarkIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    _requiere_altas_mark(usuario)
+    eid = usuario["empresa_id"]
+    if not str(payload.numero_empleado or "").strip():
+        cat, _ = _catalogos_ms_seguro(eid)
+        payload.numero_empleado = str(max(int(db.siguiente_numero_empleado(eid)), cat["numero_maximo"] + 1))
+    d, datos = _datos_alta(usuario, payload)
+    if d.get("sueldo_quincenal") is None:
+        raise HTTPException(status_code=400, detail="Pon el sueldo quincenal.")
+    uid = db.crear_personal_rh(eid, datos)
+    db.actualizar_personal_rh(eid, uid, {k: datos[k] for k in ("departamento",) if k in datos})
+    db.actualizar_alta_rh(eid, uid, {
+        "nombres": d.get("nombres"), "apellido_paterno": d.get("apellido_paterno"), "apellido_materno": d.get("apellido_materno"),
+        "sueldo_quincenal": d.get("sueldo_quincenal"), "en_nomina": bool(d.get("en_nomina")),
+        "alta_rh_en": db.ahora().strftime("%Y-%m-%d %H:%M:%S"), "alta_rh_por": usuario["id"],
+    })
+    _efectivo_de_alta(eid, datos["numero_empleado"], datos["nombre_completo"], d.get("sueldo_quincenal"),
+                      bool(d.get("en_nomina")), d.get("efectivo_quincenal"), d.get("ahorro_quincenal"), usuario["id"])
+    alta = db.obtener_alta_rh(eid, uid)
+    r = _estado_alta(alta)
+    if d.get("a_checadores"):
+        r["checadores_alta"] = _pasar_a_checadores(eid, {**alta, "nombre_completo": alta["nombre_completo"]}, usuario["id"],
+                                                   solo=d.get("checadores") or None)
+    return r
+
+
+@app.put("/api/rh/altas/{usuario_id}")
+def api_editar_alta_mark(usuario_id: int, payload: AltaMarkIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    _requiere_altas_mark(usuario)
+    eid = usuario["empresa_id"]
+    antes = db.obtener_alta_rh(eid, usuario_id)
+    if not antes or not antes.get("alta_rh_en"):
+        raise HTTPException(status_code=404, detail="No encontré esa alta.")
+    d, datos = _datos_alta(usuario, payload, excluir_id=usuario_id, parcial=True)
+    if antes.get("microsip_subido_en") and "numero_empleado" in datos and datos["numero_empleado"] != str(antes["numero_empleado"]):
+        raise HTTPException(status_code=400, detail="Ya está en Microsip: el No. de empleado ya no se puede cambiar aquí.")
+    db.actualizar_personal_rh(eid, usuario_id, datos)
+    db.actualizar_alta_rh(eid, usuario_id, {k: d[k] for k in ("nombres", "apellido_paterno", "apellido_materno",
+                                                              "sueldo_quincenal", "en_nomina") if k in d})
+    despues = db.obtener_alta_rh(eid, usuario_id)
+    if antes.get("en_nomina") is False and despues.get("en_nomina"):
+        # Lo pasaron a nómina desde la edición: desde la siguiente quincena; el efectivo aparte es el que digan (o 0).
+        hoy = db.ahora().date()
+        sig = date(hoy.year, hoy.month, 16) if hoy.day <= 15 else (date(hoy.year + (hoy.month == 12), hoy.month % 12 + 1, 1))
+        db.actualizar_alta_rh(eid, usuario_id, {"nomina_desde": sig.isoformat()})
+        d.setdefault("efectivo_quincenal", 0)
+        cfg0 = efectivo_rh.configuraciones(eid).get(str(despues["numero_empleado"])) or {}
+        d.setdefault("ahorro_quincenal", min(float(cfg0.get("ahorro_quincenal") or 0), float(d["efectivo_quincenal"] or 0)))
+    if any(k in d for k in ("sueldo_quincenal", "en_nomina", "efectivo_quincenal", "ahorro_quincenal")):
+        cfg = efectivo_rh.configuraciones(eid).get(str(despues["numero_empleado"])) or {}
+        _efectivo_de_alta(eid, despues["numero_empleado"], despues["nombre_completo"], despues.get("sueldo_quincenal"),
+                          despues.get("en_nomina"),
+                          d.get("efectivo_quincenal", cfg.get("efectivo_quincenal")),
+                          d.get("ahorro_quincenal", cfg.get("ahorro_quincenal")), usuario["id"])
+    r = _estado_alta(despues)
+    if d.get("a_checadores"):
+        r["checadores_alta"] = _pasar_a_checadores(eid, despues, usuario["id"], solo=d.get("checadores") or None)
+    return r
+
+
+class EnNominaIn(BaseModel):
+    efectivo_quincenal: float = Field(default=0, ge=0, le=10_000_000)
+    desde: Optional[str] = None
+
+
+@app.post("/api/rh/altas/{usuario_id}/en-nomina")
+def api_alta_en_nomina(usuario_id: int, payload: EnNominaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Ya entró a la nómina (p. ej. al cumplir 1 mes): desde esa quincena su recibo es nómina + efectivo aparte."""
+    _requiere_altas_mark(usuario)
+    eid = usuario["empresa_id"]
+    a = db.obtener_alta_rh(eid, usuario_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="No encontré a esa persona.")
+    ini, _ = efectivo_rh.quincena_de(payload.desde)
+    db.actualizar_alta_rh(eid, usuario_id, {"en_nomina": True, "nomina_desde": ini.isoformat()})
+    cfg = efectivo_rh.configuraciones(eid).get(str(a["numero_empleado"])) or {}
+    ahorro = float(cfg.get("ahorro_quincenal") or 0)
+    if ahorro > payload.efectivo_quincenal:
+        ahorro = payload.efectivo_quincenal
+    efectivo_rh.guardar_config(eid, str(a["numero_empleado"]), a["nombre_completo"], payload.efectivo_quincenal, ahorro, True,
+                               f"En nómina desde la quincena del {ini.isoformat()}", usuario["id"])
+    return _estado_alta(db.obtener_alta_rh(eid, usuario_id))
+
+
+class CuentaAltaIn(BaseModel):
+    username: str = Field(min_length=3, max_length=60)
+    password: str = Field(min_length=6, max_length=100)
+
+
+@app.post("/api/rh/altas/{usuario_id}/cuenta")
+def api_alta_cuenta(usuario_id: int, payload: CuentaAltaIn, usuario: dict = Depends(requiere_sistemas)):
+    """Sistemas: le crea su usuario y contraseña para entrar a la app (queda ligado a su alta, checadas y recibos)."""
+    eid = usuario["empresa_id"]
+    a = db.obtener_alta_rh(eid, usuario_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="No encontré a esa persona.")
+    username = payload.username.strip().lower()
+    if not re.fullmatch(r"[a-z0-9._-]+", username):
+        raise HTTPException(status_code=400, detail="El usuario solo lleva letras, números, punto, guion o guion bajo.")
+    otro = db.obtener_usuario_por_username(username)
+    if otro and otro["id"] != usuario_id:
+        raise HTTPException(status_code=400, detail="Ese usuario ya existe. Escoge otro.")
+    db.dar_acceso_app(eid, usuario_id, username, payload.password)
+    db.actualizar_alta_rh(eid, usuario_id, {"cuenta_ligada_en": db.ahora().strftime("%Y-%m-%d %H:%M:%S"),
+                                            "cuenta_ligada_por": usuario["id"]})
+    return {"ok": True, "username": username, "alta": _estado_alta(db.obtener_alta_rh(eid, usuario_id))}
+
+
+class MicrosipAltaIn(BaseModel):
+    salario_diario: float = Field(gt=0, le=100_000)
+    departamento: Optional[str] = None
+    probar: bool = False
+
+
+@app.post("/api/rh/altas/{usuario_id}/microsip")
+def api_alta_microsip(usuario_id: int, payload: MicrosipAltaIn, usuario: dict = Depends(requiere_sistemas)):
+    """Sistemas: da de alta al empleado (y su puesto, si es nuevo) en Microsip Nómina.
+    probar=true lo hace y lo deshace, para ver si Microsip lo acepta sin guardar nada."""
+    import microsip_altas
+    eid = usuario["empresa_id"]
+    a = db.obtener_alta_rh(eid, usuario_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="No encontré a esa persona.")
+    if a.get("microsip_subido_en") and not payload.probar:
+        raise HTTPException(status_code=400, detail=f"Ya se subió a Microsip el {a['microsip_subido_en'][:16]}.")
+    datos = {**a, "salario_diario": payload.salario_diario,
+             "departamento": (payload.departamento or a.get("departamento") or "").strip()}
+    faltan = microsip_altas.revisar(datos)
+    if faltan:
+        raise HTTPException(status_code=400, detail="Para subirlo a Microsip falta: " + ", ".join(faltan) + ". RH lo puede completar en su alta.")
+    cfg = _config_escritura_o_error(eid)
+    try:
+        r = microsip_altas.alta_empleado(cfg, datos, usuario.get("username"), probar=payload.probar)
+    except microsip_escritura.ErrorMicrosip as e:
+        raise HTTPException(status_code=400, detail=f"Microsip no lo aceptó — {e.paso}: {e.detalle}")
+    base = os.path.basename(str(r.get("base") or "").replace("\\", "/"))
+    if not payload.probar:
+        db.actualizar_alta_rh(eid, usuario_id, {"microsip_subido_en": db.ahora().strftime("%Y-%m-%d %H:%M:%S"),
+                                                "microsip_subido_por": usuario["id"], "microsip_empleado_id": r["empleado_id"],
+                                                "microsip_base": base})
+        if r.get("puesto_creado"):
+            db.puesto_local_en_microsip(eid, (a.get("puesto") or "").upper(), r["puesto_id"])
+    r["base"] = base
+    r["alta"] = _estado_alta(db.obtener_alta_rh(eid, usuario_id))
     return r
 
 
