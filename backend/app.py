@@ -15095,6 +15095,25 @@ def _valor(v, nombre):
     return round(v, 2)
 
 
+def _agregar_nomina_quincena(empresa_id, datos):
+    """Recibo único (dic 2026): a cada renglón le pone el neto de nómina depositado de esa quincena (Microsip)."""
+    q = datos["quincena"]
+    try:
+        config = db.obtener_config_microsip(empresa_id)
+        netos = microsip_nomina.netos_quincena(config, date.fromisoformat(q["inicio"]), date.fromisoformat(q["fin"])) \
+            if MICROSIP_DISPONIBLE and config and config.get("microsip_host") else {}
+    except Exception as e:
+        netos = {}
+        datos["aviso"] = ((datos.get("aviso") or "") + f" No se pudo leer la nómina de Microsip ({e}).").strip()
+    for f in datos["filas"]:
+        f["nomina"] = netos.get(str(f["numero"]))
+        f["total_quincena"] = round((f["nomina"] or 0) + f["neto"], 2)
+    datos["totales"]["nomina"] = round(sum(f["nomina"] or 0 for f in datos["filas"]), 2)
+    datos["totales"]["total_quincena"] = round(datos["totales"]["nomina"] + datos["totales"]["neto"], 2)
+    datos["nomina_encontrada"] = bool(netos)
+    return datos
+
+
 @app.get("/api/rh/efectivo")
 def api_rh_efectivo_quincena(inicio: Optional[str] = None, usuario: dict = Depends(requiere_datos_empleado_rh)):
     eid = _rh_efectivo(usuario)
@@ -15102,7 +15121,7 @@ def api_rh_efectivo_quincena(inicio: Optional[str] = None, usuario: dict = Depen
     datos = efectivo_rh.filas_quincena(eid, inicio, ms)
     datos["cerradas"] = efectivo_rh.quincenas_cerradas(eid)
     datos["aviso"] = aviso
-    return datos
+    return _agregar_nomina_quincena(eid, datos)
 
 
 class EfectivoFilaIn(BaseModel):
@@ -15276,13 +15295,13 @@ def api_rh_efectivo_pdf(inicio: Optional[str] = None, tipo: str = "lista", numer
     eid = _rh_efectivo(usuario)
     if ejemplo:
         ini, fin = efectivo_rh.quincena_de(inicio)
-        def fila(num, nom, pue, ef, ah, ab, nota=None, rest=None):
-            return {"numero": num, "nombre": nom, "puesto": pue, "efectivo": ef, "ahorro": ah, "abono": ab, "neto": round(ef - ah - ab, 2),
-                    "nota": nota, "prestamo_restante": rest, "prestamo_id": 1 if ab else None}
-        filas = [fila("901", "EMPLEADO DE PRUEBA UNO", "VENTAS MOSTRADOR", 2000, 300, 0),
-                 fila("902", "EMPLEADO DE PRUEBA DOS", "ALMACENISTA", 1500, 200, 250, None, 750),
-                 fila("903", "EMPLEADO DE PRUEBA TRES", "CHOFER A", 1800, 0, 0, "2 faltas: se ajustó el efectivo"),
-                 fila("904", "EMPLEADO DE PRUEBA CUATRO", "AUXILIAR ADMINISTRATIVO", 1200, 100, 400, None, 0)]
+        def fila(num, nom, pue, nomina, ef, ah, ab, nota=None, rest=None):
+            return {"numero": num, "nombre": nom, "puesto": pue, "nomina": nomina, "efectivo": ef, "ahorro": ah, "abono": ab,
+                    "neto": round(ef - ah - ab, 2), "nota": nota, "prestamo_restante": rest, "prestamo_id": 1 if ab else None}
+        filas = [fila("901", "EMPLEADO DE PRUEBA UNO", "VENTAS MOSTRADOR", 4850.30, 2000, 300, 0),
+                 fila("902", "EMPLEADO DE PRUEBA DOS", "ALMACENISTA", 5313.40, 1500, 200, 250, None, 750),
+                 fila("903", "EMPLEADO DE PRUEBA TRES", "CHOFER A", 5105.40, 1800, 0, 0, "2 faltas: se ajustó el efectivo"),
+                 fila("904", "EMPLEADO DE PRUEBA CUATRO", "AUXILIAR ADMINISTRATIVO", None, 1200, 100, 400, None, 0)]
         datos = {"quincena": {"inicio": ini.isoformat(), "fin": fin.isoformat(), "cerrada": False}, "filas": filas,
                  "totales": {k: round(sum(f[k] for f in filas), 2) for k in ("efectivo", "ahorro", "abono", "neto")}}
         empresa = ((db.obtener_empresa(eid) or {}).get("nombre", "") + " (EJEMPLO)").strip()
@@ -15291,7 +15310,7 @@ def api_rh_efectivo_pdf(inicio: Optional[str] = None, tipo: str = "lista", numer
         return Response(content=pdf, media_type="application/pdf",
                         headers={"Content-Disposition": f'inline; filename="EJEMPLO_efectivo_{tipo}.pdf"'})
     ms, _ = _empleados_ms_seguro(eid)
-    datos = efectivo_rh.filas_quincena(eid, inicio, ms)
+    datos = _agregar_nomina_quincena(eid, efectivo_rh.filas_quincena(eid, inicio, ms))
     if numero:
         datos["filas"] = [f for f in datos["filas"] if f["numero"] == str(numero).strip()]
     empresa = (db.obtener_empresa(eid) or {}).get("nombre", "") if hasattr(db, "obtener_empresa") else ""

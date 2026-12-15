@@ -14365,7 +14365,7 @@ function _efHtmlQuincena() {
       <span style="font-size:12px; padding:3px 8px; border-radius:10px; ${cerrada ? 'background:#1f7a3a; color:#fff;' : 'background:var(--border);'}">${cerrada ? '✔ Cerrada ' + escapeHtml((q.cerrada_en || '').slice(0, 10)) : 'Abierta (borrador)'}</span>
       <span style="flex:1;"></span>
       <button class="secondary" onclick="descargarEfectivoPdf('lista', null, this)">🖨️ Lista PDF</button>
-      <button class="secondary" onclick="descargarEfectivoPdf('comprobantes', null, this)">🧾 Comprobantes</button>
+      <button class="secondary" onclick="descargarEfectivoPdf('comprobantes', null, this)">🧾 Recibos</button>
       <button class="secondary" onclick="descargarEfectivoExcel()">📥 Excel</button>
       <button class="secondary" title="Los mismos formatos con 4 empleados inventados, para practicar (no guarda nada)" onclick="verEjemploEfectivo(this)">🧪 Ver ejemplo</button>
       ${cerrada ? `<button class="secondary" onclick="reabrirQuincenaEfectivo()">Reabrir</button>`
@@ -14373,32 +14373,35 @@ function _efHtmlQuincena() {
     </div>
     ${d.aviso ? `<p style="font-size:12px; color:var(--urgente);">${escapeHtml(d.aviso)}</p>` : ''}
     <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
-      Neto a entregar = efectivo − ahorro − abono de préstamo. ${cerrada ? 'La quincena está cerrada: el ahorro ya se sumó a la caja y los abonos a los préstamos.'
+      <b>Total quincena</b> = nómina depositada (Microsip) + efectivo − ahorro − abono de préstamo. Efectivo a entregar = efectivo − ahorro − abono.
+      ${d.nomina_encontrada ? '' : '<span style="color:#c98a00;">La nómina de esta quincena todavía no está en Microsip.</span>'} ${cerrada ? 'La quincena está cerrada: el ahorro ya se sumó a la caja y los abonos a los préstamos.'
       : 'Puedes ajustar a alguien solo para esta quincena (✏️). Al <b>cerrar</b> se guarda el ahorro de cada quien y se abona a los préstamos.'}
       Para dar de alta el efectivo de alguien: pestaña <b>Empleados, caja de ahorro y préstamos</b>.
     </p>
     <div style="overflow-x:auto;">
     <table class="users">
-      <thead><tr><th>No.</th><th>Nombre</th><th>Puesto</th><th style="text-align:right;">Efectivo</th><th style="text-align:right;">Ahorro</th><th style="text-align:right;">Abono préstamo</th><th style="text-align:right;">Neto a entregar</th><th></th></tr></thead>
+      <thead><tr><th>No.</th><th>Nombre</th><th>Puesto</th><th style="text-align:right;">Nómina (depósito)</th><th style="text-align:right;">Efectivo</th><th style="text-align:right;">Ahorro</th><th style="text-align:right;">Abono préstamo</th><th style="text-align:right;">Efectivo a entregar</th><th style="text-align:right;">Total quincena</th><th></th></tr></thead>
       <tbody>
         ${d.filas.map(f => `
           <tr>
             <td><b>${escapeHtml(f.numero)}</b></td>
             <td>${escapeHtml(f.nombre)}${f.nota ? `<div style="font-size:11px; color:var(--muted);">📝 ${escapeHtml(f.nota)}</div>` : ''}${f.editado && !cerrada ? '<div style="font-size:11px; color:#c98a00;">ajustado esta quincena</div>' : ''}</td>
             <td style="font-size:12px;">${escapeHtml(f.puesto || '—')}</td>
+            <td style="text-align:right;">${f.nomina != null ? _efM(f.nomina) : '<span style="color:var(--muted);" title="La nómina de esta quincena no está en Microsip">—</span>'}</td>
             <td style="text-align:right;">${_efM(f.efectivo)}</td>
             <td style="text-align:right;">${f.ahorro ? _efM(f.ahorro) : '—'}</td>
             <td style="text-align:right;">${f.abono ? _efM(f.abono) : '—'}${f.prestamo_saldo != null && !cerrada ? `<div style="font-size:11px; color:var(--muted);">debe ${_efM(f.prestamo_saldo)}</div>` : ''}</td>
             <td style="text-align:right; font-weight:700; ${f.neto < 0 ? 'color:var(--urgente);' : ''}">${_efM(f.neto)}</td>
+            <td style="text-align:right; font-weight:700;">${_efM(f.total_quincena)}</td>
             <td style="white-space:nowrap;">
               ${cerrada ? '' : `<button class="secondary" style="padding:4px 8px; font-size:11px;" title="Ajustar solo esta quincena" onclick="ajustarFilaEfectivo('${f.numero}')">✏️</button>`}
               <button class="secondary" style="padding:4px 8px; font-size:11px;" title="Comprobante" onclick="descargarEfectivoPdf('comprobantes', '${f.numero}', this)">🧾</button>
             </td>
-          </tr>`).join('') || '<tr><td colspan="8" class="empty-col">— nadie tiene pago en efectivo: dalo de alta en "Empleados, caja de ahorro y préstamos" —</td></tr>'}
+          </tr>`).join('') || '<tr><td colspan="10" class="empty-col">— nadie tiene pago en efectivo: dalo de alta en "Empleados, caja de ahorro y préstamos" —</td></tr>'}
       </tbody>
       ${d.filas.length ? `<tfoot><tr style="font-weight:700;"><td colspan="3">Total (${d.filas.length})</td>
-        <td style="text-align:right;">${_efM(t.efectivo)}</td><td style="text-align:right;">${_efM(t.ahorro)}</td>
-        <td style="text-align:right;">${_efM(t.abono)}</td><td style="text-align:right;">${_efM(t.neto)}</td><td></td></tr></tfoot>` : ''}
+        <td style="text-align:right;">${_efM(t.nomina)}</td><td style="text-align:right;">${_efM(t.efectivo)}</td><td style="text-align:right;">${_efM(t.ahorro)}</td>
+        <td style="text-align:right;">${_efM(t.abono)}</td><td style="text-align:right;">${_efM(t.neto)}</td><td style="text-align:right;">${_efM(t.total_quincena)}</td><td></td></tr></tfoot>` : ''}
     </table>
     </div>`;
 }
@@ -14462,12 +14465,12 @@ async function verEjemploEfectivo(btn) {
 function descargarEfectivoExcel() {
   if (typeof XLSX === 'undefined') { alert('No se pudo cargar el generador de Excel — revisa tu conexión e intenta de nuevo.'); return; }
   const d = EFE.datos;
-  const filas = d.filas.map(f => ({ 'No.': f.numero, 'Nombre': f.nombre, 'Puesto': f.puesto, 'Efectivo': f.efectivo, 'Ahorro': f.ahorro,
-    'Abono préstamo': f.abono, 'Neto a entregar': f.neto, 'Nota': f.nota || '' }));
-  filas.push({ 'No.': '', 'Nombre': 'TOTAL', 'Puesto': '', 'Efectivo': d.totales.efectivo, 'Ahorro': d.totales.ahorro,
-    'Abono préstamo': d.totales.abono, 'Neto a entregar': d.totales.neto, 'Nota': '' });
+  const filas = d.filas.map(f => ({ 'No.': f.numero, 'Nombre': f.nombre, 'Puesto': f.puesto, 'Nómina (depósito)': f.nomina ?? '', 'Efectivo': f.efectivo, 'Ahorro': f.ahorro,
+    'Abono préstamo': f.abono, 'Efectivo a entregar': f.neto, 'Total quincena': f.total_quincena, 'Nota': f.nota || '' }));
+  filas.push({ 'No.': '', 'Nombre': 'TOTAL', 'Puesto': '', 'Nómina (depósito)': d.totales.nomina, 'Efectivo': d.totales.efectivo, 'Ahorro': d.totales.ahorro,
+    'Abono préstamo': d.totales.abono, 'Efectivo a entregar': d.totales.neto, 'Total quincena': d.totales.total_quincena, 'Nota': '' });
   const hoja = XLSX.utils.json_to_sheet(filas);
-  hoja['!cols'] = [{ wch: 8 }, { wch: 36 }, { wch: 26 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 15 }, { wch: 30 }];
+  hoja['!cols'] = [{ wch: 8 }, { wch: 36 }, { wch: 26 }, { wch: 15 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 17 }, { wch: 15 }, { wch: 30 }];
   const libro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(libro, hoja, 'Efectivo');
   XLSX.writeFile(libro, `Efectivo_quincena_${d.quincena.inicio}.xlsx`);

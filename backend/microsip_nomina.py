@@ -262,3 +262,26 @@ def listar_empleados(config):
         return out
     finally:
         con.close()
+
+
+def netos_quincena(config, inicio, fin):
+    """{No. de empleado: neto depositado} de los recibos de nómina de ese periodo (sin cancelados).
+    Para el recibo único de RH: nómina + efectivo − ahorro − préstamo."""
+    con = microsip._conectar(config)
+    try:
+        cur = con.cursor()
+        cur.execute("""SELECT e.NUMERO, p.TOTAL_PERCEP, p.TOTAL_RETEN, p.TOTAL_OTROS_PAGOS, r.IMPORTE, r.FECHA_CANCELACION
+                       FROM PAGOS_NOMINA p
+                       JOIN NOMINAS n ON n.NOMINA_ID = p.NOMINA_ID
+                       JOIN EMPLEADOS e ON e.EMPLEADO_ID = p.EMPLEADO_ID
+                       LEFT JOIN REPOSITORIO_CFDI r ON r.CFDI_ID = p.CFDI_ASOCIADO_ID
+                       WHERE n.FECHA_INICIAL = ? AND n.FECHA_FINAL = ?""", (inicio, fin))
+        out = {}
+        for num, perc, ret, otros, importe, cancel in cur.fetchall():
+            if cancel:
+                continue
+            neto = float(importe) if importe is not None else float(perc or 0) + float(otros or 0) - float(ret or 0)
+            out[str(num)] = round(out.get(str(num), 0) + neto, 2)
+        return out
+    finally:
+        con.close()
