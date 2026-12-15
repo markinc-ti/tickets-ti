@@ -16611,6 +16611,54 @@ def api_asistencia_de_usuario(usuario_id: int, desde: Optional[str] = None, hast
             "aviso": None if emp else "Esta persona todavía no tiene checadas (o no está ligada a ningún checador)."}
 
 
+# ---- Reporte de checadas de UN empleado (dic 2026): día, rango o mes, con todo ----
+
+def _reporte_de_empleado(empresa_id, usuario_id, desde, hasta):
+    d, h = _rango_fechas(desde, hasta)
+    rep = _reporte_asistencia(empresa_id, d, h, solo_usuario_id=usuario_id)
+    emp = rep["empleados"][0] if rep["empleados"] else None
+    if not emp:
+        persona = next((u for u in db.usuarios_ligables_checador(empresa_id) if u["id"] == usuario_id), None)
+        if not persona:
+            raise HTTPException(status_code=404, detail="No encontré a esa persona.")
+        motivo = ("RH la marcó como \"no checa\"" if usuario_id in db.ids_sin_asistencia(empresa_id)
+                  else "no tiene No. de empleado ni está ligada a ningún checador")
+        raise HTTPException(status_code=404, detail=f"{persona['nombre']}: {motivo}, así que no hay checadas que mostrar.")
+    nombres = {k["sn"]: k.get("nombre") or k["sn"] for k in db.listar_checadores_adms(empresa_id)}
+    nombres["APP"] = "📱 Checador de la app"
+    asistencia.preparar_reporte_empleado(emp, nombres)
+    return d, h, emp, rep.get("avisos") or []
+
+
+@app.get("/api/rh/asistencia/empleado/{usuario_id}")
+def api_asistencia_empleado(usuario_id: int, desde: Optional[str] = None, hasta: Optional[str] = None,
+                            usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH → Asistencia → 🔎 Por empleado: sus checadas día por día (hora, qué fue y en qué checador), horario,
+    comida, horas, retardos, faltas y justificaciones, del día, rango o mes que se pida (máximo 3 meses)."""
+    d, h, emp, avisos = _reporte_de_empleado(usuario["empresa_id"], usuario_id, desde, hasta)
+    return {"desde": d.isoformat(), "hasta": h.isoformat(), "empleado": emp, "avisos": avisos,
+            "horario_texto": asistencia.texto_horario(emp["horario"])}
+
+
+@app.get("/api/rh/asistencia/empleado/{usuario_id}/{formato}")
+def api_asistencia_empleado_archivo(usuario_id: int, formato: str, desde: Optional[str] = None, hasta: Optional[str] = None,
+                                    usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if formato not in ("excel", "pdf"):
+        raise HTTPException(status_code=404, detail="Formato no válido.")
+    d, h, emp, _ = _reporte_de_empleado(usuario["empresa_id"], usuario_id, desde, hasta)
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre") or ""
+    nombre = re.sub(r"[^A-Za-z0-9]+", "_", asistencia._sin_acentos(emp.get("nombre") or "empleado").title()).strip("_")
+    base = f"Checadas_{nombre}_{d.isoformat()}_{h.isoformat()}"
+    if formato == "excel":
+        return Response(content=asistencia.excel_empleado(emp, d, h, empresa),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{base}.xlsx"'})
+    import asistencia_pdf
+    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
+    pdf = asistencia_pdf.generar(emp, d, h, empresa, logo if usuario["empresa_id"] == 1 else None, asistencia.texto_horario)
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{base}.pdf"'})
+
+
 class LigarCodigoIn(BaseModel):
     codigo: str = Field(min_length=1, max_length=40)
     usuario_id: int

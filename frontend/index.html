@@ -11612,7 +11612,8 @@ async function asis_elegirVista() {
   };
   cont.innerHTML = `
     <h3 style="margin:0 0 6px;">¿Qué quieres ver?</h3>
-    <p style="font-size:12px; margin:0 0 14px;">Elige un biométrico o una sucursal (así carga más rápido y solo ves a esa gente).</p>
+    <p style="font-size:12px; margin:0 0 14px;">Elige un biométrico o una sucursal (así carga más rápido y solo ves a esa gente), o busca a una persona.</p>
+    ${asis_buscadorEmpleadoHtml()}
     ${o.checadores.length ? `<span class="cv-etq">🖐️ Por biométrico</span>
       <div class="menu-principal" style="max-width:none; margin:6px 0 18px;">${o.checadores.map((k, i) => tarjeta('checador', i, k.nombre, k.sucursal || k.sn, k.sn)).join('')}</div>` : ''}
     ${o.sucursales.length ? `<span class="cv-etq">🏢 Por sucursal</span>
@@ -11632,6 +11633,151 @@ async function asis_elegirVista() {
       <button class="secondary" onclick="asis_fotosChecadas()">📸 Fotos de las checadas</button>
       <button class="secondary" onclick="asis_informeDia()">📅 Informe del día</button>
     </div>`;
+}
+
+// ---- 🔎 Reporte de checadas por empleado (día, rango o mes) ----
+function asis_buscadorEmpleadoHtml() {
+  const hoy = new Date().toLocaleDateString('sv-SE');
+  const pe = ASIS.porEmpleado || {};
+  const modo = pe.modo || 'mes';
+  return `<div class="cv-caja" style="margin:0 0 18px; padding:12px 14px;">
+    <span class="cv-etq">🔎 Por empleado: reporte de sus checadas</span>
+    <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin-top:8px;">
+      <div class="field" style="margin:0; flex:1 1 260px;"><label>Empleado</label>
+        <input id="asis_emp_txt" list="asis_emp_lista" placeholder="Escribe nombre o No. de empleado" value="${escapeHtml(pe.texto || '')}"
+          onfocus="asis_cargarListaEmpleados()" onkeydown="if (event.key === 'Enter') asis_verEmpleado()" autocomplete="off" />
+        <datalist id="asis_emp_lista"></datalist></div>
+      <div class="field" style="margin:0;"><label>Buscar por</label>
+        <select id="asis_emp_modo" style="width:auto;" onchange="asis_modoEmpleado(this.value)">
+          <option value="dia" ${modo === 'dia' ? 'selected' : ''}>Un día</option>
+          <option value="rango" ${modo === 'rango' ? 'selected' : ''}>Rango de fechas</option>
+          <option value="mes" ${modo === 'mes' ? 'selected' : ''}>Mes</option></select></div>
+      <div class="field asis-emp-f" data-m="dia" style="margin:0;${modo === 'dia' ? '' : ' display:none;'}"><label>Día</label>
+        <input type="date" id="asis_emp_dia" value="${pe.dia || hoy}" /></div>
+      <div class="field asis-emp-f" data-m="rango" style="margin:0;${modo === 'rango' ? '' : ' display:none;'}"><label>Desde</label>
+        <input type="date" id="asis_emp_desde" value="${pe.desde || hoy.slice(0, 8) + '01'}" /></div>
+      <div class="field asis-emp-f" data-m="rango" style="margin:0;${modo === 'rango' ? '' : ' display:none;'}"><label>Hasta</label>
+        <input type="date" id="asis_emp_hasta" value="${pe.hasta || hoy}" /></div>
+      <div class="field asis-emp-f" data-m="mes" style="margin:0;${modo === 'mes' ? '' : ' display:none;'}"><label>Mes</label>
+        <input type="month" id="asis_emp_mes" value="${pe.mes || hoy.slice(0, 7)}" /></div>
+      <button class="primary" onclick="asis_verEmpleado(this)">Ver reporte</button>
+    </div>
+    <p style="font-size:11px; color:var(--muted); margin:6px 0 0;">Incluye todas sus checadas (hora y checador), horario del día, comida, horas, retardos, faltas y justificaciones. Máximo 3 meses.</p>
+  </div>`;
+}
+
+function asis_modoEmpleado(m) {
+  document.querySelectorAll('.asis-emp-f').forEach(x => { x.style.display = x.dataset.m === m ? '' : 'none'; });
+}
+
+async function asis_cargarListaEmpleados() {
+  if (!ASIS.listaEmpleados) {
+    try { ASIS.listaEmpleados = await api('/api/rh/asistencia/usuarios-ligables'); } catch (e) { ASIS.listaEmpleados = []; }
+  }
+  const dl = document.getElementById('asis_emp_lista');
+  if (dl && !dl.childElementCount) {
+    dl.innerHTML = ASIS.listaEmpleados.map(u => `<option value="${escapeHtml(asis_etqEmpleado(u))}"></option>`).join('');
+  }
+}
+
+function asis_etqEmpleado(u) {
+  return `${u.nombre}${u.numero_empleado ? ' · No. ' + u.numero_empleado : ''}${u.sucursal ? ' · ' + u.sucursal : ''}`;
+}
+
+function asis_rangoEmpleado() {
+  const modo = document.getElementById('asis_emp_modo').value;
+  if (modo === 'dia') { const d = document.getElementById('asis_emp_dia').value; return { modo, desde: d, hasta: d }; }
+  if (modo === 'rango') return { modo, desde: document.getElementById('asis_emp_desde').value, hasta: document.getElementById('asis_emp_hasta').value };
+  const m = document.getElementById('asis_emp_mes').value;
+  if (!m) return { modo };
+  const [a, mm] = m.split('-').map(Number);
+  const fin = new Date(a, mm, 0).getDate();
+  return { modo, desde: `${m}-01`, hasta: `${m}-${String(fin).padStart(2, '0')}` };
+}
+
+async function asis_verEmpleado(btn) {
+  await asis_cargarListaEmpleados();
+  const txt = (document.getElementById('asis_emp_txt').value || '').trim();
+  const norm = (t) => (t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const lista = ASIS.listaEmpleados || [];
+  let u = lista.find(x => asis_etqEmpleado(x) === txt) || lista.find(x => String(x.numero_empleado || '') === txt);
+  if (!u && txt) {
+    const c = lista.filter(x => norm(asis_etqEmpleado(x)).includes(norm(txt)));
+    if (c.length === 1) u = c[0];
+    else if (c.length > 1) { alert(`Hay ${c.length} personas que coinciden con "${txt}". Escoge una de la lista.`); return; }
+  }
+  if (!u) { alert('Escribe y escoge a una persona de la lista.'); return; }
+  const r = asis_rangoEmpleado();
+  if (!r.desde || !r.hasta) { alert('Escoge las fechas.'); return; }
+  ASIS.porEmpleado = { texto: asis_etqEmpleado(u), usuario_id: u.id, modo: r.modo, desde: r.desde, hasta: r.hasta,
+    dia: document.getElementById('asis_emp_dia').value, mes: document.getElementById('asis_emp_mes').value };
+  const ir = async () => {
+    try {
+      ASIS.porEmpleado.datos = await api(`/api/rh/asistencia/empleado/${u.id}?desde=${r.desde}&hasta=${r.hasta}`);
+      asis_pintarEmpleado();
+    } catch (e) { alert(e.message); }
+  };
+  if (btn) await conBloqueoDeBoton(btn, ir); else await ir();
+}
+
+function asis_pintarEmpleado() {
+  const pe = ASIS.porEmpleado, d = pe.datos, e = d.empleado, r = e.resumen;
+  const fF = (f) => { const [a, m, dd] = f.split('-'); return `${dd}/${m}/${a}`; };
+  const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+  const puntual = e.dias.filter(x => x.estatus === 'puntual').length;
+  const cifra = (t, v, color) => `<div class="cv-caja" style="padding:8px 10px; min-width:110px; flex:1;">
+    <div style="font-size:10px; color:var(--muted); text-transform:uppercase;">${t}</div>
+    <div style="font-size:18px; font-weight:800;${color ? ` color:${color};` : ''}">${v}</div></div>`;
+  const filas = e.dias.map(x => {
+    const chk = (x.checadas_det || []).map(c => `<div style="white-space:nowrap;"><b>${c.hora.slice(0, 5)}</b> <span style="color:var(--muted);">${escapeHtml(c.que)}</span>${c.checador ? ` · <span style="font-size:11px;">${escapeHtml(c.checador)}</span>` : ''}</div>`).join('') || '<span style="color:var(--muted);">—</span>';
+    const notas = [x.motivo, x.rotacion ? `Checó en ${x.rotacion}` : '', x.turno ? `Turno ${x.turno}` : ''].filter(Boolean).map(escapeHtml).join(' · ');
+    return `<tr${!x.laborable && !(x.checadas_det || []).length ? ' style="opacity:.55;"' : ''}>
+      <td style="white-space:nowrap;">${fF(x.fecha)}</td><td>${escapeHtml(x.dia)}</td>
+      <td style="white-space:nowrap;">${escapeHtml(x.horario_dia || (x.laborable ? '' : 'Descanso'))}</td>
+      <td>${chk}</td>
+      <td style="white-space:nowrap;">${x.comida ? x.comida + ' min' + (x.comida_excedida ? ` <span style="color:#D8192F;">(+${x.comida_excedida})</span>` : '') : ''}</td>
+      <td>${x.minutos ? hm(x.minutos) : ''}</td>
+      <td>${asis_badge(x.estatus)}${x.minutos_retardo ? `<div style="font-size:11px;">${x.minutos_retardo} min tarde</div>` : ''}</td>
+      <td style="font-size:12px;">${notas}</td></tr>`;
+  }).join('');
+  document.getElementById('rhContenido').innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+      <button class="secondary" onclick="asis_elegirVista()">← Volver</button>
+      <h3 style="margin:0; flex:1;">🔎 ${escapeHtml(e.nombre)}</h3>
+      <button class="secondary" onclick="asis_archivoEmpleado(this, 'excel')">📥 Excel</button>
+      <button class="secondary" onclick="asis_archivoEmpleado(this, 'pdf')">🖨️ PDF</button>
+    </div>
+    ${asis_buscadorEmpleadoHtml()}
+    <p style="font-size:12px; margin:0 0 8px;">No. ${escapeHtml(e.numero_empleado || '—')} · ${escapeHtml(e.sucursal || 'Sin sucursal')}${e.practicante ? ' · Practicante' : ''}
+      · Horario: ${escapeHtml(d.horario_texto || '')} (tolerancia ${e.horario.tolerancia_min || 0} min, comida ${e.horario.comida_min || 0} min)
+      · <b>${d.desde === d.hasta ? fF(d.desde) : `del ${fF(d.desde)} al ${fF(d.hasta)}`}</b></p>
+    ${(d.avisos || []).map(a => `<p style="font-size:12px; color:var(--copper); margin:0 0 6px;">⚠️ ${escapeHtml(a)}</p>`).join('')}
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+      ${cifra('Días laborables', r.dias_laborables)}${cifra('Días que checó', r.dias_trabajados)}${cifra('Puntual', puntual, '#28A050')}
+      ${cifra('Retardos', `${r.retardos}<span style="font-size:11px; font-weight:400;"> · ${r.minutos_retardo} min</span>`, r.retardos ? '#C98A00' : '')}
+      ${cifra('Faltas', r.faltas, r.faltas ? '#D8192F' : '')}${cifra('Justificadas', r.justificadas)}${cifra('Sin salida', r.sin_salida)}
+      ${cifra('Comida excedida', `${r.comidas_excedidas || 0}<span style="font-size:11px; font-weight:400;"> · ${r.minutos_comida_excedida || 0} min</span>`)}
+      ${cifra('Horas trabajadas', r.horas_trabajadas)}${cifra('Promedio por día', r.promedio_diario)}
+    </div>
+    <div style="overflow:auto;"><table class="users" style="width:100%; font-size:12px;">
+      <thead><tr><th>Fecha</th><th>Día</th><th>Horario</th><th>Checadas (hora · qué · checador)</th><th>Comida</th><th>Horas</th><th>Estatus</th><th>Notas</th></tr></thead>
+      <tbody>${filas}</tbody></table></div>`;
+  asis_cargarListaEmpleados();
+}
+
+async function asis_archivoEmpleado(btn, formato) {
+  const pe = ASIS.porEmpleado;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await fetch(`${API}/api/rh/asistencia/empleado/${pe.usuario_id}/${formato}?desde=${pe.desde}&hasta=${pe.hasta}`, { headers: headers(false) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'No se pudo generar el archivo');
+      const nombre = ((r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)/) || [])[1] || `checadas.${formato === 'pdf' ? 'pdf' : 'xlsx'}`;
+      const url = URL.createObjectURL(await r.blob());
+      if (formato === 'pdf') { window.open(url, '_blank'); }
+      else { const a = document.createElement('a'); a.href = url; a.download = nombre; a.click(); }
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) { alert(e.message); }
+  });
 }
 
 function asis_ponerVistaIdx(tipo, i) {
@@ -11658,6 +11804,7 @@ function asis_pintar() {
     .concat((d.sucursales || []).map(x => `<option value="sucursal|${escapeHtml(x.nombre)}" ${v.tipo === 'sucursal' && v.valor === x.nombre ? 'selected' : ''}>🏢 ${escapeHtml(x.nombre)}</option>`)).join('');
   cont.innerHTML = `
     <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+      <button class="secondary" onclick="asis_elegirVista()" title="Buscar el reporte de checadas de una persona (día, rango o mes)">🔎 Por empleado</button>
       <b>Viendo:</b>
       <select style="width:auto; min-width:240px;" onchange="const [t, ...r] = this.value.split('|'); asis_ponerVista(t, r.join('|'), this.options[this.selectedIndex].text)">${opcVista}</select>
       <span style="font-size:12px;">${lista.length} persona${lista.length === 1 ? '' : 's'}</span>

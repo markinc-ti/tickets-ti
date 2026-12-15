@@ -561,6 +561,9 @@ def calcular_reporte(empleados, checadas, horarios, horario_default, desde: date
             ent_min, sal_min = a_minutos(h_ent), a_minutos(h_sal)
             dia = {"fecha": d.isoformat(), "dia": NOMBRES_DIA[d.isoweekday()], "laborable": laborable,
                    "checadas": [x["fecha_hora"].strftime("%H:%M") for x in lista],
+                   # Cada checada con su hora exacta y en qué checador fue (reporte por empleado).
+                   "detalle": [{"hora": x["fecha_hora"].strftime("%H:%M:%S"), "equipo": x.get("equipo"),
+                                "dispositivo": x.get("dispositivo")} for x in lista],
                    "dispositivos": sorted({x.get("dispositivo") for x in lista if x.get("dispositivo")}),
                    "equipos": sorted({x.get("equipo") for x in lista if x.get("equipo")}),
                    "entrada": None, "salida": None, "minutos": 0, "estatus": None, "minutos_retardo": 0, "motivo": None,
@@ -995,3 +998,125 @@ try {
 
 def script_agente(url_tickets: str, token: str) -> str:
     return PLANTILLA_AGENTE.replace("__TICKETS_URL__", url_tickets).replace("__TOKEN__", token).replace("\n", "\r\n")
+
+
+# ---- Reporte de checadas de UN empleado (dic 2026): por día, rango o mes, con todo ----
+
+def etiquetas_checadas(n):
+    """Qué fue cada checada del día según cuántas hay: 1 entrada; 2 entrada/salida;
+    4+ entrada, salida a comer, regreso de comer, (extras) y salida."""
+    if n <= 0:
+        return []
+    if n == 1:
+        return ["Entrada"]
+    if n == 2:
+        return ["Entrada", "Salida"]
+    if n == 3:
+        return ["Entrada", "Checada intermedia", "Salida"]
+    return ["Entrada", "Salida a comer", "Regreso de comer"] + ["Checada extra"] * (n - 4) + ["Salida"]
+
+
+def preparar_reporte_empleado(emp: dict, nombres_checador: dict):
+    """Agrega a cada día sus checadas con etiqueta y nombre del checador, y totales extra."""
+    r = emp["resumen"]
+    laborables = 0
+    for d in emp["dias"]:
+        det = d.get("detalle") or [{"hora": h, "equipo": None, "dispositivo": None} for h in d.get("checadas") or []]
+        etq = etiquetas_checadas(len(det))
+        d["checadas_det"] = [{"hora": x["hora"], "que": etq[i],
+                              "checador": nombres_checador.get(x.get("equipo")) or x.get("dispositivo") or x.get("equipo") or ""}
+                             for i, x in enumerate(det)]
+        d["estatus_txt"] = NOMBRES_ESTATUS.get(d.get("estatus"), d.get("estatus") or "")
+        if d.get("laborable") and d.get("estatus") not in (None, "pendiente"):
+            laborables += 1
+    r["dias_laborables"] = laborables
+    r["horas_trabajadas"] = _hhmm(r.get("minutos_trabajados") or 0)
+    r["sin_conexion"] = sum(1 for d in emp["dias"] if d.get("estatus") == "sin_conexion")
+    trab = r.get("dias_trabajados") or 0
+    r["promedio_diario"] = _hhmm((r.get("minutos_trabajados") or 0) // trab) if trab else "0:00"
+    return emp
+
+
+def excel_empleado(emp: dict, desde: date, hasta: date, empresa: str) -> bytes:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    libro = openpyxl.Workbook()
+    blanco = Font(bold=True, color="FFFFFF")
+    rojo = PatternFill("solid", fgColor="D8192F")
+    colores = {"retardo": "FFF2CC", "falta": "F8CBAD", "justificada": "DDEBF7", "sin_salida": "FCE4D6", "sin_conexion": "E2E2E2"}
+    r, h = emp["resumen"], emp["horario"]
+
+    hoja = libro.active
+    hoja.title = "Resumen"
+    filas = [
+        [f"Reporte de checadas — {empresa}"],
+        [f"Del {desde.isoformat()} al {hasta.isoformat()}"],
+        [],
+        ["Empleado", emp.get("nombre") or ""],
+        ["No. empleado", emp.get("numero_empleado") or ""],
+        ["Sucursal", emp.get("sucursal") or ""],
+        ["Horario", f"{texto_horario(h)} (tolerancia {h.get('tolerancia_min', 0)} min, comida {h.get('comida_min', 0)} min)"],
+        ["Practicante", "Sí" if emp.get("practicante") else "No"],
+        [],
+        ["Días laborables", r.get("dias_laborables", 0)],
+        ["Días que checó", r.get("dias_trabajados", 0)],
+        ["Puntual", sum(1 for d in emp["dias"] if d.get("estatus") == "puntual")],
+        ["Retardos", r.get("retardos", 0)],
+        ["Minutos de retardo", r.get("minutos_retardo", 0)],
+        ["Faltas", r.get("faltas", 0)],
+        ["Justificadas", r.get("justificadas", 0)],
+        ["Sin checada de salida", r.get("sin_salida", 0)],
+        ["Checador sin conexión", r.get("sin_conexion", 0)],
+        ["Comidas excedidas", r.get("comidas_excedidas", 0)],
+        ["Minutos de comida excedida", r.get("minutos_comida_excedida", 0)],
+        ["Horas trabajadas", r.get("horas_trabajadas", "0:00")],
+        ["Promedio por día trabajado", r.get("promedio_diario", "0:00")],
+    ]
+    for f in filas:
+        hoja.append(f)
+    hoja["A1"].font = Font(bold=True, size=13)
+    for fila in hoja.iter_rows(min_row=4):
+        fila[0].font = Font(bold=True)
+    hoja.column_dimensions["A"].width = 28
+    hoja.column_dimensions["B"].width = 60
+
+    det = libro.create_sheet("Día por día")
+    enc = ["Fecha", "Día", "Horario del día", "Turno", "Entrada", "Salida a comer", "Regreso de comer", "Salida",
+           "Comida (min)", "Comida excedida (min)", "Horas trabajadas", "Estatus", "Min. retardo", "Motivo / justificación",
+           "Checó en otra sucursal", "Checadores", "Núm. de checadas"]
+    det.append(enc)
+    for c in det[1]:
+        c.font, c.fill = blanco, rojo
+    for d in emp["dias"]:
+        cd = d.get("checadas_det") or []
+        por = {x["que"]: x["hora"][:5] for x in cd}
+        det.append([d["fecha"], d["dia"], d.get("horario_dia") or ("Descanso" if not d.get("laborable") else ""), d.get("turno") or "",
+                    d.get("entrada") or "", por.get("Salida a comer", ""), por.get("Regreso de comer", ""), d.get("salida") or "",
+                    d.get("comida") or "", d.get("comida_excedida") or "", _hhmm(d["minutos"]) if d.get("minutos") else "",
+                    d.get("estatus_txt") or "", d.get("minutos_retardo") or "", d.get("motivo") or "", d.get("rotacion") or "",
+                    ", ".join(sorted({x["checador"] for x in cd if x["checador"]})), len(cd) or ""])
+        color = colores.get(d.get("estatus"))
+        if color:
+            for c in det[det.max_row]:
+                c.fill = PatternFill("solid", fgColor=color)
+    for col, ancho in zip("ABCDEFGHIJKLMNOPQ", (12, 6, 14, 7, 9, 13, 15, 9, 12, 14, 14, 16, 12, 40, 20, 34, 10)):
+        det.column_dimensions[col].width = ancho
+    det.freeze_panes = "C2"
+
+    todas = libro.create_sheet("Todas las checadas")
+    todas.append(["Fecha", "Día", "Hora", "Qué fue", "Checador"])
+    for c in todas[1]:
+        c.font, c.fill = blanco, rojo
+    for d in emp["dias"]:
+        for x in d.get("checadas_det") or []:
+            todas.append([d["fecha"], d["dia"], x["hora"], x["que"], x["checador"]])
+    for col, ancho in zip("ABCDE", (12, 6, 10, 20, 34)):
+        todas.column_dimensions[col].width = ancho
+    todas.freeze_panes = "A2"
+    for hj in (hoja, det, todas):
+        for fila in hj.iter_rows():
+            for c in fila:
+                c.alignment = Alignment(vertical="center", wrap_text=hj is det and c.column == 14)
+    salida = io.BytesIO()
+    libro.save(salida)
+    return salida.getvalue()
