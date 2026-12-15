@@ -15269,10 +15269,27 @@ def api_rh_efectivo_historial(numero: str, usuario: dict = Depends(requiere_dato
 
 @app.get("/api/rh/efectivo/pdf")
 def api_rh_efectivo_pdf(inicio: Optional[str] = None, tipo: str = "lista", numero: Optional[str] = None,
-                        usuario: dict = Depends(requiere_datos_empleado_rh)):
-    """tipo=lista: la lista de la quincena para RH. tipo=comprobantes: un comprobante por empleado (o solo `numero`)."""
+                        ejemplo: bool = False, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """tipo=lista: la lista de la quincena para RH. tipo=comprobantes: un comprobante por empleado (o solo `numero`).
+    ejemplo=true: los mismos formatos con 4 empleados inventados, para practicar (no lee ni guarda nada)."""
     import efectivo_pdf
     eid = _rh_efectivo(usuario)
+    if ejemplo:
+        ini, fin = efectivo_rh.quincena_de(inicio)
+        def fila(num, nom, pue, ef, ah, ab, nota=None, rest=None):
+            return {"numero": num, "nombre": nom, "puesto": pue, "efectivo": ef, "ahorro": ah, "abono": ab, "neto": round(ef - ah - ab, 2),
+                    "nota": nota, "prestamo_restante": rest, "prestamo_id": 1 if ab else None}
+        filas = [fila("901", "EMPLEADO DE PRUEBA UNO", "VENTAS MOSTRADOR", 2000, 300, 0),
+                 fila("902", "EMPLEADO DE PRUEBA DOS", "ALMACENISTA", 1500, 200, 250, None, 750),
+                 fila("903", "EMPLEADO DE PRUEBA TRES", "CHOFER A", 1800, 0, 0, "2 faltas: se ajustó el efectivo"),
+                 fila("904", "EMPLEADO DE PRUEBA CUATRO", "AUXILIAR ADMINISTRATIVO", 1200, 100, 400, None, 0)]
+        datos = {"quincena": {"inicio": ini.isoformat(), "fin": fin.isoformat(), "cerrada": False}, "filas": filas,
+                 "totales": {k: round(sum(f[k] for f in filas), 2) for k in ("efectivo", "ahorro", "abono", "neto")}}
+        empresa = ((db.obtener_empresa(eid) or {}).get("nombre", "") + " (EJEMPLO)").strip()
+        logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
+        pdf = efectivo_pdf.comprobantes(datos, empresa, logo) if tipo == "comprobantes" else efectivo_pdf.lista(datos, empresa, logo)
+        return Response(content=pdf, media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="EJEMPLO_efectivo_{tipo}.pdf"'})
     ms, _ = _empleados_ms_seguro(eid)
     datos = efectivo_rh.filas_quincena(eid, inicio, ms)
     if numero:

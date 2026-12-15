@@ -14367,6 +14367,7 @@ function _efHtmlQuincena() {
       <button class="secondary" onclick="descargarEfectivoPdf('lista', null, this)">🖨️ Lista PDF</button>
       <button class="secondary" onclick="descargarEfectivoPdf('comprobantes', null, this)">🧾 Comprobantes</button>
       <button class="secondary" onclick="descargarEfectivoExcel()">📥 Excel</button>
+      <button class="secondary" title="Los mismos formatos con 4 empleados inventados, para practicar (no guarda nada)" onclick="verEjemploEfectivo(this)">🧪 Ver ejemplo</button>
       ${cerrada ? `<button class="secondary" onclick="reabrirQuincenaEfectivo()">Reabrir</button>`
                 : `<button class="primary" onclick="cerrarQuincenaEfectivo()">✔ Cerrar quincena (ya se pagó)</button>`}
     </div>
@@ -14450,6 +14451,12 @@ async function reabrirQuincenaEfectivo() {
 function descargarEfectivoPdf(tipo, numero, btn) {
   const q = EFE.datos ? EFE.datos.quincena.inicio : EFE.inicio;
   return descargarReciboNomina(`/api/rh/efectivo/pdf?inicio=${q}&tipo=${tipo}${numero ? '&numero=' + encodeURIComponent(numero) : ''}`, 'pdf', btn);
+}
+
+async function verEjemploEfectivo(btn) {
+  const q = EFE.datos ? EFE.datos.quincena.inicio : EFE.inicio;
+  await descargarReciboNomina(`/api/rh/efectivo/pdf?inicio=${q}&tipo=lista&ejemplo=true`, 'pdf', btn);
+  await descargarReciboNomina(`/api/rh/efectivo/pdf?inicio=${q}&tipo=comprobantes&ejemplo=true`, 'pdf', btn);
 }
 
 function descargarEfectivoExcel() {
