@@ -14524,7 +14524,8 @@ function _efHtmlQuincena() {
       <span style="font-size:12px; padding:3px 8px; border-radius:10px; ${cerrada ? 'background:#1f7a3a; color:#fff;' : 'background:var(--border);'}">${cerrada ? '✔ Cerrada ' + escapeHtml((q.cerrada_en || '').slice(0, 10)) : 'Abierta (borrador)'}</span>
       <span style="flex:1;"></span>
       <button class="secondary" onclick="descargarEfectivoPdf('lista', null, this)">🖨️ Lista PDF</button>
-      <button class="secondary" onclick="descargarEfectivoPdf('comprobantes', null, this)">🧾 Recibos</button>
+      ${cerrada ? '' : `<button class="secondary" title="Capturar el comprobante detallado de alguien que no sale en la lista" onclick="comprobanteOtroEmpleado()">➕ Comprobante de otro</button>`}
+      <button class="secondary" onclick="descargarEfectivoPdf('comprobantes', null, this)">🧾 Comprobantes</button>
       <button class="secondary" onclick="descargarEfectivoExcel()">📥 Excel</button>
       <button class="secondary" title="Los mismos formatos con 4 empleados inventados, para practicar (no guarda nada)" onclick="verEjemploEfectivo(this)">🧪 Ver ejemplo</button>
       ${cerrada ? `<button class="secondary" onclick="reabrirQuincenaEfectivo()">Reabrir</button>`
@@ -14544,7 +14545,7 @@ function _efHtmlQuincena() {
         ${d.filas.map(f => `
           <tr>
             <td><b>${escapeHtml(f.numero)}</b></td>
-            <td>${escapeHtml(f.nombre)}${f.nota ? `<div style="font-size:11px; color:var(--muted);">📝 ${escapeHtml(f.nota)}</div>` : ''}${f.editado && !cerrada ? '<div style="font-size:11px; color:#c98a00;">ajustado esta quincena</div>' : ''}</td>
+            <td>${escapeHtml(f.nombre)}${f.detalle ? '<div style="font-size:11px; color:#1f7a3a;">🧾 comprobante detallado capturado</div>' : ''}${f.nota ? `<div style="font-size:11px; color:var(--muted);">📝 ${escapeHtml(f.nota)}</div>` : ''}${f.editado && !cerrada ? '<div style="font-size:11px; color:#c98a00;">ajustado esta quincena</div>' : ''}</td>
             <td style="font-size:12px;">${escapeHtml(f.puesto || '—')}</td>
             <td style="text-align:right;">${f.nomina != null ? _efM(f.nomina) : (f.sin_nomina ? '<span style="color:var(--copper); font-size:11px;" title="Dado de alta desde la app y todavía no entra a la nómina: se le paga su sueldo de alta en efectivo">Sin nómina</span>' : '<span style="color:var(--muted);" title="La nómina de esta quincena no está en Microsip">—</span>')}</td>
             <td style="text-align:right;">${_efM(f.efectivo)}</td>
@@ -14553,7 +14554,8 @@ function _efHtmlQuincena() {
             <td style="text-align:right; font-weight:700; ${f.neto < 0 ? 'color:var(--urgente);' : ''}">${_efM(f.neto)}</td>
             <td style="text-align:right; font-weight:700;">${_efM(f.total_quincena)}</td>
             <td style="white-space:nowrap;">
-              ${cerrada ? '' : `<button class="secondary" style="padding:4px 8px; font-size:11px;" title="Ajustar solo esta quincena" onclick="ajustarFilaEfectivo('${f.numero}')">✏️</button>`}
+              ${cerrada ? '' : `<button class="${f.detalle ? 'secondary' : 'primary'}" style="padding:4px 8px; font-size:11px;" title="Capturar días, percepciones, deducciones y forma de pago (comprobante detallado)" onclick="abrirComprobanteRH('${f.numero}')">📝 Detalle</button>
+              <button class="secondary" style="padding:4px 8px; font-size:11px;" title="Ajustar solo esta quincena" onclick="ajustarFilaEfectivo('${f.numero}')">✏️</button>`}
               <button class="secondary" style="padding:4px 8px; font-size:11px;" title="Comprobante" onclick="descargarEfectivoPdf('comprobantes', '${f.numero}', this)">🧾</button>
             </td>
           </tr>`).join('') || '<tr><td colspan="10" class="empty-col">— nadie tiene pago en efectivo: dalo de alta en "Empleados, caja de ahorro y préstamos" —</td></tr>'}
@@ -14563,6 +14565,93 @@ function _efHtmlQuincena() {
         <td style="text-align:right;">${_efM(t.abono)}</td><td style="text-align:right;">${_efM(t.neto)}</td><td style="text-align:right;">${_efM(t.total_quincena)}</td><td></td></tr></tfoot>` : ''}
     </table>
     </div>`;
+}
+
+// ---- 🧾 Comprobante detallado de pago (dic 2026): RH captura días, percepciones, deducciones y forma de pago ----
+let COMP = null;
+
+async function comprobanteOtroEmpleado() {
+  let lista = [];
+  try { lista = (await api('/api/rh/empleados-microsip')).empleados || []; } catch (e) { /* sin Microsip: se escribe el número */ }
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>➕ Comprobante de otro empleado</h2>
+    <p style="font-size:12px; color:var(--muted);">Para quien no sale en la lista de la quincena (no tiene efectivo dado de alta).</p>
+    <div class="field"><label>Empleado (nombre o No.)</label><input id="comp_otro" list="comp_otro_lista" autocomplete="off" />
+      <datalist id="comp_otro_lista">${lista.filter(e => e.activo !== false).map(e => `<option value="${escapeHtml(String(e.numero))} · ${escapeHtml(e.nombre || '')}"></option>`).join('')}</datalist></div>
+    <button class="primary" style="width:100%;" onclick="const v=document.getElementById('comp_otro').value.trim(); const n=(v.match(/^\\d+/)||[])[0]; if(!n){alert('Escoge a alguien de la lista o escribe su No.');return;} abrirComprobanteRH(n);">Continuar</button>`;
+  abrirModal();
+}
+
+async function abrirComprobanteRH(numero) {
+  try { COMP = await api(`/api/rh/efectivo/comprobante?inicio=${EFE.datos.quincena.inicio}&numero=${encodeURIComponent(numero)}`); }
+  catch (e) { alert(e.message); return; }
+  const f = COMP.fila, d = COMP.detalle || {}, q = COMP.quincena;
+  const v = (k) => d[k] == null ? '' : d[k];
+  const num = (id, etq, k, extra = '') => `<div class="field" style="margin:0;"><label>${etq}</label><input type="number" step="0.01" min="0" id="cp_${id}" value="${v(k)}" oninput="compCalcular()" ${extra} /></div>`;
+  const txt = (id, etq, k, ph = '') => `<div class="field" style="margin:0;"><label>${etq}</label><input id="cp_${id}" value="${escapeHtml(String(v(k)))}" placeholder="${ph}" /></div>`;
+  const grid = (html) => `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:8px; margin-bottom:8px;">${html}</div>`;
+  const sec = (t) => `<div style="background:var(--panel-2); padding:5px 8px; border-radius:6px; font-weight:800; font-size:12px; margin:12px 0 8px;">${t}</div>`;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🧾 Comprobante de pago</h2>
+    <p style="font-size:12px; color:var(--muted); margin:0;"><b>${escapeHtml(f.nombre)}</b> · No. ${escapeHtml(f.numero)} · ${escapeHtml(f.puesto || '')} · Quincena del ${_mnFecha(q.inicio)} al ${_mnFecha(q.fin)}</p>
+    ${(COMP.avisos || []).map(a => `<p style="font-size:12px; color:#c98a00; margin:4px 0 0;">ℹ️ ${escapeHtml(a)}</p>`).join('')}
+    ${sec('1. Datos')}
+    ${grid(txt('sucursal', 'Sucursal / área', 'sucursal') + num('sd', 'Sueldo diario *', 'sueldo_diario'))}
+    ${sec('2. Incidencias y días')}
+    ${grid(num('dn', 'Días de nómina', 'dias_nomina') + num('dt', 'Días reales trabajados', 'dias_trabajados') + num('dv', 'Días de vacaciones', 'dias_vacaciones'))}
+    ${grid(txt('aus', 'Ausentismos', 'ausentismos', 'No reportados'))}
+    <div class="field" style="margin:0 0 8px;"><label>Observaciones (vacaciones u otras)</label><textarea id="cp_obs" rows="2">${escapeHtml(String(v('observacion')))}</textarea></div>
+    ${sec('3. Percepciones <span style="font-weight:400; color:var(--muted);">(vacíos = se calculan con el sueldo diario)</span> <button type="button" class="secondary" style="padding:2px 8px; font-size:11px; float:right;" onclick="[\'sueldo\',\'vac\',\'prima\'].forEach(k => document.getElementById(\'cp_\' + k).value = \'\'); compCalcular();">↻ Recalcular con días y sueldo</button>')}
+    ${grid(num('sueldo', 'Sueldo por días trabajados', 'sueldo', 'placeholder="días × sueldo diario"') + num('vac', 'Pago de vacaciones', 'vacaciones', 'placeholder="días vac. × sueldo diario"') + num('prima', 'Prima vacacional', 'prima_vacacional', 'placeholder="sueldo × 25% × días vac."'))}
+    ${grid(num('comp', 'Compensación extraordinaria', 'compensacion') + num('com', 'Comisiones', 'comisiones') + num('otra', 'Otra percepción', 'otra_percepcion') + txt('otrac', 'Concepto de la otra', 'otra_percepcion_concepto', 'ej. Bono'))}
+    ${sec('4. Deducciones y forma de pago')}
+    ${grid(num('ah', 'Caja de ahorro', 'ahorro') + num('pr', 'Descuento de préstamo' + (f.prestamo_saldo != null ? ` (debe ${_efM(f.prestamo_saldo)})` : ''), 'prestamo', f.prestamo_saldo == null ? 'disabled' : '') + num('od', 'Otros descuentos', 'otros_descuentos') + txt('odc', 'Concepto', 'otros_descuentos_concepto', 'ej. Uniforme'))}
+    ${grid(num('tr', 'Transferencia (lo que se deposita)', 'transferencia'))}
+    <div id="cp_res" class="cv-caja" style="padding:10px; margin:8px 0; font-size:13px;"></div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+      <button class="primary" style="flex:1;" onclick="guardarComprobanteRH(this)">Guardar comprobante</button>
+      <button class="secondary" onclick="guardarComprobanteRH(this, true)">Guardar y ver PDF</button>
+    </div>`;
+  abrirModal();
+  compCalcular();
+}
+
+function _compLeer() {
+  const g = (id) => { const el = document.getElementById('cp_' + id); return el ? el.value.trim() : ''; };
+  const n = (id) => g(id) === '' ? null : Number(g(id));
+  return { sucursal: g('sucursal'), sueldo_diario: n('sd'), dias_nomina: n('dn'), dias_trabajados: n('dt'), dias_vacaciones: n('dv'),
+    ausentismos: g('aus'), observacion: g('obs'), sueldo: n('sueldo'), vacaciones: n('vac'), prima_vacacional: n('prima'),
+    compensacion: n('comp'), comisiones: n('com'), otra_percepcion: n('otra'), otra_percepcion_concepto: g('otrac'),
+    ahorro: n('ah'), prestamo: n('pr'), otros_descuentos: n('od'), otros_descuentos_concepto: g('odc'), transferencia: n('tr') };
+}
+
+function compCalcular() {
+  const d = _compLeer(), sd = d.sueldo_diario || 0;
+  const r = (x) => Math.round((x || 0) * 100) / 100;
+  const sueldo = d.sueldo ?? r((d.dias_trabajados || 0) * sd), vac = d.vacaciones ?? r((d.dias_vacaciones || 0) * sd),
+        prima = d.prima_vacacional ?? r(sd * 0.25 * (d.dias_vacaciones || 0));
+  const perc = r(sueldo + vac + prima + (d.compensacion || 0) + (d.comisiones || 0) + (d.otra_percepcion || 0));
+  const ded = r((d.ahorro || 0) + (d.prestamo || 0) + (d.otros_descuentos || 0));
+  const neto = r(perc - ded), tr = d.transferencia || 0, ef = r(neto - tr);
+  const el = document.getElementById('cp_res'); if (!el) return;
+  el.innerHTML = `Sueldo ${_efM(sueldo)} · Vacaciones ${_efM(vac)} · Prima ${_efM(prima)}<br>
+    <b>Percepciones ${_efM(perc)}</b> − Deducciones ${_efM(ded)} = <b style="font-size:15px;">Neto ${_efM(neto)}</b><br>
+    Transferencia ${_efM(tr)} · <b>Efectivo a entregar ${_efM(ef)}</b>${ef < 0 ? ' <span style="color:var(--urgente);">(la transferencia es mayor que el neto)</span>' : ''}`;
+}
+
+async function guardarComprobanteRH(btn, verPdf) {
+  const d = _compLeer();
+  if (!(d.sueldo_diario > 0)) { alert('Pon el sueldo diario.'); return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api('/api/rh/efectivo/comprobante', { method: 'PUT', body: JSON.stringify({ inicio: COMP.quincena.inicio, numero: COMP.fila.numero, detalle: d }) });
+      const numero = COMP.fila.numero;
+      cerrarModal(); await renderEfectivoRH(); mostrarExito('Comprobante guardado');
+      if (verPdf) descargarEfectivoPdf('comprobantes', numero, null);
+    } catch (e) { alert(e.message); }
+  });
 }
 
 function ajustarFilaEfectivo(numero) {
@@ -27022,7 +27111,7 @@ async function subirEvidenciasSoporte(id, archivos, etapa, progreso) {
     i++;
     if (progreso) progreso.textContent = `Subiendo evidencia ${i} de ${archivos.length}…`;
     const f = await _comprimirImagen(original);
-    if (f.size > 20 * 1024 * 1024) { alert(`${original.name} pesa más de 20 MB; no se subió.`); continue; }
+    if (f.size > 50 * 1024 * 1024) { alert(`${original.name} pesa más de 50 MB; no se subió.`); continue; }
     const fd = new FormData();
     fd.append('archivo', f, f.name || 'archivo'); fd.append('etapa', etapa); fd.append('descripcion', '');
     const r = await fetch(`${API}/api/soporte/${id}/evidencias`, { method: 'POST', headers: headers(false), body: fd });
@@ -28040,7 +28129,7 @@ function _pintarInstaladoSoporte(msg) {
     </div>
     <label class="secondary" style="display:inline-flex; gap:6px; cursor:pointer; padding:8px 12px; border:1px solid rgba(155,157,159,0.45); border-radius:var(--radius); font-size:13px;">
       📷 Tomar / subir foto o video<input type="file" multiple accept="image/*,video/*" style="display:none;" onchange="sopSubirEvidenciaInstalado(this)" /></label>
-    <div style="font-size:11px; color:var(--muted); margin-top:4px;">Máximo 20 MB por archivo (un video corto de 10–20 segundos).</div>
+    <div style="font-size:11px; color:var(--muted); margin-top:4px;">Máximo 50 MB por archivo (un video de hasta ~1 minuto).</div>
     <div id="si_msg" class="error-msg">${msg ? escapeHtml(msg) : ''}</div>
     <button class="primary" style="width:100%; padding:12px; margin-top:12px;" ${listo ? '' : 'disabled'} onclick="sopConfirmarInstalado(this)">✅ Confirmar que ya quedó</button>
     ${listo ? '' : `<div style="font-size:12px; color:var(--muted); text-align:center; margin-top:6px;">Falta: ${[!SOP_INST.quien && 'elegir quién lo hizo', !ev.length && 'subir la evidencia'].filter(Boolean).join(' y ')}.</div>`}`;

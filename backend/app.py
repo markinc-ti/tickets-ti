@@ -1297,6 +1297,9 @@ def _mis_quincenas(empresa_id, numero, recibos):
         ef = x.pop("efectivo", None)
         x.update({"efectivo": ef["efectivo"] if ef else 0, "ahorro": ef["ahorro"] if ef else 0, "abono": ef["abono"] if ef else 0,
                   "efectivo_neto": ef["neto"] if ef else 0, "con_efectivo": bool(ef)})
+        if ef and ef.get("detalle"):   # comprobante detallado: lo depositado es la transferencia capturada por RH
+            x["nomina"] = ef["detalle"].get("transferencia") or 0
+            x["detallado"] = True
         x["total"] = round((x["nomina"] or 0) + x["efectivo_neto"], 2)
         x["sin_nomina"] = x["nomina"] is None and num_sin and (desde_nomina is None or str(x.get("inicio") or "") < str(desde_nomina))
         lista.append(x)
@@ -1332,7 +1335,8 @@ def api_mi_recibo_quincena(inicio: str, tipo: str = "Normal", usuario: dict = De
     fila = {"numero": str(emp["numero"]) if emp else str(num), "nombre": (emp or {}).get("nombre") or persona.get("nombre_completo") or "",
             "puesto": puesto, "nomina": q["nomina"], "efectivo": q["efectivo"], "ahorro": q["ahorro"], "abono": q["abono"],
             "neto": q["efectivo_neto"], "nota": (ef or {}).get("nota"), "prestamo_id": (ef or {}).get("prestamo_id"),
-            "sin_nomina": q.get("sin_nomina")}
+            "sin_nomina": q.get("sin_nomina"), "detalle": (ef or {}).get("detalle"),
+            "sucursal": db.sucursales_por_numero_empleado(eid).get(str(num).strip(), "")}
     datos = {"quincena": {"inicio": q["inicio"] or inicio, "fin": q["fin"] or inicio, "cerrada": True}, "filas": [fila],
              "totales": {k: fila[k] for k in ("efectivo", "ahorro", "abono", "neto")}}
     efectivo_rh.agregar_restante_prestamo(eid, datos)
@@ -15212,6 +15216,10 @@ def _agregar_nomina_quincena(empresa_id, datos):
         altas = {str(p["numero_empleado"]).strip(): p for p in db.listar_altas_rh(empresa_id)}
     except Exception:
         sin_nomina, altas = {}, {}
+    try:
+        suc_por_num = db.sucursales_por_numero_empleado(empresa_id)
+    except Exception:
+        suc_por_num = {}
     for f in datos["filas"]:
         num = str(f["numero"]).strip()
         f["nomina"] = netos.get(num)
@@ -15219,6 +15227,11 @@ def _agregar_nomina_quincena(empresa_id, datos):
         f["sin_nomina"] = f["nomina"] is None and num in sin_nomina and (desde is None or q["inicio"] < str(desde))
         if not f.get("puesto") and num in altas:
             f["puesto"] = altas[num].get("puesto") or ""
+        f["sucursal"] = suc_por_num.get(num) or ""
+        if f.get("detalle"):
+            # Comprobante detallado capturado por RH: lo depositado es la transferencia que dice el comprobante.
+            f["nomina"] = f["detalle"].get("transferencia") or 0
+            f["sin_nomina"] = False
         f["total_quincena"] = round((f["nomina"] or 0) + f["neto"], 2)
     datos["totales"]["nomina"] = round(sum(f["nomina"] or 0 for f in datos["filas"]), 2)
     datos["totales"]["total_quincena"] = round(datos["totales"]["nomina"] + datos["totales"]["neto"], 2)
@@ -15256,6 +15269,74 @@ def api_rh_efectivo_fila(payload: EfectivoFilaIn, usuario: dict = Depends(requie
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True}
+
+
+@app.get("/api/rh/efectivo/comprobante")
+def api_rh_comprobante(inicio: str, numero: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Ficha del comprobante detallado de un empleado en la quincena: lo guardado o una propuesta
+    (sueldo diario del último comprobante o del alta, días de la quincena, vacaciones y faltas de Asistencia)."""
+    eid = _rh_efectivo(usuario)
+    numero = str(numero).strip()
+    ms, _ = _empleados_ms_seguro(eid)
+    datos = _agregar_nomina_quincena(eid, efectivo_rh.filas_quincena(eid, inicio, ms))
+    fila = next((f for f in datos["filas"] if f["numero"] == numero), None)
+    e = next((x for x in ms if str(x.get("numero")) == numero), None) or {}
+    persona = db.usuario_por_numero_empleado(eid, numero)
+    if not fila:
+        cfg = efectivo_rh.configuraciones(eid).get(numero) or {}
+        fila = {"numero": numero, "nombre": e.get("nombre") or (persona or {}).get("nombre_completo") or cfg.get("nombre") or f"No. {numero}",
+                "puesto": e.get("puesto") or (persona or {}).get("puesto") or "", "efectivo": 0, "ahorro": 0, "abono": 0, "neto": 0,
+                "nomina": None, "detalle": None, "prestamo_saldo": None}
+        prest = efectivo_rh.prestamos(eid, numero, solo_activos=True)
+        if prest:
+            fila["prestamo_saldo"] = prest[0]["saldo"]
+            fila["abono"] = min(prest[0]["abono_quincenal"], prest[0]["saldo"])
+    q = datos["quincena"]
+    if fila.get("detalle"):
+        return {"quincena": q, "fila": fila, "detalle": fila["detalle"], "guardado": True}
+    ultimo = efectivo_rh.ultimo_detalle(eid, numero) or {}
+    sd = ultimo.get("sueldo_diario") or (round(float(persona["sueldo_quincenal"]) / 15, 2) if persona and persona.get("sueldo_quincenal") else None)
+    sug = {"sueldo_diario": sd, "dias_nomina": 15, "dias_trabajados": 15, "dias_vacaciones": 0,
+           "ahorro": fila.get("ahorro") or 0, "prestamo": fila.get("abono") or 0, "otros_descuentos": 0,
+           "transferencia": fila.get("nomina") or 0, "sucursal": fila.get("sucursal") or (persona or {}).get("sucursal_nombre")}
+    avisos = []
+    if persona:
+        try:   # días de la quincena, vacaciones y faltas, de Asistencia
+            d0, d1 = date.fromisoformat(q["inicio"]), date.fromisoformat(q["fin"])
+            rep = _reporte_asistencia(eid, d0, min(d1, db.ahora().date()), solo_usuario_id=persona["id"])
+            emp = rep["empleados"][0] if rep["empleados"] else None
+            if emp:
+                vac = sum(1 for x in emp["dias"] if x.get("estatus") == "justificada" and "vacacion" in (x.get("motivo") or "").lower())
+                faltas = emp["resumen"].get("faltas", 0)
+                sug["dias_vacaciones"] = vac
+                sug["dias_trabajados"] = max(0, 15 - vac - faltas)
+                sug["ausentismos"] = f"{faltas} falta(s) según el checador" if faltas else None
+                avisos.append(f"De Asistencia: {vac} día(s) de vacaciones y {faltas} falta(s) en la quincena (revísalos).")
+        except Exception:
+            pass
+    return {"quincena": q, "fila": fila, "detalle": sug, "guardado": False, "avisos": avisos}
+
+
+class ComprobanteIn(BaseModel):
+    inicio: str
+    numero: str
+    detalle: dict
+
+
+@app.put("/api/rh/efectivo/comprobante")
+def api_rh_comprobante_guardar(payload: ComprobanteIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_efectivo(usuario)
+    numero = str(payload.numero).strip()
+    ms, _ = _empleados_ms_seguro(eid)
+    e = next((x for x in ms if str(x.get("numero")) == numero), None) or {}
+    persona = db.usuario_por_numero_empleado(eid, numero) or {}
+    try:
+        d = efectivo_rh.guardar_detalle(eid, payload.inicio, numero, payload.detalle, usuario["id"],
+                                        nombre=e.get("nombre") or persona.get("nombre_completo"),
+                                        puesto=e.get("puesto") or persona.get("puesto"))
+    except ValueError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+    return {"ok": True, "detalle": d}
 
 
 @app.delete("/api/rh/efectivo/fila")
@@ -15410,7 +15491,12 @@ def api_rh_efectivo_pdf(inicio: Optional[str] = None, tipo: str = "lista", numer
         def fila(num, nom, pue, nomina, ef, ah, ab, nota=None, rest=None):
             return {"numero": num, "nombre": nom, "puesto": pue, "nomina": nomina, "efectivo": ef, "ahorro": ah, "abono": ab,
                     "neto": round(ef - ah - ab, 2), "nota": nota, "prestamo_restante": rest, "prestamo_id": 1 if ab else None}
-        filas = [fila("901", "EMPLEADO DE PRUEBA UNO", "VENTAS MOSTRADOR", 4850.30, 2000, 300, 0),
+        det = efectivo_rh.calcular_detalle({"sueldo_diario": 528.57, "dias_nomina": 15, "dias_trabajados": 6, "dias_vacaciones": 9,
+                                            "compensacion": 4757.14, "transferencia": 5112.40, "sucursal": "Corporativo",
+                                            "observacion": "Se autorizó pagar 15 días de vacaciones; tomó 9 en esta quincena."})
+        filas = [{**fila("900", "EMPLEADA DE PRUEBA (DETALLADO)", "VENTAS INSTITUCIONALES", det["transferencia"], det["efectivo"], 0, 0),
+                  "detalle": det, "sucursal": "Corporativo"},
+                 fila("901", "EMPLEADO DE PRUEBA UNO", "VENTAS MOSTRADOR", 4850.30, 2000, 300, 0),
                  fila("902", "EMPLEADO DE PRUEBA DOS", "ALMACENISTA", 5313.40, 1500, 200, 250, None, 750),
                  fila("903", "EMPLEADO DE PRUEBA TRES", "CHOFER A", 5105.40, 1800, 0, 0, "2 faltas: se ajustó el efectivo"),
                  fila("904", "EMPLEADO DE PRUEBA CUATRO", "AUXILIAR ADMINISTRATIVO", None, 1200, 100, 400, None, 0)]
@@ -19218,7 +19304,7 @@ def api_inventario_respaldo(almacen_id: Optional[int] = None, busqueda: Optional
 
 import soporte_pdf
 
-MAX_EVIDENCIA_SOPORTE = 20 * 1024 * 1024
+MAX_EVIDENCIA_SOPORTE = 50 * 1024 * 1024   # 15 dic 2026: de 20 a 50 MB (videos más largos); los videos van a Cloudflare R2
 CAUSAS_SOPORTE = ["Mala calidad del material", "Baja calidad", "Equipo o piezas defectuosas", "Métodos de envío", "Otro"]
 TIPOS_PAQUETERIA_SOPORTE = ["Terrestre", "Express / día siguiente", "Aérea", "Flete / carga", "Entrega directa"]
 PAQUETERIAS_SOPORTE = ["Estafeta", "DHL", "FedEx", "Paquetexpress", "Tres Guerras", "Castores", "99 Minutos", "Redpack"]
@@ -19933,7 +20019,7 @@ async def api_soporte_evidencia(reporte_id: int, archivo: UploadFile = File(...)
     if not datos:
         raise HTTPException(status_code=400, detail="El archivo está vacío.")
     if len(datos) > MAX_EVIDENCIA_SOPORTE:
-        raise HTTPException(status_code=400, detail="El archivo pesa más de 20 MB. Mándalo más corto o comprimido.")
+        raise HTTPException(status_code=400, detail="El archivo pesa más de 50 MB. Mándalo más corto o comprimido.")
     tipo = archivo.content_type or "application/octet-stream"
     if tipo == "application/octet-stream":
         # Las apps suben sin tipo: se deduce del nombre (foto.jpg → image/jpeg).

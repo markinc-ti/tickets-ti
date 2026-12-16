@@ -2340,6 +2340,8 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
             editado_en TEXT,
             UNIQUE (quincena_id, numero_empleado)
         );
+        -- Comprobante detallado de la quincena (dic 2026): días, percepciones, deducciones y forma de pago que captura RH.
+        ALTER TABLE efectivo_pagos ADD COLUMN IF NOT EXISTS detalle JSONB;
         -- Movimientos de la caja de ahorro fuera de la quincena: saldo inicial, retiro/devolución, ajuste.
         CREATE TABLE IF NOT EXISTS efectivo_ahorro_movs (
             id SERIAL PRIMARY KEY,
@@ -18105,3 +18107,32 @@ def puesto_local_en_microsip(empresa_id, nombre, microsip_id):
                 (microsip_id, empresa_id, nombre))
     conn.commit()
     cur.close(); conn.close()
+
+
+def usuario_por_numero_empleado(empresa_id, numero):
+    """La persona activa con ese No. de empleado (para el comprobante de pago)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT u.id, u.nombre_completo, u.puesto, u.sueldo_quincenal, s.nombre AS sucursal_nombre
+                   FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+                   WHERE u.empresa_id = %s AND u.activo = TRUE AND TRIM(COALESCE(u.numero_empleado, '')) = %s
+                   ORDER BY u.id LIMIT 1""", (empresa_id, str(numero).strip()))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    if not r:
+        return None
+    r = dict(r)
+    if r.get("sueldo_quincenal") is not None:
+        r["sueldo_quincenal"] = float(r["sueldo_quincenal"])
+    return r
+
+
+def sucursales_por_numero_empleado(empresa_id):
+    """{No. de empleado: nombre de su sucursal}."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT TRIM(u.numero_empleado) AS num, s.nombre FROM users u JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+                   WHERE u.empresa_id = %s AND u.activo = TRUE AND COALESCE(TRIM(u.numero_empleado), '') <> ''""", (empresa_id,))
+    out = {r["num"]: r["nombre"] for r in cur.fetchall()}
+    cur.close(); conn.close()
+    return out

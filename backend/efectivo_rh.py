@@ -9,6 +9,7 @@
 - Saldo de ahorro = ahorro de quincenas cerradas + movimientos (saldo inicial, ajustes, retiros).
 """
 import calendar
+import json
 from datetime import date
 from decimal import Decimal
 
@@ -201,7 +202,7 @@ def filas_quincena(empresa_id, inicio, empleados_ms=None):
     if q and q["cerrada"]:
         for num, g in guardados.items():
             filas.append(_fila(num, g.get("nombre"), g.get("puesto"), g["efectivo"], g["ahorro"], g["abono"],
-                               g.get("prestamo_id"), g.get("nota"), True, None))
+                               g.get("prestamo_id"), g.get("nota"), True, None, g.get("detalle")))
     else:
         cfg = configuraciones(empresa_id)
         prest = {p["numero_empleado"]: p for p in prestamos(empresa_id, solo_activos=True)}
@@ -216,8 +217,8 @@ def filas_quincena(empresa_id, inicio, empleados_ms=None):
                 ef, ah, ab, nota, editado = g["efectivo"], g["ahorro"], g["abono"], g.get("nota"), True
             else:
                 ef, ah, ab, nota, editado = c.get("efectivo_quincenal"), c.get("ahorro_quincenal"), abono_def, None, False
-            filas.append(_fila(num, e.get("nombre") or c.get("nombre"), e.get("puesto"), ef, ah, ab,
-                               p["id"] if p else None, nota, editado, p))
+            filas.append(_fila(num, e.get("nombre") or c.get("nombre") or (g or {}).get("nombre"), e.get("puesto") or (g or {}).get("puesto"),
+                               ef, ah, ab, p["id"] if p else None, nota, editado, p, (g or {}).get("detalle")))
     filas.sort(key=lambda f: (f["nombre"] or "", f["numero"]))
     tot = {k: _r(sum(f[k] for f in filas)) for k in ("efectivo", "ahorro", "abono", "neto")}
     return {"quincena": {"inicio": inicio.isoformat(), "fin": fin.isoformat(), "cerrada": bool(q and q["cerrada"]),
@@ -225,9 +226,9 @@ def filas_quincena(empresa_id, inicio, empleados_ms=None):
             "filas": filas, "totales": tot}
 
 
-def _fila(num, nombre, puesto, ef, ah, ab, prestamo_id, nota, editado, prestamo):
+def _fila(num, nombre, puesto, ef, ah, ab, prestamo_id, nota, editado, prestamo, detalle=None):
     ef, ah, ab = _r(ef), _r(ah), _r(ab)
-    return {"numero": num, "nombre": nombre or f"No. {num}", "puesto": puesto or "", "efectivo": ef, "ahorro": ah,
+    return {"detalle": detalle,"numero": num, "nombre": nombre or f"No. {num}", "puesto": puesto or "", "efectivo": ef, "ahorro": ah,
             "abono": ab, "neto": _r(ef - ah - ab), "prestamo_id": prestamo_id, "nota": nota, "editado": editado,
             "prestamo_saldo": prestamo["saldo"] if prestamo else None,
             "prestamo_abono": prestamo["abono_quincenal"] if prestamo else None}
@@ -370,7 +371,7 @@ def pagos_cerrados_empleado(empresa_id, numero):
     """{inicio: renglón} de las quincenas YA CERRADAS (pagadas) de un empleado, para su recibo en Mi cuenta."""
     conn, cur = _con()
     try:
-        cur.execute("""SELECT q.inicio, q.fin, p.efectivo, p.ahorro, p.abono, p.nota, p.prestamo_id, p.nombre, p.puesto
+        cur.execute("""SELECT q.inicio, q.fin, p.efectivo, p.ahorro, p.abono, p.nota, p.prestamo_id, p.nombre, p.puesto, p.detalle
                        FROM efectivo_pagos p JOIN efectivo_quincenas q ON q.id = p.quincena_id
                        WHERE q.empresa_id = %s AND q.cerrada AND p.numero_empleado = %s""", (empresa_id, str(numero)))
         out = {}
@@ -378,7 +379,74 @@ def pagos_cerrados_empleado(empresa_id, numero):
             ef, ah, ab = _r(r["efectivo"]), _r(r["ahorro"]), _r(r["abono"])
             out[r["inicio"]] = {"inicio": r["inicio"], "fin": r["fin"], "efectivo": ef, "ahorro": ah, "abono": ab,
                                 "neto": _r(ef - ah - ab), "nota": r["nota"], "prestamo_id": r["prestamo_id"],
-                                "nombre": r["nombre"], "puesto": r["puesto"]}
+                                "nombre": r["nombre"], "puesto": r["puesto"], "detalle": r["detalle"]}
         return out
+    finally:
+        cur.close(); conn.close()
+
+
+
+# ---------------- Comprobante detallado de pago (dic 2026) ----------------
+# RH captura por empleado y quincena: sueldo diario, días, vacaciones, percepciones, deducciones y
+# cuánto va por transferencia. Lo demás se entrega en efectivo. Se guarda en efectivo_pagos.detalle
+# y sincroniza el renglón de la quincena (efectivo, ahorro, abono) para la lista y el cierre.
+
+_PERCEPCIONES = ("sueldo", "vacaciones", "prima_vacacional", "compensacion", "comisiones", "otra_percepcion")
+_DEDUCCIONES = ("ahorro", "prestamo", "otros_descuentos")
+
+
+def calcular_detalle(d):
+    """Normaliza lo capturado y saca totales. Importes en blanco se calculan con el sueldo diario."""
+    d = dict(d or {})
+    sd = _r(d.get("sueldo_diario"))
+    for k in ("dias_nomina", "dias_trabajados", "dias_vacaciones"):
+        d[k] = round(_n(d.get(k)), 2)
+    auto = {"sueldo": d["dias_trabajados"] * sd, "vacaciones": d["dias_vacaciones"] * sd,
+            "prima_vacacional": sd * 0.25 * d["dias_vacaciones"]}
+    for k in _PERCEPCIONES + _DEDUCCIONES:
+        v = d.get(k)
+        d[k] = _r(auto.get(k, 0) if v in (None, "") else v)
+        if d[k] < 0:
+            raise ValueError("Los importes no pueden ser negativos.")
+    d["sueldo_diario"] = sd
+    d["total_percepciones"] = _r(sum(d[k] for k in _PERCEPCIONES))
+    d["total_deducciones"] = _r(sum(d[k] for k in _DEDUCCIONES))
+    d["neto"] = _r(d["total_percepciones"] - d["total_deducciones"])
+    d["transferencia"] = _r(d.get("transferencia"))
+    if d["transferencia"] > d["neto"] + 0.001:
+        raise ValueError("La transferencia no puede ser mayor que el neto a pagar.")
+    d["efectivo"] = _r(d["neto"] - d["transferencia"])
+    for k in ("ausentismos", "observacion", "otra_percepcion_concepto", "otros_descuentos_concepto", "sucursal", "comisiones_detalle",
+              "compensacion_detalle"):
+        d[k] = (str(d.get(k) or "").strip())[:400] or None
+    return d
+
+
+def guardar_detalle(empresa_id, inicio, numero, detalle, usuario_id, nombre=None, puesto=None):
+    d = calcular_detalle(detalle)
+    # El renglón de la quincena: efectivo bruto = lo que se entrega en efectivo + lo que se le descuenta en efectivo.
+    ajustar_fila(empresa_id, inicio, numero, _r(d["efectivo"] + d["ahorro"] + d["prestamo"]), d["ahorro"], d["prestamo"],
+                 d.get("observacion"), usuario_id, nombre=nombre, puesto=puesto)
+    inicio_d, _ = quincena_de(inicio)
+    conn, cur = _con()
+    try:
+        q = _quincena(cur, empresa_id, inicio_d)
+        cur.execute("UPDATE efectivo_pagos SET detalle = %s::jsonb WHERE quincena_id = %s AND numero_empleado = %s",
+                    (json.dumps(d), q["id"], str(numero)))
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+    return d
+
+
+def ultimo_detalle(empresa_id, numero):
+    """El comprobante más reciente de esa persona (para proponer su sueldo diario)."""
+    conn, cur = _con()
+    try:
+        cur.execute("""SELECT p.detalle FROM efectivo_pagos p JOIN efectivo_quincenas q ON q.id = p.quincena_id
+                       WHERE q.empresa_id = %s AND p.numero_empleado = %s AND p.detalle IS NOT NULL
+                       ORDER BY q.inicio DESC LIMIT 1""", (empresa_id, str(numero)))
+        r = cur.fetchone()
+        return r["detalle"] if r else None
     finally:
         cur.close(); conn.close()
