@@ -175,7 +175,9 @@ def api_meta(u: dict = Depends(cualquiera)):
 
 @router.get("/api/pd/accesos")
 def api_accesos(u: dict = Depends(admin)):
-    return {"usuarios": pdb.listar_accesos(u["empresa_id"])}
+    """En la lista solo salen los que el admin agregó; los demás usuarios con cuenta se pueden agregar."""
+    todos = pdb.listar_accesos(u["empresa_id"])
+    return {"usuarios": [x for x in todos if x["rol"]], "disponibles": [x for x in todos if not x["rol"]]}
 
 
 class AccesoIn(BaseModel):

@@ -216,10 +216,12 @@ def rol_usuario(empresa_id, usuario_id):
 
 
 def listar_accesos(empresa_id):
+    """Todos los usuarios activos con cuenta en la app; rol = su permiso en el módulo (None = no está en la lista)."""
     return _q("""SELECT u.id, u.nombre_completo, u.username, u.rol AS rol_app, p.rol
                  FROM users u LEFT JOIN pd_usuarios p ON p.usuario_id = u.id AND p.empresa_id = u.empresa_id
                  WHERE u.empresa_id = %s AND u.activo AND COALESCE(u.acceso_app, TRUE)
-                 ORDER BY (p.rol IS NULL), u.nombre_completo""", (empresa_id,), todos=True)
+                   AND COALESCE(TRIM(u.username), '') <> '' AND COALESCE(u.maquila, FALSE) = FALSE
+                 ORDER BY u.nombre_completo""", (empresa_id,), todos=True)
 
 
 def poner_acceso(empresa_id, usuario_id, rol):
