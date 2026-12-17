@@ -729,6 +729,7 @@
           <button class="menu-boton" id="btnChecadasLogistica" onclick="abrirChecadasLogistica()" style="display:none;"><span class="menu-icono">📱</span>Checadas de choferes</button>
           <button class="menu-boton" id="btnLaboratorio" onclick="abrirLaboratorio()" style="display:none;"><span class="menu-icono">🦷</span>Laboratorio</button>
           <button class="menu-boton" id="btnSoporte" onclick="abrirSoporte()" style="display:none;"><span class="menu-icono">🛠️</span>Soporte técnico</button>
+          <button class="menu-boton" id="btnMaquila" onclick="abrirMaquila('menu')" style="display:none;" title="Checadas de entrada y salida del personal de la maquila"><span class="menu-icono">🧪</span>Personal de la maquila</button>
           <button class="menu-boton" id="btnMiPedido" onclick="descargarMiPedido(this)" style="display:none;" title="Excel con el pedido de tu sucursal: ventas del último mes, surtir 1 semana, CEDIS y traspasos entre sucursales"><span class="menu-icono">📦</span>Mi pedido (Excel)</button>
           <button class="menu-boton" id="btnFirmasDireccion" onclick="abrirFirmasDireccion()" style="display:none;"><span class="menu-icono">✍️</span>Firmas de Dirección <span id="badgeFirmasDireccion" style="margin-left:6px; background:#D8192F; color:#fff; border-radius:10px; padding:0 7px; font-size:12px; display:none;"></span></button>
         </div>
@@ -1085,6 +1086,30 @@ button.sgc-kpi { cursor:pointer; box-shadow:none; } button.sgc-kpi:hover { borde
   </main>
 </div>
 
+<div id="maquilaScreen" style="display:none;">
+  <header>
+    <div class="brand">
+      <span class="chip-id">TI//MAQUILA</span>
+      <div>
+        <h1>🧪 Personal de la maquila</h1>
+        <div class="subtitle">entradas y salidas · horario del corporativo</div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <div class="whoami" id="whoamiMaquila"></div>
+      <button class="secondary" id="btnVolverMaquila" onclick="volverDesdeMaquila()">← Menú principal</button>
+      <button class="secondary" onclick="cerrarSesionConConfirmacion()">Salir</button>
+    </div>
+  </header>
+  <main>
+    <div class="admin-tabs" style="max-width:1200px; margin:0 auto 18px;">
+      <button class="admin-tab" id="tabMaqAsistencia" onclick="maq_cambiarTab('asistencia')">🕘 Asistencia</button>
+      <button class="admin-tab" id="tabMaqPersonal" onclick="maq_cambiarTab('personal')">👥 Personal</button>
+    </div>
+    <div id="maquilaContenido" style="max-width:1200px; margin:0 auto;"></div>
+  </main>
+</div>
+
 <div id="soporteScreen" style="display:none;">
   <header>
     <div class="brand">
@@ -1184,6 +1209,7 @@ button.sgc-kpi { cursor:pointer; box-shadow:none; } button.sgc-kpi:hover { borde
       <div class="whoami" id="whoamiReparaciones"></div>
       <button class="secondary" id="btnVolverDesdeReparaciones" onclick="volverATableroDesdeReparaciones()">← Menú principal</button>
       <button class="secondary" id="btnReporteReparacionesPDF" onclick="descargarReporte(this, '/api/reparaciones/reporte', 'reparaciones', 'pdf')" style="display:none;">Descargar PDF</button>
+      <button class="secondary" id="btnAnalisisReparaciones" onclick="descargarAnalisisReparaciones(this)" style="display:none;" title="Análisis de un mes (con el desglose del año) o del año completo">📊 Análisis</button>
       <button class="secondary" id="btnReporteReparacionesXLSX" onclick="descargarReporte(this, '/api/reparaciones/reporte', 'reparaciones', 'xlsx')" style="display:none;">Descargar Excel</button>
       <button class="primary" id="btnNuevaReparacion" onclick="abrirCrearReparacion()">+ Nueva reparación</button>
       <button class="secondary" onclick="cerrarSesionConConfirmacion()">Salir</button>
@@ -2316,6 +2342,8 @@ async function iniciarApp() {
   document.getElementById('btnTurnos').style.display = META.mis_permisos.acceso_turnos ? 'flex' : 'none';
   // Mark·Inc: Soporte técnico vive dentro de Logística (Entregas → 🛠️ Soporte técnico).
   document.getElementById('btnSoporte').style.display = (META.mis_permisos.acceso_soporte && !_soporteEnLogistica()) ? 'flex' : 'none';
+  // Personal de la maquila: la encargada del laboratorio (permiso «Asistencia maquila»). RH lo ve dentro de Asistencia.
+  document.getElementById('btnMaquila').style.display = META.mis_permisos.acceso_asistencia_maquila ? 'flex' : 'none';
   // Dirección: firma los pendientes de Soporte (el número rojo es cuántos tiene).
   document.getElementById('btnFirmasDireccion').style.display = META.firma_direccion_soporte ? 'flex' : 'none';
   document.getElementById('btnMiPedido').style.display = META.mi_pedido ? 'flex' : 'none';
@@ -6053,6 +6081,297 @@ async function descargarReporteEquipos(formato) {
     btn.textContent = textoOriginal;
     btn.disabled = false;
   }
+}
+
+// Análisis mensual de Reparaciones (PDF): pide el mes y lo descarga.
+async function descargarAnalisisReparaciones(boton) {
+  const hoy = new Date();
+  const porDefecto = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
+  const mes = (prompt('¿De qué mes quieres el análisis? (AAAA-MM)\nPara el año completo mes por mes escribe solo el año, por ejemplo ' + hoy.getFullYear(), porDefecto) || '').trim();
+  if (!mes) return;
+  if (!/^20\d\d(-(0[1-9]|1[0-2]))?$/.test(mes)) { alert('Escribe el mes como AAAA-MM (por ejemplo ' + porDefecto + ') o solo el año (' + hoy.getFullYear() + ')'); return; }
+  const textoOriginal = boton.textContent;
+  boton.textContent = 'Generando...';
+  boton.disabled = true;
+  try {
+    const r = await fetch(`/api/reparaciones/analisis.pdf?mes=${mes}`, { headers: headers(false) });
+    if (!r.ok) { let m = 'No se pudo generar el análisis'; try { m = (await r.json()).detail || m; } catch (e) {} throw new Error(m); }
+    const blob = await r.blob();
+    const enlace = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = enlace;
+    a.download = `analisis_reparaciones_${mes}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(enlace);
+  } catch (e) {
+    alert(e.message);
+  } finally {
+    boton.textContent = textoOriginal;
+    boton.disabled = false;
+  }
+}
+
+// ==================== Personal de la maquila (dic 2026) ====================
+// Gente de la maquila (coronas de zirconia) que el laboratorio paga aparte: solo checan (horario del
+// corporativo). Se ven aquí, no en la asistencia general. Lo ven RH (Datos RH), Sistemas y quien tenga
+// el permiso «Asistencia maquila» (la encargada del laboratorio). No. de la serie 9001, 9002…
+const MAQ = { tab: 'asistencia', desde: null, hasta: null, datos: null, info: null, det: null, origen: 'menu' };
+
+function _maqIso(d) { return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
+function _maqFecha(f) { const [a, m, d] = String(f).slice(0, 10).split('-'); return `${d}/${m}/${a}`; }
+
+async function abrirMaquila(origen) {
+  MAQ.origen = origen || 'menu';
+  ['app', 'menuScreen', 'rhScreen'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = 'none'; });
+  document.getElementById('maquilaScreen').style.display = 'block';
+  document.getElementById('whoamiMaquila').innerHTML = `<b>${escapeHtml(SESION.usuario.nombre)}</b><br>${NOMBRES_ROL[SESION.usuario.rol] || SESION.usuario.rol}`;
+  document.getElementById('btnVolverMaquila').textContent = MAQ.origen === 'rh' ? '← Recursos Humanos' : '← Menú principal';
+  if (!MAQ.desde) {
+    const hoy = new Date(); const lunes = new Date(hoy); lunes.setDate(hoy.getDate() - ((hoy.getDay() + 6) % 7));
+    MAQ.desde = _maqIso(lunes); MAQ.hasta = _maqIso(hoy);
+  }
+  MAQ.det = null;
+  await maq_cambiarTab(MAQ.tab);
+}
+
+function volverDesdeMaquila() {
+  document.getElementById('maquilaScreen').style.display = 'none';
+  if (MAQ.origen === 'rh') { document.getElementById('rhScreen').style.display = 'block'; return; }
+  document.getElementById('menuScreen').style.display = 'block';
+}
+
+async function maq_cambiarTab(tab) {
+  MAQ.tab = tab; MAQ.det = null;
+  document.getElementById('tabMaqAsistencia').classList.toggle('active', tab === 'asistencia');
+  document.getElementById('tabMaqPersonal').classList.toggle('active', tab === 'personal');
+  if (tab === 'personal') await maq_cargarPersonal(); else await maq_cargarAsistencia();
+}
+
+async function maq_cargarAsistencia() {
+  const cont = document.getElementById('maquilaContenido');
+  cont.innerHTML = '<p style="color:var(--muted);">Cargando…</p>';
+  try { MAQ.datos = await api(`/api/maquila/asistencia?desde=${MAQ.desde}&hasta=${MAQ.hasta}`); }
+  catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  maq_pintarAsistencia();
+}
+
+function maq_pintarAsistencia() {
+  const cont = document.getElementById('maquilaContenido');
+  const d = MAQ.datos;
+  const f = (MAQ.filtro || '').toLowerCase();
+  const lista = d.empleados.filter(e => !f || `${e.nombre} ${e.numero_empleado}`.toLowerCase().includes(f));
+  const dias = lista.length ? lista[0].dias.map(x => x.fecha) : [];
+  const conDias = dias.length <= 16;
+  const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+  const celda = (x) => {
+    const est = ASIS_ESTATUS[x.estatus];
+    const color = est ? est[1] : '#888';
+    if (!x.entrada && !x.salida) return `<td style="text-align:center; color:${x.laborable ? color : 'var(--muted)'}; font-size:11px;">${x.laborable ? (est ? est[0] : '—') : '·'}</td>`;
+    return `<td style="text-align:center; white-space:nowrap; font-size:12px;"><b style="color:${color};">${x.entrada || '—'}</b><br><span>${x.salida || '<span style="color:#c97c2a;">sin salida</span>'}</span></td>`;
+  };
+  const filas = lista.map(e => {
+    const r = e.resumen;
+    return `<tr style="cursor:pointer;" onclick="maq_verEmpleado(${e.usuario_id})" title="Ver todas sus checadas">
+      <td>${escapeHtml(e.numero_empleado || '')}</td><td style="white-space:nowrap;"><b>${escapeHtml(e.nombre)}</b></td>
+      ${conDias ? e.dias.map(celda).join('') : ''}
+      <td style="text-align:center;">${r.dias_trabajados}</td>
+      <td style="text-align:center;${r.retardos ? ' color:#C98A00; font-weight:700;' : ''}">${r.retardos}</td>
+      <td style="text-align:center;${r.faltas ? ' color:#D8192F; font-weight:700;' : ''}">${r.faltas}</td>
+      <td style="text-align:center;">${r.sin_salida || 0}</td>
+      <td style="text-align:center;">${hm(r.minutos_trabajados || 0)}</td></tr>`;
+  }).join('');
+  const encDias = conDias ? dias.map(x => { const dd = lista[0].dias.find(y => y.fecha === x); return `<th style="text-align:center; white-space:nowrap;">${escapeHtml(dd.dia)}<br>${x.slice(8, 10)}/${x.slice(5, 7)}</th>`; }).join('') : '';
+  cont.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin-bottom:10px;">
+      <div class="field" style="margin:0;"><label>Desde</label><input type="date" id="maq_desde" value="${d.desde}" /></div>
+      <div class="field" style="margin:0;"><label>Hasta</label><input type="date" id="maq_hasta" value="${d.hasta}" /></div>
+      <button class="primary" onclick="MAQ.desde=document.getElementById('maq_desde').value; MAQ.hasta=document.getElementById('maq_hasta').value; maq_cargarAsistencia()">Ver</button>
+      <button class="secondary" onclick="maq_hoy()">Hoy</button>
+      <button class="secondary" onclick="maq_excel(this, '')">📥 Excel del rango</button>
+      <button class="secondary" onclick="maq_excel(this, 'semana')" title="La semana (lunes a domingo) de la fecha 'Desde', día por día">📅 Excel por semana</button>
+      <button class="secondary" onclick="maq_excel(this, 'mes')" title="El mes de la fecha 'Desde', día por día">📆 Excel por mes</button>
+      <input placeholder="Buscar nombre o No." value="${escapeHtml(MAQ.filtro || '')}" style="width:200px; margin-left:auto;"
+        oninput="MAQ.filtro=this.value; clearTimeout(MAQ._t); MAQ._t=setTimeout(maq_pintarAsistencia, 250)" />
+    </div>
+    ${asis_semaforoChecadores(d.conexion_checadores)}
+    ${(d.avisos || []).map(a => `<p style="font-size:12px; color:var(--copper); margin:0 0 6px;">⚠️ ${escapeHtml(a)}</p>`).join('')}
+    <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Horario del corporativo. Arriba la entrada y abajo la salida; da clic en una persona para ver todas sus checadas, su PDF o Excel.
+      ${conDias ? '' : ' (Rango de más de 16 días: solo totales; abre a la persona para ver día por día.)'}</p>
+    ${lista.length ? `<div style="overflow:auto;"><table class="users" style="width:100%; font-size:12px;">
+      <thead><tr><th>No.</th><th>Nombre</th>${encDias}<th>Días</th><th>Retardos</th><th>Faltas</th><th>Sin salida</th><th>Horas</th></tr></thead>
+      <tbody>${filas}</tbody></table></div>`
+      : `<p style="color:var(--muted);">${d.empleados.length ? 'Nadie coincide con la búsqueda.' : 'Todavía no hay personal de la maquila dado de alta (pestaña «Personal»), o aún no checan.'}</p>`}`;
+}
+
+function maq_hoy() { const h = _maqIso(new Date()); MAQ.desde = h; MAQ.hasta = h; maq_cargarAsistencia(); }
+
+async function _maqBajar(btn, url, nombreDefecto, abrir) {
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await fetch(`${API}${url}`, { headers: headers(false) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'No se pudo generar el archivo');
+      const nombre = ((r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)/) || [])[1] || nombreDefecto;
+      const u = URL.createObjectURL(await r.blob());
+      if (abrir) window.open(u, '_blank');
+      else { const a = document.createElement('a'); a.href = u; a.download = nombre; a.click(); }
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+    } catch (e) { alert(e.message); }
+  });
+}
+
+function maq_excel(btn, por) {
+  const d = (document.getElementById('maq_desde') || {}).value || MAQ.desde;
+  const h = (document.getElementById('maq_hasta') || {}).value || MAQ.hasta;
+  _maqBajar(btn, `/api/maquila/asistencia/excel?desde=${d}${por ? `&por=${por}` : `&hasta=${h}`}`, `maquila_asistencia_${d}.xlsx`);
+}
+
+async function maq_verEmpleado(id) {
+  const cont = document.getElementById('maquilaContenido');
+  cont.innerHTML = '<p style="color:var(--muted);">Cargando…</p>';
+  try { MAQ.det = await api(`/api/maquila/asistencia/empleado/${id}?desde=${MAQ.desde}&hasta=${MAQ.hasta}`); MAQ.det.id = id; }
+  catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p><button class="secondary" onclick="maq_cargarAsistencia()">← Volver</button>`; return; }
+  const d = MAQ.det, e = d.empleado, r = e.resumen;
+  const hm = (m) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+  const cifra = (t, v, color) => `<div class="cv-caja" style="padding:8px 10px; min-width:110px; flex:1;">
+    <div style="font-size:10px; color:var(--muted); text-transform:uppercase;">${t}</div>
+    <div style="font-size:18px; font-weight:800;${color ? ` color:${color};` : ''}">${v}</div></div>`;
+  const filas = e.dias.map(x => {
+    const chk = (x.checadas_det || []).map(c => `<div style="white-space:nowrap;"><b>${c.hora.slice(0, 5)}</b> <span style="color:var(--muted);">${escapeHtml(c.que)}</span>${c.checador ? ` · <span style="font-size:11px;">${escapeHtml(c.checador)}</span>` : ''}</div>`).join('') || '<span style="color:var(--muted);">—</span>';
+    return `<tr${!x.laborable && !(x.checadas_det || []).length ? ' style="opacity:.55;"' : ''}>
+      <td style="white-space:nowrap;">${_maqFecha(x.fecha)}</td><td>${escapeHtml(x.dia)}</td>
+      <td style="white-space:nowrap;">${escapeHtml(x.horario_dia || (x.laborable ? '' : 'Descanso'))}</td>
+      <td><b>${x.entrada || '—'}</b></td><td><b>${x.salida || '—'}</b></td><td>${chk}</td>
+      <td>${x.minutos ? hm(x.minutos) : ''}</td>
+      <td>${asis_badge(x.estatus)}${x.minutos_retardo ? `<div style="font-size:11px;">${x.minutos_retardo} min tarde</div>` : ''}</td>
+      <td style="font-size:12px;">${escapeHtml(x.motivo || '')}</td></tr>`;
+  }).join('');
+  cont.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+      <button class="secondary" onclick="maq_cargarAsistencia()">← Volver</button>
+      <h3 style="margin:0; flex:1;">${escapeHtml(e.nombre)}</h3>
+      <button class="secondary" onclick="_maqBajar(this, '/api/maquila/asistencia/empleado/${id}/excel?desde=${d.desde}&hasta=${d.hasta}', 'checadas.xlsx')">📥 Excel</button>
+      <button class="secondary" onclick="_maqBajar(this, '/api/maquila/asistencia/empleado/${id}/pdf?desde=${d.desde}&hasta=${d.hasta}', 'checadas.pdf', true)">🖨️ PDF</button>
+    </div>
+    <p style="font-size:12px; margin:0 0 8px;">No. ${escapeHtml(e.numero_empleado || '—')} · Horario: ${escapeHtml(d.horario_texto || '')}
+      (tolerancia ${e.horario.tolerancia_min || 0} min) · <b>${d.desde === d.hasta ? _maqFecha(d.desde) : `del ${_maqFecha(d.desde)} al ${_maqFecha(d.hasta)}`}</b></p>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+      ${cifra('Días que checó', r.dias_trabajados)}${cifra('Retardos', r.retardos, r.retardos ? '#C98A00' : '')}${cifra('Faltas', r.faltas, r.faltas ? '#D8192F' : '')}
+      ${cifra('Sin salida', r.sin_salida)}${cifra('Horas trabajadas', r.horas_trabajadas || hm(r.minutos_trabajados || 0))}
+    </div>
+    <div style="overflow:auto;"><table class="users" style="width:100%; font-size:12px;">
+      <thead><tr><th>Fecha</th><th>Día</th><th>Horario</th><th>Entrada</th><th>Salida</th><th>Todas las checadas</th><th>Horas</th><th>Estatus</th><th>Notas</th></tr></thead>
+      <tbody>${filas}</tbody></table></div>`;
+}
+
+// ---- Personal ----
+async function maq_cargarPersonal() {
+  const cont = document.getElementById('maquilaContenido');
+  cont.innerHTML = '<p style="color:var(--muted);">Cargando…</p>';
+  try { MAQ.info = await api(`/api/maquila?con_bajas=${MAQ.bajas ? 'true' : 'false'}`); }
+  catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  const i = MAQ.info;
+  const filas = i.personal.map(p => `<tr${p.activo ? '' : ' style="opacity:.5;"'}>
+    <td><b>${escapeHtml(p.numero_empleado || '')}</b></td><td>${escapeHtml(p.nombre_completo)}</td><td>${escapeHtml(p.puesto || '')}</td>
+    <td>${escapeHtml(p.telefono_whatsapp || '')}</td><td>${p.fecha_ingreso ? _maqFecha(p.fecha_ingreso) : ''}</td>
+    <td>${p.activo ? (p.en_checadores ? '✅ Sí' : '<span style="color:#c97c2a;">Falta</span>') : `Baja ${p.fecha_baja ? _maqFecha(p.fecha_baja) : ''}`}</td>
+    <td style="white-space:nowrap;">${p.activo ? `<button class="secondary" style="padding:4px 8px;" onclick="maq_formulario(${p.id})">✏️ Editar</button>
+      ${p.en_checadores ? '' : `<button class="secondary" style="padding:4px 8px;" onclick="maq_aChecadores(this, ${p.id})">🖐️ Mandar al checador</button>`}
+      <button class="secondary" style="padding:4px 8px;" onclick="maq_baja(this, ${p.id})">Dar de baja</button>` : ''}</td></tr>`).join('');
+  cont.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px;">
+      <button class="primary" onclick="maq_formulario()">+ Dar de alta</button>
+      <label style="font-size:12px; display:flex; gap:6px; align-items:center;"><input type="checkbox" ${MAQ.bajas ? 'checked' : ''} onchange="MAQ.bajas=this.checked; maq_cargarPersonal()" /> Ver bajas</label>
+      <span style="font-size:12px; color:var(--muted); margin-left:auto;">Siguiente No.: <b>${escapeHtml(i.siguiente_numero)}</b> · Horario: ${escapeHtml(i.sucursal ? i.sucursal.nombre : 'general')}</span>
+    </div>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Solo checan: sin nómina, sin efectivo y sin Microsip. Sus checadas no salen en la asistencia general de RH.</p>
+    ${i.personal.length ? `<div style="overflow:auto;"><table class="users" style="width:100%; font-size:13px;">
+      <thead><tr><th>No.</th><th>Nombre</th><th>Puesto</th><th>Teléfono</th><th>Ingreso</th><th>En checador</th><th></th></tr></thead>
+      <tbody>${filas}</tbody></table></div>` : '<p style="color:var(--muted);">Todavía no hay nadie. Da clic en «+ Dar de alta».</p>'}`;
+}
+
+function maq_formulario(id) {
+  const i = MAQ.info;
+  const p = id ? i.personal.find(x => x.id === id) : {};
+  const cont = document.getElementById('maquilaContenido');
+  const chk = (i.checadores || []).map(k => `<label style="font-size:12px; display:flex; gap:6px; align-items:center;">
+      <input type="checkbox" class="maq_chk" value="${escapeHtml(k.sn)}" ${!id && (!i.sucursal || !k.sucursal || String(k.sucursal).toUpperCase() === String(i.sucursal.nombre).toUpperCase()) ? 'checked' : ''} />
+      🖐️ ${escapeHtml(k.nombre)}${k.sucursal ? ` (${escapeHtml(k.sucursal)})` : ''}</label>`).join('');
+  cont.innerHTML = `
+    <div class="cv-caja" style="max-width:620px; padding:16px;">
+      <h3 style="margin:0 0 10px;">${id ? '✏️ Editar' : '+ Alta de personal de la maquila'}</h3>
+      <div class="field"><label>Nombre(s) *</label><input id="maq_nombres" value="${escapeHtml(p.nombres || '')}" /></div>
+      <div style="display:flex; gap:8px;">
+        <div class="field" style="flex:1;"><label>Apellido paterno *</label><input id="maq_paterno" value="${escapeHtml(p.apellido_paterno || '')}" /></div>
+        <div class="field" style="flex:1;"><label>Apellido materno</label><input id="maq_materno" value="${escapeHtml(p.apellido_materno || '')}" /></div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <div class="field" style="flex:1;"><label>Puesto</label><input id="maq_puesto" value="${escapeHtml(p.puesto || '')}" placeholder="Ej. TÉCNICO CAD" /></div>
+        <div class="field" style="flex:1;"><label>Teléfono</label><input id="maq_tel" value="${escapeHtml(p.telefono_whatsapp || '')}" /></div>
+      </div>
+      <div style="display:flex; gap:8px;">
+        <div class="field" style="flex:1;"><label>Fecha de ingreso</label><input type="date" id="maq_ingreso" value="${p.fecha_ingreso ? String(p.fecha_ingreso).slice(0, 10) : _maqIso(new Date())}" /></div>
+        <div class="field" style="flex:1;"><label>No. (serie 9001…)</label><input id="maq_numero" value="${escapeHtml(p.numero_empleado || i.siguiente_numero)}" ${id && p.en_checadores ? 'disabled title="Ya está en el checador"' : ''} /></div>
+      </div>
+      ${(i.checadores || []).length ? `<label style="font-size:13px; display:flex; gap:6px; align-items:center; margin:6px 0;">
+        <input type="checkbox" id="maq_achk" ${!id || !p.en_checadores ? 'checked' : ''} /> Mandarlo al checador (después registra su cara o huella en el aparato)</label>
+        <div style="display:flex; flex-direction:column; gap:4px; margin:0 0 10px 22px;">${chk}</div>` : '<p style="font-size:12px; color:var(--muted);">No hay checadores conectados.</p>'}
+      <div style="display:flex; gap:8px;">
+        <button class="primary" onclick="maq_guardar(this, ${id || 'null'})">Guardar</button>
+        <button class="secondary" onclick="maq_cargarPersonal()">Cancelar</button>
+      </div>
+    </div>`;
+}
+
+async function maq_guardar(btn, id) {
+  const v = (x) => (document.getElementById(x) || {}).value || '';
+  const cuerpo = { nombres: v('maq_nombres').trim(), apellido_paterno: v('maq_paterno').trim(), apellido_materno: v('maq_materno').trim(),
+    puesto: v('maq_puesto').trim(), telefono_whatsapp: v('maq_tel').trim(), fecha_ingreso: v('maq_ingreso') };
+  const num = document.getElementById('maq_numero');
+  if (num && !num.disabled) cuerpo.numero_empleado = num.value.trim();
+  const achk = document.getElementById('maq_achk');
+  if (achk && achk.checked) {
+    cuerpo.a_checadores = true;
+    cuerpo.checadores = [...document.querySelectorAll('.maq_chk')].filter(x => x.checked).map(x => x.value);
+  }
+  if (!cuerpo.nombres || !cuerpo.apellido_paterno) { alert('Escribe el nombre(s) y el apellido paterno.'); return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api(id ? `/api/maquila/${id}` : '/api/maquila', { method: id ? 'PUT' : 'POST', body: JSON.stringify(cuerpo) });
+      const c = r.checadores_alta || {};
+      const msg = [`${id ? 'Guardado' : 'Dado de alta'}: ${r.nombre_completo} · No. ${r.numero_empleado}`];
+      if ((c.enviados || []).length) msg.push(`Checadores: ${c.enviados.join(', ')} — ahora registra su cara o huella en el aparato.`);
+      (c.omitidos || []).forEach(o => msg.push('⚠️ ' + o));
+      alert(msg.join('\n'));
+      await maq_cargarPersonal();
+    } catch (e) { alert(e.message); }
+  });
+}
+
+async function maq_aChecadores(btn, id) {
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api(`/api/maquila/${id}`, { method: 'PUT', body: JSON.stringify({ a_checadores: true }) });
+      const c = r.checadores_alta || {};
+      if (c.sin_checadores) throw new Error('No hay checadores conectados.');
+      alert([(c.enviados || []).length ? `Enviado a: ${c.enviados.join(', ')}. Ahora registra su cara o huella en el aparato.` : 'No se envió a ningún checador.']
+        .concat((c.omitidos || []).map(o => '⚠️ ' + o)).join('\n'));
+      await maq_cargarPersonal();
+    } catch (e) { alert(e.message); }
+  });
+}
+
+async function maq_baja(btn, id) {
+  const p = MAQ.info.personal.find(x => x.id === id);
+  const motivo = prompt(`¿Dar de baja a ${p.nombre_completo}? También se borra de los checadores.\n\nMotivo:`, 'Ya no trabaja en la maquila');
+  if (motivo === null) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api(`/api/maquila/${id}/baja`, { method: 'POST', body: JSON.stringify({ motivo: motivo || 'Baja', quitar_de_checadores: true }) });
+      await maq_cargarPersonal();
+    } catch (e) { alert(e.message); }
+  });
 }
 
 // Descarga genérica de reportes (Proyectos, Compras, Reparaciones...) — mismo patrón que Equipos.
@@ -11619,6 +11938,9 @@ async function asis_elegirVista() {
     <h3 style="margin:0 0 6px;">¿Qué quieres ver?</h3>
     <p style="font-size:12px; margin:0 0 14px;">Elige un biométrico o una sucursal (así carga más rápido y solo ves a esa gente), o busca a una persona.</p>
     ${asis_buscadorEmpleadoHtml()}
+    ${META.rh && META.rh.altas_mark ? `<div class="cv-caja" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:0 0 18px; padding:10px 12px;">
+      <span style="flex:1; font-size:13px;"><b>🧪 Personal de la maquila</b> — los paga el laboratorio aparte; solo checan y no salen en esta asistencia.</span>
+      <button class="secondary" onclick="abrirMaquila('rh')">Ver sus checadas y altas →</button></div>` : ''}
     ${o.checadores.length ? `<span class="cv-etq">🖐️ Por biométrico</span>
       <div class="menu-principal" style="max-width:none; margin:6px 0 18px;">${o.checadores.map((k, i) => tarjeta('checador', i, k.nombre, k.sucursal || k.sn, k.sn)).join('')}</div>` : ''}
     ${o.sucursales.length ? `<span class="cv-etq">🏢 Por sucursal</span>
@@ -16994,6 +17316,7 @@ async function abrirReparaciones() {
   const esEncargadoSucursal = SESION.usuario.rol === 'encargado_sucursal';
   const esStaff = SESION.usuario.rol !== 'usuario' && !esAlmacen;
   document.getElementById('btnReporteReparacionesPDF').style.display = esStaff ? 'inline-block' : 'none';
+  document.getElementById('btnAnalisisReparaciones').style.display = esStaff ? 'inline-block' : 'none';
   document.getElementById('btnReporteReparacionesXLSX').style.display = esStaff ? 'inline-block' : 'none';
   // El encargado de almacén SOLO entrega — no gestiona sucursales, y no tiene
   // menú principal al que volver. La encargada de sucursal ve las reparaciones
@@ -29987,7 +30310,7 @@ function renderAccesosModulos(tabsHtml, usuarios) {
       <thead><tr>
         <th>Persona</th><th>Rol</th>
         <th class="col-check">Tickets${casillaTodoColumna('acceso_tickets')}</th><th class="col-check">Reparaciones${casillaTodoColumna('acceso_reparaciones')}</th><th class="col-check">Laboratorio${casillaTodoColumna('acceso_laboratorio')}</th><th class="col-check" title="Puede recibir de vuelta y entregar trabajos de Laboratorio en su sucursal">Recibir/Entregar Lab.${casillaTodoColumna('acceso_laboratorio_entrega')}</th><th class="col-check" title="Logística de reparaciones: revisión por calidad, listo para envío y entrega al chofer (ve todas las reparaciones)">Logística Rep.${casillaTodoColumna('acceso_logistica_reparaciones')}</th><th class="col-check" title="Ve el módulo de Proyectos (los suyos)">Proyectos${casillaTodoColumna('acceso_proyectos')}</th><th class="col-check" title="Crea y administra proyectos: fechas, horas, tareas y firmas (web y app)">Admin. Proyectos${casillaTodoColumna('admin_proyectos')}</th><th class="col-check" title="Checa entrada, comida y salida desde la app con selfie y ubicación (RH registra su foto en RH → Checador app)">Checador app${casillaTodoColumna('acceso_checador')}</th><th class="col-check">Entregas${casillaTodoColumna('acceso_entregas')}</th><th class="col-check">Precios${casillaTodoColumna('acceso_checador_precio')}</th><th class="col-check" title="Inventarios a puerta abierta en la app (contar con lote, ubicación, máximo y mínimo)">Inventarios${casillaTodoColumna('acceso_inventarios')}</th><th class="col-check">Equipos${casillaTodoColumna('acceso_equipos')}</th>
-        <th class="col-check">Compras${casillaTodoColumna('acceso_compras')}</th><th class="col-check">RH${casillaTodoColumna('acceso_rh')}</th><th class="col-check">Marketing${casillaTodoColumna('acceso_marketing')}</th><th class="col-check">CRM${casillaTodoColumna('acceso_crm')}</th><th class="col-check">🐭${casillaTodoColumna('acceso_asistente_ia')}</th><th class="col-check" title="Ver datos sensibles de empleados">Datos RH${casillaTodoColumna('acceso_datos_empleado_rh')}</th>${META.rh && META.rh.altas_mark ? `<th class="col-check" title="Área de Sistemas: liga las altas de personal a una cuenta y las sube a Microsip">🖥️ Sistemas${casillaTodoColumna('acceso_sistemas')}</th>` : ''}<th class="col-check" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad) — distinto de la columna 'Monitoreo' de más adelante, que es si a ESA persona se le vigila">Ver Monitoreo${casillaTodoColumna('acceso_monitoreo')}</th><th class="col-check">🛍️ Shopify${casillaTodoColumna('acceso_shopify')}</th><th class="col-check" title="Tomar/llamar turnos en su sucursal">🎫 Turnos${casillaTodoColumna('acceso_turnos')}</th>${META.modulo_soporte ? `<th class="col-check" title="Área de soporte técnico: crear y atender reportes">🛠️ Soporte${casillaTodoColumna('acceso_soporte')}</th><th class="col-check" title="Admin. Soporte: agrega y quita opciones de las listas (modelos, fallas, técnicos…). Sin esto solo llena reportes.">Admin. Soporte${casillaTodoColumna('admin_soporte')}</th>` : ''}
+        <th class="col-check">Compras${casillaTodoColumna('acceso_compras')}</th><th class="col-check">RH${casillaTodoColumna('acceso_rh')}</th><th class="col-check">Marketing${casillaTodoColumna('acceso_marketing')}</th><th class="col-check">CRM${casillaTodoColumna('acceso_crm')}</th><th class="col-check">🐭${casillaTodoColumna('acceso_asistente_ia')}</th><th class="col-check" title="Ver datos sensibles de empleados">Datos RH${casillaTodoColumna('acceso_datos_empleado_rh')}</th>${META.rh && META.rh.altas_mark ? `<th class="col-check" title="Área de Sistemas: liga las altas de personal a una cuenta y las sube a Microsip">🖥️ Sistemas${casillaTodoColumna('acceso_sistemas')}</th><th class="col-check" title="Asistencia maquila: ve las checadas del personal de la maquila y lo da de alta (la encargada del laboratorio)">🧪 Maquila${casillaTodoColumna('acceso_asistencia_maquila')}</th>` : ''}<th class="col-check" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad) — distinto de la columna 'Monitoreo' de más adelante, que es si a ESA persona se le vigila">Ver Monitoreo${casillaTodoColumna('acceso_monitoreo')}</th><th class="col-check">🛍️ Shopify${casillaTodoColumna('acceso_shopify')}</th><th class="col-check" title="Tomar/llamar turnos en su sucursal">🎫 Turnos${casillaTodoColumna('acceso_turnos')}</th>${META.modulo_soporte ? `<th class="col-check" title="Área de soporte técnico: crear y atender reportes">🛠️ Soporte${casillaTodoColumna('acceso_soporte')}</th><th class="col-check" title="Admin. Soporte: agrega y quita opciones de las listas (modelos, fallas, técnicos…). Sin esto solo llena reportes.">Admin. Soporte${casillaTodoColumna('admin_soporte')}</th>` : ''}
         <th class="col-check">Dashboard${casillaTodoColumna('acceso_dashboard')}</th><th class="col-check">Admin.${casillaTodoColumna('acceso_administracion')}</th><th class="col-check">Monitoreo${casillaTodoColumna('monitoreo_activo')}</th>
       </tr></thead>
       <tbody id="tbody_accesos">
@@ -30023,7 +30346,7 @@ function renderAccesosModulos(tabsHtml, usuarios) {
               : `<input type="checkbox" ${u.acceso_crm ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_crm', this)" data-campo="acceso_crm" />`}</td>
             <td class="col-check"><input type="checkbox" ${u.acceso_asistente_ia ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_asistente_ia', this)" title="Acceso al asistente Mouse" data-campo="acceso_asistente_ia" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_datos_empleado_rh ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_datos_empleado_rh', this)" title="Ver datos sensibles de empleados (salario, Microsip) en RH" data-campo="acceso_datos_empleado_rh" /></td>
-            ${META.rh && META.rh.altas_mark ? `<td class="col-check"><input type="checkbox" ${u.acceso_sistemas ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_sistemas', this)" title="Sistemas: ligar altas a una cuenta y subirlas a Microsip" data-campo="acceso_sistemas" /></td>` : ''}
+            ${META.rh && META.rh.altas_mark ? `<td class="col-check"><input type="checkbox" ${u.acceso_sistemas ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_sistemas', this)" title="Sistemas: ligar altas a una cuenta y subirlas a Microsip" data-campo="acceso_sistemas" /></td><td class="col-check"><input type="checkbox" ${u.acceso_asistencia_maquila ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_asistencia_maquila', this)" title="Asistencia maquila: checadas y altas del personal de la maquila" data-campo="acceso_asistencia_maquila" /></td>` : ''}
             <td class="col-check"><input type="checkbox" ${u.acceso_monitoreo ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_monitoreo', this)" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad de empleados)" data-campo="acceso_monitoreo" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_shopify ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_shopify', this)" title="Acceso al módulo de Shopify" data-campo="acceso_shopify" /></td>
             <td class="col-check"><input type="checkbox" ${u.acceso_turnos ? 'checked' : ''} onchange="cambiarAccesoModuloUI(${u.id}, 'acceso_turnos', this)" title="Tomar/llamar turnos en su sucursal" data-campo="acceso_turnos" /></td>
@@ -33135,6 +33458,9 @@ async function abrirEditarUsuario(id) {
         </label>
         ${META.rh && META.rh.altas_mark ? `<label style="font-size:12px; display:flex; align-items:center; gap:6px;">
           <input type="checkbox" id="e_acceso_sistemas" ${u.acceso_sistemas ? 'checked' : ''} /> 🖥️ Sistemas (liga las altas de personal a una cuenta y las sube a Microsip)
+        </label>
+        <label style="font-size:12px; display:flex; align-items:center; gap:6px;">
+          <input type="checkbox" id="e_acceso_asistencia_maquila" ${u.acceso_asistencia_maquila ? 'checked' : ''} /> 🧪 Asistencia maquila (checadas y altas del personal de la maquila)
         </label>` : ''}
         <label style="font-size:12px; display:flex; align-items:center; gap:6px;" title="Ver la pestaña 🕵️ Monitoreo (bitácora de actividad de empleados)">
           <input type="checkbox" id="e_acceso_monitoreo" ${u.acceso_monitoreo ? 'checked' : ''} /> Ver módulo de 🕵️ Monitoreo
@@ -33217,6 +33543,7 @@ async function guardarEdicionUsuario(id) {
     payload.acceso_asistente_ia = document.getElementById('e_acceso_asistente_ia').checked;
     payload.acceso_datos_empleado_rh = document.getElementById('e_acceso_datos_empleado_rh').checked;
     if (document.getElementById('e_acceso_sistemas')) payload.acceso_sistemas = document.getElementById('e_acceso_sistemas').checked;
+    if (document.getElementById('e_acceso_asistencia_maquila')) payload.acceso_asistencia_maquila = document.getElementById('e_acceso_asistencia_maquila').checked;
     payload.acceso_monitoreo = document.getElementById('e_acceso_monitoreo').checked;
     payload.acceso_shopify = document.getElementById('e_acceso_shopify').checked;
     payload.acceso_turnos = document.getElementById('e_acceso_turnos').checked;

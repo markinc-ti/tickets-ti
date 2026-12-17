@@ -2733,6 +2733,8 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         -- Admin. Soporte (dic 2026): agrega/quita opciones de las listas de Soporte (modelos, fallas,
         -- técnicos, tipos de cliente, depósitos, causas). Los demás del área solo llenan reportes.
         ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_soporte BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS maquila BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS acceso_asistencia_maquila BOOLEAN NOT NULL DEFAULT FALSE;
         -- Sistemas (dic 2026): liga las altas de personal a una cuenta y las sube a Microsip.
         ALTER TABLE users ADD COLUMN IF NOT EXISTS acceso_sistemas BOOLEAN NOT NULL DEFAULT FALSE;
         -- Alta de empleados de Mark Inc desde la app (dic 2026).
@@ -4180,7 +4182,7 @@ def listar_usuarios(empresa_id):
                   u.restriccion_categoria, u.acceso_equipos, u.acceso_administracion, u.acceso_compras,
                   u.acceso_rh, u.acceso_dashboard, u.acceso_tickets, u.acceso_reparaciones, u.acceso_laboratorio, u.acceso_laboratorio_entrega, u.acceso_logistica_reparaciones, u.acceso_proyectos, u.admin_proyectos, u.acceso_checador, u.acceso_entregas,
                   u.acceso_checador_precio, u.acceso_marketing, u.acceso_crm, u.acceso_asistente_ia, u.acceso_datos_empleado_rh, u.acceso_monitoreo, u.acceso_shopify, u.monitoreo_activo,
-                  u.acceso_turnos, u.ventanilla_turnos, u.acceso_soporte, u.admin_soporte, u.acceso_sistemas, u.acceso_inventarios,
+                  u.acceso_turnos, u.ventanilla_turnos, u.acceso_soporte, u.admin_soporte, u.acceso_sistemas, u.acceso_inventarios, u.acceso_asistencia_maquila, u.maquila,
                   (SELECT MAX(fecha_aceptacion) FROM consentimientos_monitoreo c WHERE c.usuario_id = u.id) AS monitoreo_aceptado_en,
                   u.numero_empleado, u.sucursal_id, s.nombre AS sucursal_nombre,
                   u.rfc, u.curp, u.numero_licencia, u.tipo_licencia, u.vigencia_licencia,
@@ -4243,7 +4245,8 @@ def obtener_permisos_usuario(usuario_id):
         """SELECT restriccion_categoria, acceso_equipos, acceso_administracion, acceso_compras, acceso_rh,
                   acceso_dashboard, acceso_tickets, acceso_reparaciones, acceso_laboratorio, acceso_laboratorio_entrega, acceso_logistica_reparaciones, acceso_proyectos, admin_proyectos, acceso_checador, acceso_entregas, acceso_checador_precio,
                   acceso_marketing, acceso_crm, acceso_asistente_ia, acceso_datos_empleado_rh, acceso_monitoreo, acceso_shopify, monitoreo_activo,
-                  acceso_turnos, ventanilla_turnos, ver_mi_asistencia, acceso_soporte, admin_soporte, acceso_sistemas, acceso_inventarios
+                  acceso_turnos, ventanilla_turnos, ver_mi_asistencia, acceso_soporte, admin_soporte, acceso_sistemas, acceso_inventarios,
+                  acceso_asistencia_maquila
            FROM users WHERE id = %s""",
         (usuario_id,),
     )
@@ -4753,7 +4756,7 @@ def actualizar_usuario(usuario_id, nombre_completo=None, rol=None, telefono_what
                         acceso_logistica_reparaciones=None, acceso_proyectos=None, admin_proyectos=None, acceso_checador=None,
                         acceso_checador_precio=None, acceso_marketing=None, acceso_crm=None, acceso_asistente_ia=None, acceso_inventarios=None,
                         acceso_datos_empleado_rh=None, acceso_monitoreo=None, acceso_shopify=None, acceso_turnos=None,
-                        acceso_soporte=None, admin_soporte=None, acceso_sistemas=None,
+                        acceso_soporte=None, admin_soporte=None, acceso_sistemas=None, acceso_asistencia_maquila=None,
                         monitoreo_activo=None,
                         sucursal_id="__sin_cambio__", numero_empleado="__sin_cambio__",
                         rfc="__sin_cambio__", curp="__sin_cambio__", numero_licencia="__sin_cambio__",
@@ -4828,6 +4831,8 @@ def actualizar_usuario(usuario_id, nombre_completo=None, rol=None, telefono_what
         campos.append("admin_soporte = %s"); valores.append(admin_soporte)
     if acceso_sistemas is not None:
         campos.append("acceso_sistemas = %s"); valores.append(acceso_sistemas)
+    if acceso_asistencia_maquila is not None:
+        campos.append("acceso_asistencia_maquila = %s"); valores.append(acceso_asistencia_maquila)
     if ventanilla_turnos != "__sin_cambio__":  # permite mandar None explícito para quitarla
         campos.append("ventanilla_turnos = %s"); valores.append(ventanilla_turnos)
     if monitoreo_activo is not None:
@@ -16909,11 +16914,14 @@ def siguiente_numero_empleado(empresa_id):
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("""SELECT COALESCE(MAX(CAST(LTRIM(TRIM(numero_empleado), '0') AS BIGINT)), 0) AS m FROM users
-                   WHERE empresa_id = %s AND TRIM(numero_empleado) ~ '^[0-9]{1,9}$' AND LTRIM(TRIM(numero_empleado), '0') <> ''""",
+                   WHERE empresa_id = %s AND TRIM(numero_empleado) ~ '^[0-9]{1,9}$' AND LTRIM(TRIM(numero_empleado), '0') <> ''
+                     AND maquila = FALSE
+                     AND (CASE WHEN TRIM(numero_empleado) ~ '^[0-9]{1,9}$' THEN CAST(TRIM(numero_empleado) AS BIGINT) END) NOT BETWEEN 9000 AND 9999""",
                 (empresa_id,))
     mayor = int(cur.fetchone()["m"] or 0)
     cur.execute("""SELECT COALESCE(MAX(CAST(LTRIM(codigo, '0') AS BIGINT)), 0) AS m FROM rh_checador_gente
-                   WHERE empresa_id = %s AND codigo ~ '^[0-9]{1,9}$' AND LTRIM(codigo, '0') <> ''""", (empresa_id,))
+                   WHERE empresa_id = %s AND codigo ~ '^[0-9]{1,9}$' AND LTRIM(codigo, '0') <> ''
+                     AND (CASE WHEN codigo ~ '^[0-9]{1,9}$' THEN CAST(codigo AS BIGINT) END) NOT BETWEEN 9000 AND 9999""", (empresa_id,))
     mayor = max(mayor, int(cur.fetchone()["m"] or 0))
     cur.close(); conn.close()
     return str(mayor + 1)
@@ -18028,7 +18036,7 @@ def listar_altas_rh(empresa_id, solo_pendientes=False, dias=120):
     cur.execute(
         f"""SELECT {_COLUMNAS_ALTA}
             FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
-            WHERE u.empresa_id = %s AND u.alta_rh_en IS NOT NULL AND u.activo = TRUE {filtro}
+            WHERE u.empresa_id = %s AND u.alta_rh_en IS NOT NULL AND u.activo = TRUE AND u.maquila = FALSE {filtro}
               AND (u.alta_rh_en >= %s OR u.cuenta_ligada_en IS NULL OR u.microsip_subido_en IS NULL OR u.en_nomina = FALSE)
             ORDER BY u.alta_rh_en DESC""",
         (empresa_id, (ahora() - timedelta(days=dias)).strftime("%Y-%m-%d")),
@@ -18136,3 +18144,77 @@ def sucursales_por_numero_empleado(empresa_id):
     out = {r["num"]: r["nombre"] for r in cur.fetchall()}
     cur.close(); conn.close()
     return out
+
+
+
+# ---- Personal de la maquila (dic 2026) ----
+# Gente de la maquila (coronas de zirconia) que está en el edificio y que el laboratorio paga aparte:
+# solo checan (horario del corporativo). Sin nómina, sin efectivo, sin Microsip. Su No. es de la serie
+# 9001, 9002… Sus checadas no salen en la asistencia general de RH: salen en su propio apartado, que ven
+# RH y quien tenga el permiso «Asistencia maquila» (la encargada del laboratorio).
+
+def ids_maquila(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id FROM users WHERE empresa_id = %s AND maquila = TRUE", (empresa_id,))
+    r = {x["id"] for x in cur.fetchall()}
+    cur.close(); conn.close()
+    return r
+
+
+def siguiente_numero_maquila(empresa_id):
+    """Serie propia 9001, 9002…: uno más que el mayor de la serie (personas y números de los checadores)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT COALESCE(MAX(CASE WHEN TRIM(numero_empleado) ~ '^[0-9]{1,9}$' THEN CAST(TRIM(numero_empleado) AS BIGINT) END), 0) AS m FROM users
+                   WHERE empresa_id = %s AND TRIM(numero_empleado) ~ '^[0-9]{1,9}$'
+                     AND (CASE WHEN TRIM(numero_empleado) ~ '^[0-9]{1,9}$' THEN CAST(TRIM(numero_empleado) AS BIGINT) END) BETWEEN 9001 AND 9999""", (empresa_id,))
+    mayor = int(cur.fetchone()["m"] or 0)
+    cur.execute("""SELECT COALESCE(MAX(CASE WHEN codigo ~ '^[0-9]{1,9}$' THEN CAST(codigo AS BIGINT) END), 0) AS m FROM rh_checador_gente
+                   WHERE empresa_id = %s AND (CASE WHEN codigo ~ '^[0-9]{1,9}$' THEN CAST(codigo AS BIGINT) END) BETWEEN 9001 AND 9999""",
+                (empresa_id,))
+    mayor = max(mayor, int(cur.fetchone()["m"] or 0))
+    cur.close(); conn.close()
+    return str(max(9001, mayor + 1))
+
+
+def marcar_maquila(empresa_id, usuario_id, valor=True):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE users SET maquila = %s, en_nomina = CASE WHEN %s THEN FALSE ELSE en_nomina END WHERE empresa_id = %s AND id = %s",
+                (valor, valor, empresa_id, usuario_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def listar_maquila(empresa_id, con_bajas=False):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"""
+        SELECT u.id, u.numero_empleado, u.nombre_completo, u.nombres, u.apellido_paterno, u.apellido_materno, u.puesto,
+               u.telefono_whatsapp, u.fecha_ingreso_ajustada AS fecha_ingreso, u.sucursal_id, s.nombre AS sucursal_nombre,
+               u.activo, u.fecha_baja, u.motivo_baja, u.creado_en,
+               EXISTS (SELECT 1 FROM rh_checador_gente g WHERE g.empresa_id = u.empresa_id AND g.usuario_id = u.id
+                       AND g.baja_en IS NULL) AS en_checadores
+        FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+        WHERE u.empresa_id = %s AND u.maquila = TRUE {'' if con_bajas else 'AND u.activo = TRUE'}
+        ORDER BY u.activo DESC, CASE WHEN TRIM(u.numero_empleado) ~ '^[0-9]{{1,9}}$' THEN CAST(TRIM(u.numero_empleado) AS BIGINT) END,
+                 u.nombre_completo""", (empresa_id,))
+    out = []
+    for r in cur.fetchall():
+        d = dict(r)
+        for k in ("fecha_ingreso", "fecha_baja", "creado_en"):
+            if d.get(k) is not None and not isinstance(d[k], str):
+                d[k] = d[k].isoformat()
+        out.append(d)
+    cur.close(); conn.close()
+    return out
+
+
+def es_maquila(empresa_id, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT maquila FROM users WHERE empresa_id = %s AND id = %s", (empresa_id, usuario_id))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return bool(r and r["maquila"])

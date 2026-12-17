@@ -1128,6 +1128,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "acceso_soporte": usuario.get("acceso_soporte", False),
             "admin_soporte": bool(usuario.get("admin_soporte", False) or usuario["rol"] == "admin"),
             "acceso_sistemas": bool(usuario.get("acceso_sistemas", False)),
+            "acceso_asistencia_maquila": bool(usuario.get("acceso_asistencia_maquila", False)),
             "acceso_inventarios": bool(usuario.get("acceso_inventarios", False) or usuario["rol"] == "admin"),
             "acceso_dashboard": usuario.get("acceso_dashboard", True) if es_admin else True,
             "restriccion_categoria": usuario.get("restriccion_categoria") if es_admin else None,
@@ -2798,6 +2799,7 @@ class ActualizacionUsuario(BaseModel):
     acceso_soporte: Optional[bool] = None
     admin_soporte: Optional[bool] = None
     acceso_sistemas: Optional[bool] = None
+    acceso_asistencia_maquila: Optional[bool] = None
     ventanilla_turnos: Optional[str] = None
     monitoreo_activo: Optional[bool] = None
     sucursal_id: Optional[int] = None
@@ -2997,6 +2999,7 @@ def api_actualizar_usuario(usuario_id: int, payload: ActualizacionUsuario, admin
                            acceso_shopify=payload.acceso_shopify,
                            acceso_turnos=payload.acceso_turnos,
                            acceso_soporte=payload.acceso_soporte, admin_soporte=payload.admin_soporte, acceso_sistemas=payload.acceso_sistemas,
+                           acceso_asistencia_maquila=payload.acceso_asistencia_maquila,
                            monitoreo_activo=payload.monitoreo_activo,
                            **kwargs_extra)
     return {"ok": True}
@@ -9978,6 +9981,32 @@ def reporte_reparaciones_pdf(usuario: dict = Depends(requiere_staff)):
                      headers={"Content-Disposition": f"attachment; filename={nombre_archivo}"})
 
 
+@app.get("/api/reparaciones/analisis.pdf")
+def analisis_reparaciones_pdf(mes: Optional[str] = None, usuario: dict = Depends(requiere_staff)):
+    """Análisis en PDF. mes=AAAA-MM: el mes (recibidas, resueltas, tiempo de solución,
+    gasto e ingreso, por tipo de equipo y sucursal) + desglose mes por mes del año +
+    tipos de equipo GLOBAL. mes=AAAA: el año completo mes por mes + global."""
+    import base64
+    import re as _re
+    from datetime import datetime as dt
+    import reparaciones_analisis
+
+    mes = (mes or dt.now().strftime("%Y-%m")).strip()
+    if not _re.fullmatch(r"20\d\d(-(0[1-9]|1[0-2]))?", mes):
+        raise HTTPException(status_code=400, detail="Escribe el mes como AAAA-MM, o solo el año (AAAA) para el año completo")
+    empresa = db.obtener_empresa(usuario["empresa_id"]) or {}
+    logo = None
+    if empresa.get("logo_base64"):
+        try:
+            logo = base64.b64decode(empresa["logo_base64"].split(",", 1)[-1])
+        except Exception:
+            logo = None
+    datos = reparaciones_analisis.analizar(db.listar_reparaciones(usuario["empresa_id"]), mes)
+    contenido = reparaciones_analisis.pdf(datos, empresa=empresa.get("nombre") or "", logo=logo)
+    return Response(content=contenido, media_type="application/pdf",
+                    headers={"Content-Disposition": f"attachment; filename=analisis_reparaciones_{mes}.pdf"})
+
+
 @app.get("/api/reparaciones/reporte.xlsx")
 def reporte_reparaciones_xlsx(usuario: dict = Depends(requiere_staff)):
     from io import BytesIO
@@ -14796,7 +14825,9 @@ def _filtrar_reporte(reporte, empresa_id, checador=None, sucursal=None):
     return reporte
 
 
-def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador=None, sucursal=None):
+def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador=None, sucursal=None, grupo="general"):
+    """grupo='general': todos menos el personal de la maquila; grupo='maquila': solo ellos (su apartado).
+    Con solo_usuario_id sale esa persona, sea de donde sea."""
     empleados = db.empleados_asistencia(empresa_id)
     # Las del checador de la app se toman directo de checador_app (abajo): así cuentan
     # también para quien no tiene número de empleado y se respeta la revisión de RH.
@@ -14857,8 +14888,9 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
         config = db.obtener_config_microsip(empresa_id)
         # Solo números reales de Microsip: los "U<id>" (gente sin No. de empleado ligada por el checador)
         # tronaban la consulta y se perdían TODAS las vacaciones (salían como faltas).
+        maquila_ids = db.ids_maquila(empresa_id)
         numeros = [e["numero_empleado"] for e in empleados
-                   if e["id"] not in sin_numero_ids and str(e.get("numero_empleado") or "").strip().isdigit()]
+                   if e["id"] not in sin_numero_ids and e["id"] not in maquila_ids and str(e.get("numero_empleado") or "").strip().isdigit()]
         if numeros and config and config.get("microsip_host"):
             por_numero = {asistencia.normalizar_codigo(e["numero_empleado"]): e["id"] for e in empleados}
             # Máximo 8 segundos: si Microsip no contesta, el reporte sale igual (sin esas vacaciones).
@@ -14899,6 +14931,14 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
     if fuera:
         reporte["empleados"] = [e for e in reporte["empleados"] if e["usuario_id"] not in fuera]
         reporte["sin_asistencia"] = len(fuera)
+    # Personal de la maquila: fuera de la asistencia general; solo en su apartado (grupo="maquila").
+    if not solo_usuario_id:
+        de_maquila = db.ids_maquila(empresa_id)
+        if grupo == "maquila":
+            reporte["empleados"] = [e for e in reporte["empleados"] if e["usuario_id"] in de_maquila]
+            reporte["codigos_sin_empleado"] = []
+        elif de_maquila:
+            reporte["empleados"] = [e for e in reporte["empleados"] if e["usuario_id"] not in de_maquila]
     # Checadores fuera de línea: esas "faltas" se marcan "sin conexión del checador".
     conexion = db.estado_conexion_checadores(empresa_id)
     reporte["conexion_checadores"] = conexion
@@ -15910,6 +15950,225 @@ def api_alta_microsip(usuario_id: int, payload: MicrosipAltaIn, usuario: dict = 
     r["base"] = base
     r["alta"] = _estado_alta(db.obtener_alta_rh(eid, usuario_id))
     return r
+
+
+# ======================= Personal de la maquila (dic 2026) =======================
+# Pedido de David: la maquila (coronas de zirconia) tiene gente en el edificio que el laboratorio paga
+# aparte. Solo checan (horario del corporativo) para tener sus entradas y salidas. Se dan de alta desde
+# la app (RH o la encargada del laboratorio), con No. de la serie 9001, 9002…, sin nómina, sin efectivo
+# y sin Microsip. Sus checadas NO salen en la asistencia general: tienen su propio apartado, que ven RH
+# (Datos RH), Sistemas y quien tenga el permiso «Asistencia maquila» en Administrar → Accesos.
+
+def requiere_maquila(usuario: dict = Depends(requiere_empresa)) -> dict:
+    usuario = _con_permisos(usuario)
+    if not (usuario.get("acceso_asistencia_maquila") or usuario.get("acceso_datos_empleado_rh") or _es_sistemas(usuario)):
+        raise HTTPException(status_code=403, detail="Necesitas el permiso «Asistencia maquila» (Administrar → Accesos).")
+    return usuario
+
+
+def _sucursal_corporativo(empresa_id):
+    """La sucursal del corporativo: la maquila lleva su horario."""
+    for x in db.listar_sucursales_reparacion(empresa_id, solo_activas=True):
+        if "CORPO" in str(x["nombre"]).upper():
+            return x
+    return None
+
+
+def _de_maquila_o_404(empresa_id, usuario_id):
+    if not db.es_maquila(empresa_id, usuario_id):
+        raise HTTPException(status_code=404, detail="Esa persona no es del personal de la maquila.")
+
+
+@app.get("/api/maquila")
+def api_maquila(con_bajas: bool = False, usuario: dict = Depends(requiere_maquila)):
+    eid = usuario["empresa_id"]
+    corpo = _sucursal_corporativo(eid)
+    return {
+        "personal": db.listar_maquila(eid, con_bajas=con_bajas),
+        "siguiente_numero": db.siguiente_numero_maquila(eid),
+        "sucursal": {"id": corpo["id"], "nombre": corpo["nombre"]} if corpo else None,
+        "checadores": [{"sn": k["sn"], "nombre": k.get("nombre") or k["sn"], "sucursal": k.get("sucursal")}
+                       for k in db.listar_checadores_adms(eid) if k.get("empresa_id") == eid and k.get("activo")],
+        "puede_baja": bool(usuario.get("acceso_datos_empleado_rh") or usuario.get("acceso_asistencia_maquila") or _es_sistemas(usuario)),
+    }
+
+
+class MaquilaIn(BaseModel):
+    nombres: Optional[str] = Field(default=None, max_length=80)
+    apellido_paterno: Optional[str] = Field(default=None, max_length=60)
+    apellido_materno: Optional[str] = Field(default=None, max_length=60)
+    numero_empleado: Optional[str] = None
+    fecha_ingreso: Optional[str] = None
+    puesto: Optional[str] = Field(default=None, max_length=60)
+    telefono_whatsapp: Optional[str] = None
+    a_checadores: Optional[bool] = None
+    checadores: Optional[List[str]] = None
+
+
+def _datos_maquila(usuario, payload: MaquilaIn, excluir_id=None, parcial=False):
+    d = payload.model_dump(exclude_unset=parcial)
+    for k in ("nombres", "apellido_paterno", "apellido_materno", "puesto"):
+        if k in d and d[k] is not None:
+            d[k] = re.sub(r"\s+", " ", d[k]).strip().upper() or None
+    if not parcial and (not d.get("nombres") or not d.get("apellido_paterno")):
+        raise HTTPException(status_code=400, detail="Escribe el nombre(s) y el apellido paterno.")
+    datos = {}
+    if any(k in d for k in ("nombres", "apellido_paterno", "apellido_materno")):
+        actual = db.obtener_alta_rh(usuario["empresa_id"], excluir_id) if excluir_id else {}
+        partes = [d.get("nombres", actual.get("nombres")), d.get("apellido_paterno", actual.get("apellido_paterno")),
+                  d.get("apellido_materno", actual.get("apellido_materno"))]
+        datos["nombre_completo"] = " ".join(x for x in partes if x)
+    if d.get("numero_empleado") not in (None, ""):
+        n = _numero_limpio(d["numero_empleado"])
+        if not 9001 <= int(n) <= 9999:
+            raise HTTPException(status_code=400, detail="El personal de la maquila lleva No. de la serie 9001 a 9999.")
+        datos["numero_empleado"] = n
+    for k in ("puesto", "telefono_whatsapp"):
+        if k in d:
+            datos[k] = d[k]
+    if d.get("fecha_ingreso"):
+        datos["fecha_ingreso"] = d["fecha_ingreso"]
+    datos = _validar_personal(usuario, datos, excluir_id=excluir_id)
+    return d, datos
+
+
+@app.post("/api/maquila")
+def api_alta_maquila(payload: MaquilaIn, usuario: dict = Depends(requiere_maquila)):
+    eid = usuario["empresa_id"]
+    if not str(payload.numero_empleado or "").strip():
+        payload.numero_empleado = db.siguiente_numero_maquila(eid)
+    d, datos = _datos_maquila(usuario, payload)
+    datos.setdefault("fecha_ingreso", db.ahora().date().isoformat())
+    corpo = _sucursal_corporativo(eid)
+    if corpo:
+        datos["sucursal_id"] = corpo["id"]      # horario del corporativo
+    datos["departamento"] = None
+    uid = db.crear_personal_rh(eid, datos)
+    db.marcar_maquila(eid, uid, True)
+    db.actualizar_alta_rh(eid, uid, {"nombres": d.get("nombres"), "apellido_paterno": d.get("apellido_paterno"),
+                                     "apellido_materno": d.get("apellido_materno"), "en_nomina": False})
+    persona = db.obtener_alta_rh(eid, uid)
+    r = {**persona, "maquila": True}
+    if d.get("a_checadores"):
+        r["checadores_alta"] = _pasar_a_checadores(eid, persona, usuario["id"], solo=d.get("checadores") or None)
+    return r
+
+
+@app.put("/api/maquila/{usuario_id}")
+def api_editar_maquila(usuario_id: int, payload: MaquilaIn, usuario: dict = Depends(requiere_maquila)):
+    eid = usuario["empresa_id"]
+    _de_maquila_o_404(eid, usuario_id)
+    antes = db.obtener_alta_rh(eid, usuario_id)
+    d, datos = _datos_maquila(usuario, payload, excluir_id=usuario_id, parcial=True)
+    if "numero_empleado" in datos and datos["numero_empleado"] != str(antes.get("numero_empleado")) and db.gente_de_usuario(eid, usuario_id):
+        raise HTTPException(status_code=400, detail="Ya está en los checadores: el No. ya no se cambia aquí.")
+    db.actualizar_personal_rh(eid, usuario_id, datos)
+    db.actualizar_alta_rh(eid, usuario_id, {k: d[k] for k in ("nombres", "apellido_paterno", "apellido_materno") if k in d})
+    despues = db.obtener_alta_rh(eid, usuario_id)
+    r = {**despues, "maquila": True}
+    if d.get("a_checadores"):
+        r["checadores_alta"] = _pasar_a_checadores(eid, despues, usuario["id"], solo=d.get("checadores") or None)
+    elif antes.get("nombre_completo") != despues.get("nombre_completo") and db.gente_de_usuario(eid, usuario_id):
+        r["checadores_alta"] = _pasar_a_checadores(eid, despues, usuario["id"])
+    return r
+
+
+class FotoMaquilaIn(BaseModel):
+    foto_base64: str = Field(min_length=100)
+    checadores: list[str] = Field(default_factory=list)
+
+
+@app.post("/api/maquila/{usuario_id}/foto")
+def api_foto_maquila(usuario_id: int, payload: FotoMaquilaIn, usuario: dict = Depends(requiere_maquila)):
+    """Lo da de alta en los checadores con la foto de su cara (ya puede checar sin registrarse en el aparato)."""
+    eid = usuario["empresa_id"]
+    _de_maquila_o_404(eid, usuario_id)
+    p = db.obtener_alta_rh(eid, usuario_id)
+    return api_alta_en_checadores(AltaChecadorIn(usuario_id=usuario_id, nombre=p.get("nombre_completo"),
+                                                 foto_base64=payload.foto_base64, checadores=payload.checadores), usuario)
+
+
+class BajaMaquilaIn(BaseModel):
+    motivo: str = Field(default="Ya no trabaja en la maquila", max_length=200)
+    quitar_de_checadores: bool = True
+
+
+@app.post("/api/maquila/{usuario_id}/baja")
+def api_baja_maquila(usuario_id: int, payload: BajaMaquilaIn, usuario: dict = Depends(requiere_maquila)):
+    eid = usuario["empresa_id"]
+    _de_maquila_o_404(eid, usuario_id)
+    db.baja_personal_rh(eid, usuario_id, db.ahora().date().isoformat(), (payload.motivo or "").strip() or "Baja")
+    quitados = 0
+    if payload.quitar_de_checadores:
+        for g in db.gente_de_usuario(eid, usuario_id):
+            r = db.baja_gente_checador(eid, g["id"])
+            if r:
+                db.encolar_comando_checador(r["sn"], f"DATA DELETE USERINFO PIN={r['codigo']}")
+                quitados += 1
+    return {"ok": True, "checadores": quitados}
+
+
+@app.get("/api/maquila/asistencia")
+def api_maquila_asistencia(desde: Optional[str] = None, hasta: Optional[str] = None, usuario: dict = Depends(requiere_maquila)):
+    """Entradas y salidas del personal de la maquila (horario del corporativo), día por día."""
+    d, h = _rango_fechas(desde, hasta)
+    rep = _reporte_asistencia(usuario["empresa_id"], d, h, grupo="maquila")
+    return {"desde": d.isoformat(), "hasta": h.isoformat(), "empleados": rep["empleados"], "avisos": rep.get("avisos") or [],
+            "conexion_checadores": rep.get("conexion_checadores")}
+
+
+@app.get("/api/maquila/asistencia/excel")
+def api_maquila_asistencia_excel(desde: Optional[str] = None, hasta: Optional[str] = None, por: Optional[str] = None,
+                                 usuario: dict = Depends(requiere_maquila)):
+    """Excel del rango (o por=semana|mes: desglose día por día)."""
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre") or ""
+    titulo = f"{empresa} · Maquila".strip(" ·")
+    if por in ("semana", "mes"):
+        try:
+            ref = date.fromisoformat(desde) if desde else db.ahora().date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Fecha inválida (usa AAAA-MM-DD).")
+        if por == "semana":
+            d = ref - timedelta(days=ref.weekday())
+            h = d + timedelta(days=6)
+        else:
+            d = ref.replace(day=1)
+            h = (d.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        contenido = asistencia.excel_desglose(_reporte_asistencia(usuario["empresa_id"], d, h, grupo="maquila"), d, h, titulo, por)
+    else:
+        d, h = _rango_fechas(desde, hasta)
+        contenido = asistencia.excel_reporte(_reporte_asistencia(usuario["empresa_id"], d, h, grupo="maquila"), d, h, titulo)
+    return Response(content=contenido, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="maquila_asistencia_{d.isoformat()}_{h.isoformat()}.xlsx"'})
+
+
+@app.get("/api/maquila/asistencia/empleado/{usuario_id}")
+def api_maquila_asistencia_empleado(usuario_id: int, desde: Optional[str] = None, hasta: Optional[str] = None,
+                                    usuario: dict = Depends(requiere_maquila)):
+    _de_maquila_o_404(usuario["empresa_id"], usuario_id)
+    d, h, emp, avisos = _reporte_de_empleado(usuario["empresa_id"], usuario_id, desde, hasta)
+    return {"desde": d.isoformat(), "hasta": h.isoformat(), "empleado": emp, "avisos": avisos,
+            "horario_texto": asistencia.texto_horario(emp["horario"])}
+
+
+@app.get("/api/maquila/asistencia/empleado/{usuario_id}/{formato}")
+def api_maquila_asistencia_empleado_archivo(usuario_id: int, formato: str, desde: Optional[str] = None, hasta: Optional[str] = None,
+                                            usuario: dict = Depends(requiere_maquila)):
+    _de_maquila_o_404(usuario["empresa_id"], usuario_id)
+    if formato not in ("excel", "pdf"):
+        raise HTTPException(status_code=404, detail="Formato no válido.")
+    d, h, emp, _ = _reporte_de_empleado(usuario["empresa_id"], usuario_id, desde, hasta)
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre") or ""
+    nombre = re.sub(r"[^A-Za-z0-9]+", "_", asistencia._sin_acentos(emp.get("nombre") or "empleado").title()).strip("_")
+    base = f"Checadas_{nombre}_{d.isoformat()}_{h.isoformat()}"
+    if formato == "excel":
+        return Response(content=asistencia.excel_empleado(emp, d, h, empresa),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{base}.xlsx"'})
+    import asistencia_pdf
+    logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
+    pdf = asistencia_pdf.generar(emp, d, h, empresa, logo if usuario["empresa_id"] == 1 else None, asistencia.texto_horario)
+    return Response(content=pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{base}.pdf"'})
 
 
 @app.post("/api/rh/personal/{usuario_id}/checadores")
