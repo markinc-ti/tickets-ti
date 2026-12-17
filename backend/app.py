@@ -17351,6 +17351,14 @@ def api_foto_maquila(usuario_id: int, payload: FotoMaquilaIn, usuario: dict = De
                                                  foto_base64=payload.foto_base64, checadores=payload.checadores), usuario)
 
 
+@app.get("/api/maquila/{usuario_id}/foto")
+def api_ver_foto_maquila(usuario_id: int, usuario: dict = Depends(requiere_maquila)):
+    """La foto de la cara que tiene en los checadores (para revisar si salió bien)."""
+    eid = usuario["empresa_id"]
+    _de_maquila_o_404(eid, usuario_id)
+    return {"foto": db.foto_checador_de_usuario(eid, usuario_id)}
+
+
 class BajaMaquilaIn(BaseModel):
     motivo: str = Field(default="Ya no trabaja en la maquila", max_length=200)
     quitar_de_checadores: bool = True
@@ -18391,10 +18399,16 @@ def api_alta_en_checadores(payload: AltaChecadorIn, usuario: dict = Depends(requ
     nombre = _limpio(payload.nombre) or persona["nombre"]
     foto = payload.foto_base64 if payload.foto_base64.startswith("data:") else "data:image/jpeg;base64," + payload.foto_base64
     b64 = foto.split(",", 1)[1]
-    hechos = []
+    hechos, actualizadas, ids_act = [], [], []
     for k in elegidos:
-        if any(g["sn"] == k["sn"] and g.get("usuario_id") == payload.usuario_id and not g.get("baja_en") for g in gente):
-            continue   # ya está en ese checador
+        ya = [g for g in gente if g["sn"] == k["sn"] and g.get("usuario_id") == payload.usuario_id and not g.get("baja_en")]
+        if ya:
+            # Ya está en ese checador: se le cambia la foto (por si salió mal o se subió la equivocada).
+            for g in ya:
+                _comandos_foto_checador(k["sn"], g["codigo"], foto)
+                ids_act.append(g["id"])
+            actualizadas.append({"checador": k.get("nombre") or k["sn"], "numero": ya[0]["codigo"]})
+            continue
         ocupados = {g["codigo"]: g for g in gente if g["sn"] == k["sn"]}
         pin = asistencia.normalizar_codigo(persona.get("numero_empleado"))
         if not pin.isdigit():
@@ -18410,7 +18424,9 @@ def api_alta_en_checadores(payload: AltaChecadorIn, usuario: dict = Depends(requ
         db.encolar_comando_checador(k["sn"], f"DATA UPDATE USERPIC PIN={pin}\tSize={tam}\tContent={b64}")
         db.alta_gente_desde_app(usuario["empresa_id"], k["sn"], pin, payload.usuario_id, nombre, foto, usuario["id"])
         hechos.append({"checador": k.get("nombre") or k["sn"], "numero": pin})
-    return {"ok": True, "altas": hechos}
+    if ids_act:
+        db.editar_gente_checador(usuario["empresa_id"], ids_act, None, foto)
+    return {"ok": True, "altas": hechos, "actualizadas": actualizadas}
 
 
 def _comandos_foto_checador(sn, pin, foto):

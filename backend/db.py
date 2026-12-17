@@ -18339,7 +18339,9 @@ def listar_maquila(empresa_id, con_bajas=False):
                u.telefono_whatsapp, u.fecha_ingreso_ajustada AS fecha_ingreso, u.sucursal_id, s.nombre AS sucursal_nombre,
                u.activo, u.fecha_baja, u.motivo_baja, u.creado_en,
                EXISTS (SELECT 1 FROM rh_checador_gente g WHERE g.empresa_id = u.empresa_id AND g.usuario_id = u.id
-                       AND g.baja_en IS NULL) AS en_checadores
+                       AND g.baja_en IS NULL) AS en_checadores,
+               EXISTS (SELECT 1 FROM rh_checador_gente g WHERE g.empresa_id = u.empresa_id AND g.usuario_id = u.id
+                       AND g.baja_en IS NULL AND g.foto IS NOT NULL) AS tiene_foto
         FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
         WHERE u.empresa_id = %s AND u.maquila = TRUE {'' if con_bajas else 'AND u.activo = TRUE'}
         ORDER BY u.activo DESC, CASE WHEN TRIM(u.numero_empleado) ~ '^[0-9]{{1,9}}$' THEN CAST(TRIM(u.numero_empleado) AS BIGINT) END,
@@ -18353,6 +18355,17 @@ def listar_maquila(empresa_id, con_bajas=False):
         out.append(d)
     cur.close(); conn.close()
     return out
+
+
+def foto_checador_de_usuario(empresa_id, usuario_id):
+    """La foto más reciente de la persona en los checadores (data URL) o None."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT foto FROM rh_checador_gente WHERE empresa_id = %s AND usuario_id = %s AND baja_en IS NULL
+                   AND foto IS NOT NULL ORDER BY foto_en DESC NULLS LAST, id DESC LIMIT 1""", (empresa_id, usuario_id))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return r["foto"] if r else None
 
 
 def es_maquila(empresa_id, usuario_id):
