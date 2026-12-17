@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Mis pedidos</title>
+<style>
+  :root { --acento: #0E4C92; --tinta: #16181d; --gris: #5b5d62; --linea: #e3e6ec; --fondo: #f4f6fa; --ok: #1f8a5b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--fondo); color: var(--tinta); }
+  .top { background: #fff; border-bottom: 3px solid var(--acento); padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+  .top img { max-height: 44px; max-width: 150px; object-fit: contain; }
+  .top .emp { font-weight: 800; font-size: 17px; }
+  .top .sub { font-size: 12px; color: var(--gris); }
+  main { max-width: 680px; margin: 0 auto; padding: 14px 14px 40px; }
+  .tarjeta { background: #fff; border-radius: 14px; padding: 15px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 14px; margin: 0 0 10px; color: var(--acento); text-transform: uppercase; letter-spacing: .03em; }
+  .boton { display: block; width: 100%; border: 0; border-radius: 12px; padding: 14px; font-size: 16px; font-weight: 800; cursor: pointer; text-align: center; text-decoration: none; font-family: inherit; }
+  .pri { background: var(--acento); color: #fff; }
+  .sec { background: #fff; color: var(--acento); border: 2px solid var(--acento); }
+  .boton:disabled { opacity: .6; }
+  input, select, textarea { width: 100%; font-size: 16px; padding: 11px; border: 1px solid #cfd4dc; border-radius: 10px; font-family: inherit; background: #fff; }
+  label.c { display: block; font-size: 12px; color: var(--gris); text-transform: uppercase; margin: 10px 0 4px; font-weight: 700; }
+  .art { border: 1px solid var(--linea); border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+  .art .nom { font-weight: 700; }
+  .art .desc { font-size: 13px; color: var(--gris); margin-top: 2px; }
+  .cant { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .cant button { width: 42px; height: 42px; border-radius: 10px; border: 1px solid var(--linea); background: #fff; font-size: 22px; font-weight: 800; color: var(--acento); cursor: pointer; }
+  .cant span { min-width: 34px; text-align: center; font-size: 18px; font-weight: 800; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tabs button { flex: 1; padding: 11px; border-radius: 11px; border: 1px solid var(--linea); background: #fff; font-weight: 800; font-size: 15px; color: var(--gris); cursor: pointer; font-family: inherit; }
+  .tabs button.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  .folio { font-weight: 800; color: var(--acento); }
+  .estado { display: inline-block; font-size: 12px; font-weight: 700; color: var(--acento); background: rgba(14,76,146,.08); border-radius: 8px; padding: 3px 9px; }
+  .muted { color: var(--gris); font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  td, th { text-align: left; padding: 7px 4px; border-bottom: 1px solid var(--linea); }
+  th { font-size: 11px; color: var(--gris); text-transform: uppercase; }
+  canvas { width: 100%; height: 180px; background: #fff; border: 2px dashed #9aa3b2; border-radius: 12px; touch-action: none; display: block; }
+  .error { color: #c62828; font-weight: 700; font-size: 14px; min-height: 18px; margin-top: 8px; }
+  .ok { color: var(--ok); font-weight: 800; }
+  .barra { position: relative; height: 50px; margin: 6px 16px 0; }
+  .barra .riel { position: absolute; left: 0; right: 0; top: 38px; height: 6px; border-radius: 3px; background: #e3e6ec; }
+  .barra .avance { position: absolute; left: 0; top: 38px; height: 6px; border-radius: 3px; background: var(--ok); width: 0; transition: width 1.4s; }
+  .barra .silla { position: absolute; top: -4px; left: 0; transition: left 1.4s cubic-bezier(.4,1.3,.5,1); }
+  .barra .silla svg { margin-left: -20px; display: block; animation: bote .55s ease-in-out infinite alternate; }
+  .barra.quieta .silla svg { animation: none; }
+  @keyframes bote { from { transform: translateY(0); } to { transform: translateY(-3px); } }
+  .paso { font-size: 13px; text-align: center; margin-top: 8px; font-weight: 700; }
+  .linea { display: flex; gap: 10px; padding: 5px 0; font-size: 13px; }
+  .linea .p { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); margin-top: 4px; flex: none; }
+</style>
+</head>
+<body>
+<div class="top" id="top"><div class="emp">Pedidos</div></div>
+<main id="main"><div class="tarjeta">Cargando…</div></main>
+<script>
+const TOKEN = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || '');
+const API = `/api/publico/pedido/${encodeURIComponent(TOKEN)}`;
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = id => document.getElementById(id);
+const dinero = v => v == null ? '—' : Number(v).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const fecha = iso => { if (!iso) return ''; const d = new Date(String(iso).length <= 10 ? iso + 'T12:00:00' : iso); return isNaN(d) ? iso : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' }); };
+let D = null, VISTA = 'pedidos', CARRITO = {}, ABIERTO = null;
+const SILLA = `<svg width="40" height="40" viewBox="0 0 44 44" aria-hidden="true">
+  <rect x="12" y="39" width="20" height="3" rx="1.5" fill="#5E5E5E"/><rect x="20" y="33" width="4" height="7" fill="#878787"/>
+  <rect x="8" y="26" width="26" height="7" rx="3.5" fill="var(--acento)"/><rect x="5" y="12" width="7" height="17" rx="3.5" fill="var(--acento)" transform="rotate(-12 8 20)"/>
+  <rect x="3" y="7" width="8" height="5" rx="2.5" fill="#0b3a70"/><rect x="31" y="29" width="9" height="4" rx="2" fill="#0b3a70"/>
+  <line x1="34" y1="26" x2="38" y2="10" stroke="#878787" stroke-width="1.5"/><circle cx="38" cy="9" r="3" fill="#EF9F27"/></svg>`;
+
+async function cargar() {
+  try {
+    const r = await fetch(API);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'No se pudo abrir.');
+    D = await r.json();
+  } catch (e) { $('main').innerHTML = `<div class="tarjeta"><p class="error">${esc(e.message)}</p></div>`; return; }
+  if (D.color) document.documentElement.style.setProperty('--acento', D.color);
+  $('top').innerHTML = `${D.tiene_logo ? `<img src="${API}/logo" alt="" />` : ''}<div><div class="emp">${esc(D.empresa || '')}</div><div class="sub">${esc(D.cliente.nombre)}</div></div>`;
+  document.title = `Pedidos · ${D.empresa || ''}`;
+  if (!D.pedidos.length) VISTA = 'nuevo';
+  pintar();
+}
+function pintar() {
+  const tabs = `<div class="tabs"><button class="${VISTA === 'pedidos' ? 'on' : ''}" onclick="VISTA='pedidos'; ABIERTO=null; pintar()">Mis pedidos</button><button class="${VISTA === 'nuevo' ? 'on' : ''}" onclick="VISTA='nuevo'; pintar()">+ Nuevo pedido</button></div>`;
+  $('main').innerHTML = tabs + (VISTA === 'nuevo' ? htmlNuevo() : ABIERTO ? htmlPedido(D.pedidos.find(p => p.id === ABIERTO)) : htmlLista());
+  document.querySelectorAll('.barra[data-pct]').forEach(b => requestAnimationFrame(() => setTimeout(() => {
+    b.querySelector('.avance').style.width = b.dataset.pct + '%'; b.querySelector('.silla').style.left = b.dataset.pct + '%'; }, 60)));
+  if (ABIERTO) { const p = D.pedidos.find(x => x.id === ABIERTO); if (p && p.estado === 'cotizacion' && !p.firmada) prepararFirma(); }
+}
+function barra(p) {
+  const E = D.estados, i = E.findIndex(e => e.clave === p.estado), pct = i < 0 ? 0 : i / (E.length - 1) * 100;
+  if (p.estado === 'cancelado') return `<p class="error" style="margin:6px 0 0">Pedido cancelado${p.cancelado_motivo ? ': ' + esc(p.cancelado_motivo) : ''}</p>`;
+  return `<div class="barra ${p.estado === 'entregado' ? 'quieta' : ''}" data-pct="${pct}"><div class="riel"></div><div class="avance"></div><div class="silla">${SILLA}</div></div>
+    <div class="paso">${esc(p.estado_nombre)}${p.estado === 'embalaje' ? ' · tu pedido se está empaquetando' : ''}</div>`;
+}
+function htmlLista() {
+  return D.pedidos.map(p => `<div class="tarjeta" style="cursor:pointer" onclick="ABIERTO=${p.id}; pintar(); scrollTo(0,0)">
+    <div style="display:flex; justify-content:space-between; gap:8px"><span class="folio">${esc(p.folio)}</span><span class="muted">${fecha(p.creado_en)}</span></div>
+    <div class="muted" style="margin-top:4px">${p.partidas.map(x => `${x.cantidad} ${esc(x.descripcion)}`).join(', ')}</div>
+    ${p.estado === 'cotizacion' && !p.firmada ? '<p class="ok" style="margin:8px 0 0">✍️ Tu cotización está lista: ábrela para revisarla y firmarla.</p>' : ''}
+    ${barra(p)}</div>`).join('') || '<div class="tarjeta muted">Todavía no tienes pedidos.</div>';
+}
+function htmlPedido(p) {
+  if (!p) return '';
+  let h = `<div class="tarjeta"><button class="boton sec" style="padding:9px; font-size:14px; margin-bottom:10px" onclick="ABIERTO=null; pintar()">← Mis pedidos</button>
+    <div style="display:flex; justify-content:space-between"><span class="folio" style="font-size:18px">${esc(p.folio)}</span><span class="muted">${fecha(p.creado_en)}</span></div>${barra(p)}</div>`;
+  h += `<div class="tarjeta"><h2>${p.cotizacion ? 'Cotización' : 'Tu pedido'}</h2><table><thead><tr><th>Cant.</th><th>Artículo</th>${p.cotizacion ? '<th style="text-align:right">Importe</th>' : ''}</tr></thead><tbody>
+    ${p.partidas.map(x => `<tr><td>${x.cantidad}</td><td>${esc(x.descripcion)}${x.color ? `<div class="muted">${esc(x.color)}</div>` : ''}${x.nota ? `<div class="muted">${esc(x.nota)}</div>` : ''}
+      ${p.cotizacion ? `<div class="muted">${dinero(x.precio_unit)} c/u${x.descuento_pct ? ` · ${x.descuento_pct}% desc.` : ''}</div>` : ''}</td>${p.cotizacion ? `<td style="text-align:right">${dinero(x.importe)}</td>` : ''}</tr>`).join('')}</tbody></table>
+    ${p.cotizacion ? `<p style="text-align:right; margin:8px 0 0">Subtotal ${dinero(p.subtotal)}<br>IVA ${dinero(p.iva)}<br><b style="font-size:17px">Total ${dinero(p.total)}</b></p>
+      ${p.tiempo_entrega ? `<p class="muted" style="margin:6px 0 0">Tiempo de entrega: ${esc(p.tiempo_entrega)}</p>` : ''}${p.vigencia ? `<p class="muted" style="margin:2px 0 0">Vigencia: ${esc(p.vigencia)}</p>` : ''}
+      ${p.condiciones ? `<p class="muted" style="white-space:pre-line">${esc(p.condiciones)}</p>` : ''}
+      <a class="boton sec" style="margin-top:10px" href="${API}/${p.id}/cotizacion.pdf" target="_blank">📄 Descargar cotización</a>`
+      : '<p class="muted" style="margin:8px 0 0">Estamos revisando tu pedido. Te mandaremos la cotización por aquí y por WhatsApp.</p>'}</div>`;
+  if (p.estado === 'cotizacion' && !p.firmada) {
+    h += `<div class="tarjeta"><h2>Firma para confirmar</h2><p style="margin-top:0">Al firmar aceptas la cotización y programamos tu pedido.</p>
+      <label class="c">Tu nombre</label><input id="fNom" value="${esc(D.cliente.contacto || '')}" />
+      <label class="c">Firma con tu dedo</label><canvas id="fCv"></canvas>
+      <button class="boton sec" style="margin-top:8px; padding:9px; font-size:14px" onclick="prepararFirma()">Borrar firma</button>
+      <div class="error" id="fErr"></div><button class="boton pri" id="btnF" onclick="firmar(${p.id})">✍️ Firmar y confirmar pedido</button></div>`;
+  } else if (p.firmada) {
+    h += `<div class="tarjeta"><p class="ok" style="margin:0">✔ Confirmado: firmó ${esc(p.firma_nombre)} el ${fecha(p.firma_en)}.</p></div>`;
+  }
+  if (p.series.length) h += `<div class="tarjeta"><h2>Números de serie</h2>${p.series.map(s => `<div class="linea"><b>${esc(s.serie)}</b> <span class="muted">${esc(s.descripcion)}</span></div>`).join('')}</div>`;
+  if (p.envio) h += `<div class="tarjeta"><h2>Envío</h2>${p.envio.tipo === 'paqueteria'
+    ? `<p style="margin:0">🚚 <b>${esc(p.envio.paqueteria)}</b><br>Guía: <b>${esc(p.envio.guia)}</b></p>${p.envio.rastreo_url ? `<a class="boton sec" style="margin-top:10px" href="${esc(p.envio.rastreo_url)}" target="_blank">Rastrear envío</a>` : ''}`
+    : '<p style="margin:0">🚛 Se entrega con transporte de la empresa.</p>'}${p.envio.fecha ? `<p class="muted">Salió el ${fecha(p.envio.fecha)}</p>` : ''}</div>`;
+  if (p.historial.length) h += `<div class="tarjeta"><h2>Avance</h2>${p.historial.map(x => `<div class="linea"><span class="p"></span><div><b>${esc(x.nombre)}</b><div class="muted">${fecha(x.en)}</div></div></div>`).join('')}</div>`;
+  return h;
+}
+function htmlNuevo() {
+  if (!D.articulos.length) return '<div class="tarjeta muted">Por ahora no hay artículos disponibles para pedir.</div>';
+  return `<div class="tarjeta"><h2>¿Qué necesitas?</h2>
+    ${D.articulos.map(a => { const c = CARRITO[a.id] || { n: 0, color: '' }; return `<div class="art"><div class="nom">${esc(a.nombre)}</div>${a.descripcion ? `<div class="desc">${esc(a.descripcion)}</div>` : ''}
+      <div class="cant"><button onclick="cambiar(${a.id},-1)">−</button><span>${c.n}</span><button onclick="cambiar(${a.id},1)">+</button>
+      ${D.colores.length && c.n ? `<select style="flex:1" onchange="CARRITO[${a.id}].color=this.value"><option value="">Color / tapicería</option>${D.colores.map(x => `<option ${x === c.color ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div></div>`; }).join('')}
+  </div>
+  <div class="tarjeta"><h2>Datos de entrega</h2>
+    <label class="c">Contacto</label><input id="pContacto" value="${esc(D.cliente.contacto || '')}" />
+    <label class="c">WhatsApp</label><input id="pTel" inputmode="tel" value="${esc(D.cliente.telefono || '')}" />
+    <label class="c">Dirección de entrega</label><textarea id="pDir">${esc(D.cliente.direccion || '')}</textarea>
+    <label class="c">Notas (opcional)</label><textarea id="pNotas" placeholder="Ej. 2 con tapicería azul y 1 gris"></textarea>
+    <div class="error" id="pErr"></div><button class="boton pri" id="btnP" onclick="enviar()">Enviar pedido</button></div>`;
+}
+function cambiar(id, d) { const c = CARRITO[id] || (CARRITO[id] = { n: 0, color: '' }); c.n = Math.max(0, Math.min(99, c.n + d)); pintar(); }
+async function enviar() {
+  const partidas = Object.entries(CARRITO).filter(([, c]) => c.n > 0).map(([id, c]) => ({ articulo_id: Number(id), cantidad: c.n, color: c.color || null }));
+  if (!partidas.length) { $('pErr').textContent = 'Elige al menos un artículo con + .'; return; }
+  $('btnP').disabled = true;
+  try {
+    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ partidas, contacto: $('pContacto').value, telefono: $('pTel').value, direccion_entrega: $('pDir').value, notas: $('pNotas').value }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || 'No se pudo enviar el pedido.');
+    CARRITO = {}; VISTA = 'pedidos'; await cargar();
+    $('main').insertAdjacentHTML('afterbegin', `<div class="tarjeta"><p class="ok" style="margin:0">✔ Recibimos tu pedido ${esc(j.folio)}. Te mandaremos la cotización.</p></div>`);
+  } catch (e) { $('pErr').textContent = e.message; $('btnP').disabled = false; }
+}
+let VACIA = true;
+function prepararFirma() {
+  const cv = $('fCv'); if (!cv) return;
+  const r = cv.getBoundingClientRect(), k = window.devicePixelRatio || 1;
+  cv.width = r.width * k; cv.height = r.height * k;
+  const g = cv.getContext('2d'); g.scale(k, k); g.lineWidth = 2.3; g.lineCap = 'round'; g.strokeStyle = '#111';
+  VACIA = true; let dib = false;
+  const pt = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  cv.onpointerdown = e => { dib = true; VACIA = false; const [x, y] = pt(e); g.beginPath(); g.moveTo(x, y); cv.setPointerCapture(e.pointerId); };
+  cv.onpointermove = e => { if (!dib) return; const [x, y] = pt(e); g.lineTo(x, y); g.stroke(); };
+  cv.onpointerup = () => { dib = false; };
+}
+async function firmar(id) {
+  const nombre = $('fNom').value.trim();
+  if (nombre.length < 2) { $('fErr').textContent = 'Escribe tu nombre.'; return; }
+  if (VACIA) { $('fErr').textContent = 'Falta tu firma en el recuadro.'; return; }
+  $('btnF').disabled = true;
+  try {
+    const r = await fetch(`${API}/${id}/firmar`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nombre, firma_base64: $('fCv').toDataURL('image/png') }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'No se pudo guardar la firma.');
+    ABIERTO = id; await cargar(); ABIERTO = id; pintar();
+  } catch (e) { $('fErr').textContent = e.message; $('btnF').disabled = false; }
+}
+cargar();
+</script>
+</body>
+</html>
