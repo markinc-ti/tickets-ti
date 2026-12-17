@@ -736,13 +736,14 @@ class BienvenidaEmpresaIn(BaseModel):
 class ConfigRHEmpresaIn(BaseModel):
     rh_sin_microsip: Optional[bool] = None
     bienvenida_obligatoria: Optional[bool] = None
+    nomina_despacho: Optional[bool] = None
 
 
 @app.patch("/api/empresas/{empresa_id}/rh-config")
 def actualizar_config_rh_empresa(empresa_id: int, payload: ConfigRHEmpresaIn, _: dict = Depends(requiere_superadmin)):
     """RH sin Microsip (alta de personal + nómina semanal aquí) y si las firmas
     de Bienvenido son obligatorias. Apagado/encendido por empresa."""
-    db.guardar_config_rh_empresa(empresa_id, payload.rh_sin_microsip, payload.bienvenida_obligatoria)
+    db.guardar_config_rh_empresa(empresa_id, payload.rh_sin_microsip, payload.bienvenida_obligatoria, payload.nomina_despacho)
     return db.config_rh_empresa(empresa_id)
 
 
@@ -1221,10 +1222,42 @@ def _nomina_microsip_aplica(empresa_id):
     return not db.config_rh_empresa(empresa_id)["rh_sin_microsip"]
 
 
+def _nomina_despacho(empresa_id):
+    """Nómina por despacho (dic 2026, Mark Inc): ya no se usa Microsip Nómina. Los datos del personal viven
+    en la app y los recibos son los timbrados que manda el despacho contable (RH los sube)."""
+    return db.config_rh_empresa(empresa_id)["nomina_despacho"]
+
+
+def _recibos_despacho_de(empresa_id, persona):
+    """(recibos para la lista, recibos para el recibo único por quincena) de una persona.
+    Los netos capturados a mano por RH mandan sobre el XML de esa quincena."""
+    filas = db.listar_recibos_despacho(empresa_id, usuario_id=persona["id"], rfc=persona.get("rfc"),
+                                       numero=persona.get("numero_empleado"))
+    manuales = {f["periodo_inicio"] for f in filas if f["origen"] == "manual"}
+    lista, para_q = [], []
+    for f in filas:
+        tipo = "Normal" if (f.get("tipo") or "Ordinaria") == "Ordinaria" else (f.get("tipo") or "")
+        r = {"pago_id": f["id"] if f["origen"] == "xml" else None, "fecha_pago": f.get("fecha_pago"),
+             "periodo_inicio": f.get("periodo_inicio"), "periodo_fin": f.get("periodo_fin"), "tipo": tipo,
+             "neto": f.get("neto") or 0, "timbrado": bool(f.get("uuid")), "cancelado": False, "uuid": f.get("uuid"),
+             "tiene_pdf": f.get("tiene_pdf"), "manual": f["origen"] == "manual"}
+        if f["origen"] == "xml":
+            lista.append(r)
+        if f["origen"] == "manual" or tipo != "Normal" or f.get("periodo_inicio") not in manuales:
+            para_q.append(r)
+        elif f.get("periodo_inicio") in manuales:
+            para_q.append({**r, "neto": 0})
+    return lista, para_q
+
+
 def _mi_nomina_contexto(usuario):
     if not _nomina_microsip_aplica(usuario["empresa_id"]):
         return None, None, "Tu empresa no tiene Microsip configurado."
     persona = db.obtener_usuario_por_id(usuario["empresa_id"], usuario["id"])
+    if _nomina_despacho(usuario["empresa_id"]):
+        if not persona or not (persona.get("numero_empleado") or persona.get("rfc")):
+            return None, None, "No tienes número de empleado ni RFC capturado — pídele a RH que los agregue en tu ficha."
+        return persona, None, None
     if not persona or not persona.get("numero_empleado"):
         return None, None, "No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil."
     if not MICROSIP_DISPONIBLE:
@@ -1241,6 +1274,16 @@ def api_mi_cuenta_nomina(usuario: dict = Depends(requiere_empresa)):
     persona, config, motivo = _mi_nomina_contexto(usuario)
     if motivo:
         return {"disponible": False, "motivo": motivo, "oculto": not _nomina_microsip_aplica(usuario["empresa_id"])}
+    if _nomina_despacho(usuario["empresa_id"]):
+        eid = usuario["empresa_id"]
+        lista, para_q = _recibos_despacho_de(eid, persona)
+        num = persona.get("numero_empleado") or ""
+        return {"disponible": True, "despacho": True,
+                "empleado": {"numero": num, "nombre": persona.get("nombre_completo"), "rfc": persona.get("rfc"),
+                             "curp": persona.get("curp"), "nss": persona.get("nss"),
+                             "fecha_ingreso": persona.get("fecha_ingreso_ajustada")},
+                "puede_imprimir": db.nomina_impresion_permitida(eid, num) if num else False,
+                "recibos": lista, "quincenas": _mis_quincenas(eid, num, para_q) if num else []}
     alta = db.obtener_alta_rh(usuario["empresa_id"], usuario["id"])
     alta = alta if alta and alta.get("alta_rh_en") else None
     try:
@@ -1288,8 +1331,9 @@ def _mis_quincenas(empresa_id, numero, recibos):
         x = out.setdefault((clave, r.get("tipo")), {"inicio": r.get("periodo_inicio"), "fin": r.get("periodo_fin"),
                                                     "fecha_pago": r.get("fecha_pago"), "tipo": r.get("tipo"), "nomina": 0.0, "pago_ids": []})
         x["nomina"] = round(x["nomina"] + (r.get("neto") or 0), 2)
-        x["pago_ids"].append(r["pago_id"])
-        x["timbrado"] = r.get("timbrado")
+        if r.get("pago_id"):
+            x["pago_ids"].append(r["pago_id"])
+            x["timbrado"] = r.get("timbrado")
         if r.get("tipo") in ("Normal", "") and clave in efectivo and clave not in usados:
             x["efectivo"] = efectivo[clave]
             usados.add(clave)
@@ -1322,9 +1366,14 @@ def api_mi_recibo_quincena(inicio: str, tipo: str = "Normal", usuario: dict = De
     eid, num = usuario["empresa_id"], persona["numero_empleado"]
     alta = db.obtener_alta_rh(eid, usuario["id"])
     alta = alta if alta and alta.get("alta_rh_en") else None
-    try:
+    despacho = _nomina_despacho(eid)
+    if despacho:
+        emp, recibos = None, _recibos_despacho_de(eid, persona)[1]
+        alta = alta or {"puesto": persona.get("puesto")}
+    else:
+      try:
         emp, recibos = microsip_nomina.listar_recibos(config, num)
-    except Exception as e:
+      except Exception as e:
         if not alta:
             raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
         emp, recibos = None, []
@@ -1336,6 +1385,8 @@ def api_mi_recibo_quincena(inicio: str, tipo: str = "Normal", usuario: dict = De
         puesto = microsip_nomina.puesto_empleado(config, num) if emp else ""
     except Exception:
         puesto = ""
+    if despacho:
+        puesto = persona.get("puesto") or ""
     puesto = puesto or (ef or {}).get("puesto") or (alta or {}).get("puesto") or ""
     fila = {"numero": str(emp["numero"]) if emp else str(num), "nombre": (emp or {}).get("nombre") or persona.get("nombre_completo") or "",
             "puesto": puesto, "nomina": q["nomina"], "efectivo": q["efectivo"], "ahorro": q["ahorro"], "abono": q["abono"],
@@ -1356,8 +1407,13 @@ def _mi_recibo(usuario, pago_id):
     persona, config, motivo = _mi_nomina_contexto(usuario)
     if motivo:
         raise HTTPException(status_code=400, detail=motivo)
-    if not db.nomina_impresion_permitida(usuario["empresa_id"], persona["numero_empleado"]):
+    if not db.nomina_impresion_permitida(usuario["empresa_id"], persona.get("numero_empleado") or ""):
         raise HTTPException(status_code=403, detail="RH todavía no te habilita para imprimir tus recibos de nómina.")
+    if _nomina_despacho(usuario["empresa_id"]):
+        ids = {x["pago_id"] for x in _recibos_despacho_de(usuario["empresa_id"], persona)[0]}
+        if pago_id not in ids:
+            raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+        return _recibo_despacho_respuesta(usuario["empresa_id"], pago_id)
     try:
         r = microsip_nomina.obtener_recibo(config, persona["numero_empleado"], pago_id)
     except Exception as e:
@@ -1367,9 +1423,30 @@ def _mi_recibo(usuario, pago_id):
     return r
 
 
+def _recibo_despacho_respuesta(empresa_id, recibo_id):
+    """Recibo del despacho con la forma de los de Microsip (datos del XML, xml, nombre de archivo y su PDF)."""
+    x = db.obtener_recibo_despacho(empresa_id, recibo_id)
+    if not x:
+        raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+    datos = {}
+    if x.get("xml"):
+        try:
+            datos = microsip_nomina.datos_de_xml(x["xml"])
+        except Exception:
+            datos = {}
+    return {"datos": datos, "xml": x.get("xml"), "nom_arch": x.get("nombre_archivo"), "pdf": x.get("pdf"),
+            "nombre_pdf": x.get("nombre_pdf")}
+
+
 def _respuesta_recibo_pdf(r):
     import recibo_nomina_pdf
+    if r.get("pdf"):   # el PDF que mandó el despacho
+        nombre = r.get("nombre_pdf") or "Recibo_nomina.pdf"
+        return Response(content=r["pdf"], media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="{nombre}"'})
     d = r["datos"]
+    if not d:
+        raise HTTPException(status_code=404, detail="Este recibo no tiene PDF ni XML.")
     logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "logo_mark_inc.png")
     pdf = recibo_nomina_pdf.generar(d, logo if "MARK" in (d.get("emisor_nombre") or "").upper() else None)
     nombre = f"Recibo_nomina_{d.get('numero_empleado') or ''}_{d.get('periodo_inicio') or ''}_al_{d.get('periodo_fin') or ''}.pdf"
@@ -6358,6 +6435,8 @@ def _registrar_incapacidad_en_microsip(empresa_id, incidencia, usuario):
     error en la incidencia (para reintentar) y lanza HTTPException."""
     if not incidencia.get("incap_folio") or not incidencia.get("incap_ramo"):
         raise HTTPException(status_code=400, detail="A esta incapacidad le faltan el folio o el ramo de seguro; corrígela antes de aprobar.")
+    if _nomina_despacho(empresa_id):
+        return {"solo_app": True}   # sin Microsip: queda registrada solo en la app
     persona = db.obtener_usuario_por_id(empresa_id, incidencia["usuario_id"]) or {}
     numero = (persona.get("numero_empleado") or "").strip()
     if not numero:
@@ -7713,7 +7792,7 @@ def api_cancelar_mi_solicitud_vacaciones(solicitud_id: int, payload: Optional[Ca
         raise HTTPException(status_code=400, detail="Estas vacaciones ya empezaron o ya pasaron: pídele a RH que las cancele.")
 
     resultado = None
-    if tipo == "microsip" and estado == "aprobada" and v.get("microsip_vacacion_id"):
+    if tipo == "microsip" and estado == "aprobada" and v.get("microsip_vacacion_id") and not _nomina_despacho(eid):
         cfg = _config_escritura_de_base(eid, v.get("microsip_base"))
         try:
             resultado = microsip_vacaciones.cancelar_vacacion(cfg, numero_empleado=v.get("numero_empleado"),
@@ -8025,6 +8104,13 @@ def _aprobar_vacacion_microsip(usuario, sol, respuesta=None):
                                                       ((respuesta + " · ") if respuesta else "") + f"Con {extra:g} día(s) extra (no van a Microsip)")
             return {"dias_extra": extra, "microsip": None}
         inicio_ms = fechas_sol[int(extra)].isoformat()
+    if _nomina_despacho(usuario["empresa_id"]):
+        # Sin Microsip: la vacación queda aprobada solo en la app (de aquí la toma RH para el despacho).
+        if extra:
+            db.poner_dias_extra_vacacion(solicitud_id, extra)
+            respuesta = ((respuesta + " · ") if respuesta else "") + f"{extra:g} día(s) extra"
+        db.resolver_solicitud_vacaciones_microsip(solicitud_id, usuario["id"], "aprobada", respuesta)
+        return {"solo_app": True, "dias_extra": extra}
     cfg = _config_escritura_o_error(usuario["empresa_id"])
     if not sol.get("numero_empleado"):
         raise HTTPException(status_code=400, detail="Esa persona no tiene número de empleado de Microsip.")
@@ -8121,7 +8207,8 @@ def api_cancelar_vacacion_microsip_rh(solicitud_id: int, payload: CancelarVacaci
         raise HTTPException(status_code=400, detail="Solo se pueden cancelar vacaciones pendientes o aprobadas.")
     motivo = payload.motivo.strip()
     resultado = None
-    if sol["estado"] == "aprobada" and sol.get("microsip_vacacion_id") and not payload.solo_en_app:
+    if sol["estado"] == "aprobada" and sol.get("microsip_vacacion_id") and not payload.solo_en_app \
+            and not _nomina_despacho(usuario["empresa_id"]):
         cfg = _config_escritura_o_error(usuario["empresa_id"])
         base_actual = "pruebas" if cfg.get("_pruebas") else "real"
         if sol.get("microsip_base") in ("real", "pruebas") and sol["microsip_base"] != base_actual:
@@ -8250,7 +8337,7 @@ def _eventos_ausencias(empresa_id):
                 "numero_empleado": u.get("numero_empleado"), "sucursal": u.get("sucursal_nombre")}
 
     eventos = []
-    if por_numero:
+    if por_numero and not _nomina_despacho(empresa_id):
         config = db.obtener_config_microsip(empresa_id)
         if config and config.get("microsip_host"):
             try:
@@ -8535,7 +8622,7 @@ def api_ficha_empleado_rh(usuario_id: int, usuario: dict = Depends(requiere_dato
         "error_microsip": None,
         "incidencias": db.listar_incidencias_rh(usuario["empresa_id"], usuario_id, None),
     }
-    if persona.get("numero_empleado"):
+    if persona.get("numero_empleado") and not _nomina_despacho(usuario["empresa_id"]):
         config = db.obtener_config_microsip(usuario["empresa_id"])
         if not config or not config.get("microsip_host"):
             resultado["error_microsip"] = "Microsip no está configurado para esta empresa."
@@ -9086,8 +9173,9 @@ def api_crear_incidencia_rh_directa(payload: NuevaIncidenciaRHDirecta, usuario: 
             except HTTPException as e:
                 return {"id": incidencia_id, "aprobada_de_inmediato": False, "microsip_error": e.detail}
             db.resolver_incidencia_rh(usuario["empresa_id"], incidencia_id, usuario["id"], "aprobada",
-                                       "Registrada por RH y dada de alta en Microsip Nómina.")
-            return {"id": incidencia_id, "aprobada_de_inmediato": True, "en_microsip": True}
+                                       "Registrada por RH." if _nomina_despacho(usuario["empresa_id"])
+                                       else "Registrada por RH y dada de alta en Microsip Nómina.")
+            return {"id": incidencia_id, "aprobada_de_inmediato": True, "en_microsip": not _nomina_despacho(usuario["empresa_id"])}
         avisos.avisar_seguro(db.ids_usuarios_con_permiso(usuario["empresa_id"], "acceso_datos_empleado_rh", incluir_admin=False),
                              "🩺 Incapacidad por aprobar", f"{objetivo.get('nombre_completo', '')}: {datos_incap['dias']} día(s) desde el {payload.fecha_inicio[:10]}.",
                              modulo="rh", ref=incidencia_id, excluir=[usuario["id"]])
@@ -9247,7 +9335,8 @@ def api_eliminar_incidencia_rh(incidencia_id: int, usuario: dict = Depends(requi
             sucursal_de_la_persona = db.obtener_sucursal_id_usuario(incidencia["usuario_id"])
             es_encargado_de_esa_persona = bool(mi_sucursal_id) and sucursal_de_la_persona == mi_sucursal_id
     previa = db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id)
-    if es_admin and previa and previa.get("tipo") == "incapacidad" and previa.get("microsip_incap_id"):
+    if es_admin and previa and previa.get("tipo") == "incapacidad" and previa.get("microsip_incap_id") \
+            and not _nomina_despacho(usuario["empresa_id"]):
         cfg = _config_escritura_o_error(usuario["empresa_id"])
         base_actual = "pruebas" if cfg.get("_pruebas") else "real"
         if previa.get("microsip_base") in ("real", "pruebas") and previa["microsip_base"] != base_actual:
@@ -15678,7 +15767,7 @@ def _reporte_asistencia(empresa_id, desde, hasta, solo_usuario_id=None, checador
         maquila_ids = db.ids_maquila(empresa_id)
         numeros = [e["numero_empleado"] for e in empleados
                    if e["id"] not in sin_numero_ids and e["id"] not in maquila_ids and str(e.get("numero_empleado") or "").strip().isdigit()]
-        if numeros and config and config.get("microsip_host"):
+        if numeros and config and config.get("microsip_host") and not _nomina_despacho(empresa_id):
             por_numero = {asistencia.normalizar_codigo(e["numero_empleado"]): e["id"] for e in empleados}
             # Máximo 8 segundos: si Microsip no contesta, el reporte sale igual (sin esas vacaciones).
             futuro = _POOL_ASISTENCIA.submit(microsip.obtener_vacaciones_multiples_empleados, config, numeros)
@@ -15920,6 +16009,8 @@ def api_rh_empleados_microsip(usuario: dict = Depends(requiere_datos_empleado_rh
     """Empleados de Microsip Nómina con puesto y departamento de su ficha, cruzados con su usuario de la app."""
     if not _nomina_microsip_aplica(usuario["empresa_id"]):
         raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
+    if _nomina_despacho(usuario["empresa_id"]):
+        return _empleados_app_rh(usuario["empresa_id"])
     _requiere_microsip_disponible()
     config = db.obtener_config_microsip(usuario["empresa_id"])
     if not config or not config.get("microsip_host"):
@@ -15960,6 +16051,22 @@ def api_rh_nomina_impresion(payload: NominaImpresionIn, usuario: dict = Depends(
     return {"ok": True, "cambiados": len(numeros)}
 
 
+def _empleados_app_rh(empresa_id):
+    """Nómina por despacho: la lista de Empleados sale de la app (misma forma que la de Microsip)."""
+    permisos = db.nomina_impresion_permisos(empresa_id)
+    empleados = []
+    for p in db.personal_despacho(empresa_id):
+        num = str(p["numero_empleado"]).strip()
+        empleados.append({**p, "numero": num, "nombre": p.get("nombre_completo") or "",
+                          "puesto": p.get("puesto") or "", "departamento": p.get("departamento") or "",
+                          "activo": bool(p.get("activo")) and not p.get("fecha_baja"),
+                          "usuario": {"id": p["id"], "nombre": p.get("nombre_completo"),
+                                      "username": p.get("username") if p.get("acceso_app") else None},
+                          "imprime_recibos": permisos.get(num, False)})
+    empleados.sort(key=lambda e: (not e["activo"], e["departamento"], e["puesto"], e["nombre"]))
+    return {"empleados": empleados, "usuarios_sin_microsip": [], "despacho": True}
+
+
 def _config_nomina_rh(usuario):
     if not _nomina_microsip_aplica(usuario["empresa_id"]):
         raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
@@ -15973,6 +16080,12 @@ def _config_nomina_rh(usuario):
 @app.get("/api/rh/empleado-microsip/{numero}/recibos")
 def api_rh_recibos_empleado(numero: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
     """RH: recibos de nómina de cualquier empleado de Microsip (para revisarlos o imprimirlos)."""
+    if _nomina_despacho(usuario["empresa_id"]):
+        persona = _persona_por_numero(usuario["empresa_id"], numero)
+        return {"empleado": {"numero": numero, "nombre": persona.get("nombre_completo"), "rfc": persona.get("rfc"),
+                             "curp": persona.get("curp"), "nss": persona.get("nss"),
+                             "fecha_ingreso": persona.get("fecha_ingreso_ajustada")},
+                "recibos": _recibos_despacho_de(usuario["empresa_id"], persona)[0], "despacho": True}
     config = _config_nomina_rh(usuario)
     try:
         emp, recibos = microsip_nomina.listar_recibos(config, numero)
@@ -15987,6 +16100,12 @@ def api_rh_recibos_empleado(numero: str, usuario: dict = Depends(requiere_datos_
 def api_rh_recibo_empleado(numero: str, pago_id: int, formato: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
     if formato not in ("pdf", "xml"):
         raise HTTPException(status_code=404, detail="Formato no válido.")
+    if _nomina_despacho(usuario["empresa_id"]):
+        persona = _persona_por_numero(usuario["empresa_id"], numero)
+        if pago_id not in {x["pago_id"] for x in _recibos_despacho_de(usuario["empresa_id"], persona)[0]}:
+            raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+        r = _recibo_despacho_respuesta(usuario["empresa_id"], pago_id)
+        return _respuesta_recibo_pdf(r) if formato == "pdf" else _respuesta_recibo_xml(r, pago_id)
     config = _config_nomina_rh(usuario)
     try:
         r = microsip_nomina.obtener_recibo(config, numero, pago_id)
@@ -15995,6 +16114,344 @@ def api_rh_recibo_empleado(numero: str, pago_id: int, formato: str, usuario: dic
     if not r:
         raise HTTPException(status_code=404, detail="Recibo no encontrado.")
     return _respuesta_recibo_pdf(r) if formato == "pdf" else _respuesta_recibo_xml(r, pago_id)
+
+
+# ---------- Nómina por despacho (dic 2026, Mark Inc) ----------
+# David quitó el módulo de nómina de Microsip: la nómina la lleva el despacho contable. Lo de RH queda
+# solo en la app: 1) los datos del personal se copian UNA vez de Microsip (solo lectura) y luego RH los
+# edita aquí; 2) cada quincena RH sube los recibos timbrados del despacho (XML/PDF o un .zip) y se ligan
+# por RFC; 3) el neto depositado sale del XML y RH también lo puede capturar a mano.
+import io
+import zipfile
+
+_MAX_SUBIDA_RECIBOS = 80 * 1024 * 1024
+_MAX_ZIP_DESCOMPRIMIDO = 300 * 1024 * 1024
+
+
+def _rh_mark(usuario):
+    if not _nomina_microsip_aplica(usuario["empresa_id"]):
+        raise HTTPException(status_code=400, detail="Esta empresa lleva RH sin Microsip.")
+    return usuario["empresa_id"]
+
+
+def _num_norm(n):
+    n = re.sub(r"\s+", "", str(n or ""))
+    return (n.lstrip("0") or n) if n.isdigit() else n.upper()
+
+
+def _persona_por_numero(empresa_id, numero):
+    buscado = _num_norm(numero)
+    for p in db.personal_despacho(empresa_id):
+        if _num_norm(p["numero_empleado"]) == buscado:
+            persona = db.obtener_usuario_por_id(empresa_id, p["id"]) or {}
+            return {**persona, "id": p["id"]}
+    raise HTTPException(status_code=404, detail="No encontré a nadie con ese No. de empleado.")
+
+
+class ImportarMicrosipIn(BaseModel):
+    probar: bool = True
+    sobrescribir: bool = False
+
+
+@app.post("/api/rh/despacho/importar-microsip")
+def api_importar_datos_microsip(payload: ImportarMicrosipIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Copia UNA vez a la ficha de cada persona (por No. de empleado) lo que tiene en Microsip: RFC, CURP, NSS,
+    fecha de ingreso, puesto, departamento y salario diario. Solo LEE Microsip. Sin «sobrescribir» solo llena
+    lo que está vacío en la app. probar=true solo dice qué cambiaría."""
+    eid = _rh_mark(usuario)
+    _requiere_microsip_disponible()
+    config = db.obtener_config_microsip(eid)
+    if not config or not config.get("microsip_host"):
+        raise HTTPException(status_code=400, detail="Microsip no está configurado: ya no hay de dónde copiar los datos.")
+    try:
+        empleados = microsip_nomina.listar_empleados_completo(config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo consultar Microsip: {e}")
+    personas = {}
+    for p in db.personal_despacho(eid):
+        personas.setdefault(_num_norm(p["numero_empleado"]), p)
+    completos = {}
+    for p in personas.values():
+        u = db.obtener_usuario_por_id(eid, p["id"]) or {}
+        completos[p["id"]] = u
+    actualizados, sin_cambios, sin_usuario, vistos = [], 0, [], set()
+    for e in empleados:
+        n = _num_norm(e["numero"])
+        p = personas.get(n)
+        if not p:
+            if e["activo"]:
+                sin_usuario.append({"numero": e["numero"], "nombre": e["nombre"], "puesto": e["puesto"]})
+            continue
+        vistos.add(n)
+        u = completos.get(p["id"], {})
+        nuevos = {"rfc": e["rfc"], "curp": e["curp"], "nss": e["nss"], "puesto": e["puesto"] or None,
+                  "departamento": e["departamento"] or None, "fecha_ingreso_ajustada": e["fecha_ingreso"],
+                  "salario_diario": e["salario_diario"], "apellido_paterno": e["apellido_paterno"] or None,
+                  "apellido_materno": e["apellido_materno"] or None, "nombres": e["nombres"] or None}
+        if e["salario_diario"]:
+            nuevos["sueldo_quincenal"] = round(e["salario_diario"] * 15, 2)
+        cambios = {}
+        for k, v in nuevos.items():
+            if v in (None, ""):
+                continue
+            actual = u.get(k)
+            if k in ("salario_diario", "sueldo_quincenal") and actual is not None:
+                actual = round(float(actual), 2)
+            vacio = actual in (None, "")
+            if (vacio or payload.sobrescribir) and str(actual if actual is not None else "") != str(v):
+                if not vacio and k == "sueldo_quincenal":
+                    continue   # el sueldo de alta lo puso RH: no se pisa
+                cambios[k] = v
+        if cambios:
+            actualizados.append({"usuario_id": p["id"], "numero": p["numero_empleado"], "nombre": p["nombre_completo"],
+                                 "campos": sorted(cambios)})
+            if not payload.probar:
+                db.actualizar_datos_rh(eid, p["id"], cambios, de_microsip=True)
+        else:
+            sin_cambios += 1
+            if not payload.probar:
+                db.actualizar_datos_rh(eid, p["id"], {}, de_microsip=True)
+    sin_microsip = [{"usuario_id": p["id"], "numero": p["numero_empleado"], "nombre": p["nombre_completo"]}
+                    for n, p in personas.items() if n not in vistos and p.get("activo")]
+    return {"probar": payload.probar, "en_microsip": len(empleados), "actualizados": actualizados,
+            "sin_cambios": sin_cambios, "en_microsip_sin_usuario": sin_usuario, "en_app_sin_microsip": sin_microsip}
+
+
+class DatosRHIn(BaseModel):
+    rfc: Optional[str] = Field(default=None, max_length=13)
+    curp: Optional[str] = Field(default=None, max_length=18)
+    nss: Optional[str] = Field(default=None, max_length=20)
+    puesto: Optional[str] = Field(default=None, max_length=120)
+    departamento: Optional[str] = Field(default=None, max_length=120)
+    fecha_ingreso: Optional[str] = None
+    fecha_nacimiento: Optional[str] = None
+    salario_diario: Optional[float] = Field(default=None, ge=0, le=100_000)
+    sueldo_quincenal: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+
+
+@app.put("/api/rh/empleado-datos/{usuario_id}")
+def api_editar_datos_rh(usuario_id: int, payload: DatosRHIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH edita los datos del personal que antes venían de Microsip."""
+    eid = _rh_mark(usuario)
+    if not db.obtener_usuario_por_id(eid, usuario_id):
+        raise HTTPException(status_code=404, detail="Persona no encontrada.")
+    cambios = {}
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if isinstance(v, str):
+            v = v.strip() or None
+        if k in ("rfc", "curp") and v:
+            v = v.upper().replace(" ", "")
+            if k == "rfc" and not re.fullmatch(r"[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}", v):
+                raise HTTPException(status_code=400, detail="El RFC no tiene el formato correcto (13 caracteres con homoclave).")
+            if k == "curp" and len(v) != 18:
+                raise HTTPException(status_code=400, detail="La CURP debe tener 18 caracteres.")
+        if k in ("fecha_ingreso", "fecha_nacimiento") and v:
+            try:
+                v = date.fromisoformat(v[:10]).isoformat()
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Fecha inválida.")
+        cambios["fecha_ingreso_ajustada" if k == "fecha_ingreso" else k] = v
+    db.actualizar_datos_rh(eid, usuario_id, cambios)
+    return {"ok": True}
+
+
+def _juntar_archivos(nombre, data, xmls, pdfs, avisos, tam):
+    ext = os.path.splitext(nombre.lower())[1]
+    if ext == ".zip":
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile:
+            avisos.append(f"{nombre}: no es un .zip válido.")
+            return
+        with z:
+            for info in z.infolist():
+                if info.is_dir() or "__MACOSX" in info.filename:
+                    continue
+                tam[0] += info.file_size
+                if tam[0] > _MAX_ZIP_DESCOMPRIMIDO:
+                    raise HTTPException(status_code=400, detail="El .zip es demasiado grande al descomprimirlo (máx. 300 MB).")
+                interno = os.path.basename(info.filename)
+                if os.path.splitext(interno.lower())[1] in (".xml", ".pdf"):
+                    _juntar_archivos(interno, z.read(info), xmls, pdfs, avisos, tam)
+        return
+    if ext == ".xml":
+        xmls.append((nombre, data))
+    elif ext == ".pdf":
+        pdfs.append((nombre, data))
+    else:
+        avisos.append(f"{nombre}: solo se aceptan .xml, .pdf o .zip.")
+
+
+def _texto_xml(data):
+    for enc in ("utf-8-sig", "latin-1"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", "ignore")
+
+
+def _uuids_de_pdf(data):
+    try:
+        from pypdf import PdfReader
+        texto = " ".join((pg.extract_text() or "") for pg in PdfReader(io.BytesIO(data)).pages[:3])
+    except Exception:
+        return []
+    return [u.lower() for u in re.findall(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", texto)]
+
+
+@app.post("/api/rh/recibos-despacho")
+async def api_subir_recibos_despacho(archivos: List[UploadFile] = File(...), usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH sube los recibos timbrados que mandó el despacho (varios .xml/.pdf o un .zip). Cada XML se liga a la
+    persona por su RFC (o su No. de empleado); el PDF se pega a su XML por nombre de archivo, por UUID o por RFC."""
+    eid = _rh_mark(usuario)
+    xmls, pdfs, avisos, total, tam = [], [], [], 0, [0]
+    for a in archivos:
+        data = await a.read()
+        total += len(data)
+        if total > _MAX_SUBIDA_RECIBOS:
+            raise HTTPException(status_code=400, detail="Son demasiados archivos (máx. 80 MB por subida). Súbelos en partes.")
+        _juntar_archivos(os.path.basename(a.filename or "archivo"), data, xmls, pdfs, avisos, tam)
+    if not xmls and not pdfs:
+        raise HTTPException(status_code=400, detail="No venía ningún .xml ni .pdf.")
+    personas = db.personas_para_recibos(eid)
+    por_rfc = {p["rfc"]: p for p in personas if p["rfc"]}
+    por_num = {_num_norm(p["numero_empleado"]): p for p in personas if str(p.get("numero_empleado") or "").strip()}
+    nuevos, repetidos, sin_persona, por_stem, por_uuid, por_rfc_lote = [], 0, [], {}, {}, {}
+    for nombre, data in xmls:
+        txt = _texto_xml(data)
+        if "Nomina" not in txt:
+            avisos.append(f"{nombre}: no es un recibo de nómina (CFDI con complemento de nómina).")
+            continue
+        try:
+            d = microsip_nomina.datos_de_xml(txt)
+        except Exception:
+            avisos.append(f"{nombre}: el XML no se pudo leer.")
+            continue
+        if not d.get("uuid"):
+            avisos.append(f"{nombre}: no está timbrado (no trae UUID).")
+            continue
+        rfc = (d.get("rfc") or "").upper().strip()
+        p = por_rfc.get(rfc) or por_num.get(_num_norm(d.get("numero_empleado")))
+        reg = {"usuario_id": p["id"] if p else None,
+               "numero_empleado": str(p["numero_empleado"]).strip() if p and p.get("numero_empleado") else (d.get("numero_empleado") or None),
+               "rfc": rfc or None, "nombre": d.get("receptor_nombre") or (p or {}).get("nombre_completo"),
+               "uuid": d["uuid"].lower(), "tipo": d.get("tipo") or "Ordinaria",
+               "periodo_inicio": (d.get("periodo_inicio") or "")[:10] or None, "periodo_fin": (d.get("periodo_fin") or "")[:10] or None,
+               "fecha_pago": (d.get("fecha_pago") or "")[:10] or None, "neto": d.get("neto") or 0, "xml": txt,
+               "nombre_archivo": nombre}
+        rid, es_nuevo = db.guardar_recibo_despacho(eid, reg, usuario["id"])
+        if es_nuevo:
+            nuevos.append(rid)
+        else:
+            repetidos += 1
+        if not p:
+            sin_persona.append({"archivo": nombre, "rfc": rfc, "nombre": reg["nombre"], "numero": d.get("numero_empleado")})
+        por_stem[os.path.splitext(nombre)[0].lower()] = rid
+        por_uuid[reg["uuid"]] = rid
+        por_rfc_lote.setdefault(rfc, []).append(rid)
+    pdfs_pegados, pdfs_sueltos = 0, []
+    if pdfs:
+        existentes = None
+        for nombre, data in pdfs:
+            stem = os.path.splitext(nombre)[0].lower()
+            rid = por_stem.get(stem)
+            if not rid:
+                rid = next((r for u, r in por_uuid.items() if u in stem), None)
+            if not rid:
+                for u in _uuids_de_pdf(data):
+                    rid = por_uuid.get(u)
+                    if not rid:
+                        if existentes is None:
+                            existentes = {(x.get("uuid") or ""): x["id"] for x in db.listar_recibos_despacho(eid) if x.get("uuid")}
+                        rid = existentes.get(u)
+                    if rid:
+                        break
+            if not rid:
+                candidatos = [r for rfc, ids in por_rfc_lote.items() if rfc and rfc.lower() in stem and len(ids) == 1 for r in ids]
+                rid = candidatos[0] if len(candidatos) == 1 else None
+            if rid:
+                db.poner_pdf_recibo_despacho(eid, rid, data, nombre)
+                pdfs_pegados += 1
+            else:
+                pdfs_sueltos.append(nombre)
+    return {"xml_leidos": len(xmls), "nuevos": len(nuevos), "repetidos": repetidos, "sin_persona": sin_persona,
+            "pdfs_pegados": pdfs_pegados, "pdfs_sin_recibo": pdfs_sueltos, "avisos": avisos}
+
+
+@app.get("/api/rh/recibos-despacho/periodos")
+def api_periodos_recibos_despacho(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    return {"periodos": db.periodos_recibos_despacho(_rh_mark(usuario)),
+            "despacho": _nomina_despacho(usuario["empresa_id"])}
+
+
+@app.get("/api/rh/recibos-despacho")
+def api_listar_recibos_despacho(inicio: Optional[str] = None, fin: Optional[str] = None, sin_persona: bool = False,
+                                usuario: dict = Depends(requiere_datos_empleado_rh)):
+    eid = _rh_mark(usuario)
+    return {"recibos": db.listar_recibos_despacho(eid, inicio=inicio, fin=fin, sin_persona=sin_persona),
+            "personas": [{"id": p["id"], "nombre": p["nombre_completo"], "numero": p["numero_empleado"], "rfc": p["rfc"]}
+                         for p in db.personas_para_recibos(eid) if p.get("activo")]}
+
+
+@app.get("/api/rh/recibos-despacho/{recibo_id}/{formato}")
+def api_ver_recibo_despacho(recibo_id: int, formato: str, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    if formato not in ("pdf", "xml"):
+        raise HTTPException(status_code=404, detail="Formato no válido.")
+    r = _recibo_despacho_respuesta(_rh_mark(usuario), recibo_id)
+    return _respuesta_recibo_pdf(r) if formato == "pdf" else _respuesta_recibo_xml(r, recibo_id)
+
+
+@app.delete("/api/rh/recibos-despacho/{recibo_id}")
+def api_borrar_recibo_despacho(recibo_id: int, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Por si se subió uno equivocado o el despacho lo canceló."""
+    if not db.eliminar_recibo_despacho(_rh_mark(usuario), recibo_id):
+        raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+    return {"ok": True}
+
+
+class LigarReciboIn(BaseModel):
+    usuario_id: int
+
+
+@app.put("/api/rh/recibos-despacho/{recibo_id}/persona")
+def api_ligar_recibo_despacho(recibo_id: int, payload: LigarReciboIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Recibo que no se pudo ligar por RFC: RH le dice de quién es."""
+    eid = _rh_mark(usuario)
+    if not db.obtener_usuario_por_id(eid, payload.usuario_id):
+        raise HTTPException(status_code=404, detail="Persona no encontrada.")
+    if not db.ligar_recibo_despacho(eid, recibo_id, payload.usuario_id):
+        raise HTTPException(status_code=404, detail="Recibo no encontrado.")
+    return {"ok": True}
+
+
+class NetoNominaIn(BaseModel):
+    inicio: str
+    fin: str
+    numero: str
+    neto: Optional[float] = Field(default=None, ge=0, le=10_000_000)
+    nota: Optional[str] = Field(default=None, max_length=200)
+
+
+@app.put("/api/rh/efectivo/neto-nomina")
+def api_neto_nomina_manual(payload: NetoNominaIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """RH captura (o quita, con neto vacío) el neto de nómina depositado de una persona en esa quincena.
+    El capturado a mano manda sobre el del XML del despacho."""
+    eid = _rh_mark(usuario)
+    if not _nomina_despacho(eid):
+        raise HTTPException(status_code=400, detail="El neto de nómina sale de Microsip mientras no se active «Nómina por despacho».")
+    try:
+        inicio, fin = date.fromisoformat(payload.inicio[:10]), date.fromisoformat(payload.fin[:10])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fechas inválidas.")
+    persona = None
+    try:
+        persona = _persona_por_numero(eid, payload.numero)
+    except HTTPException:
+        pass
+    db.poner_neto_manual_despacho(eid, str(payload.numero).strip(), inicio.isoformat(), fin.isoformat(), payload.neto,
+                                  usuario["id"], (persona or {}).get("id"), _limpio(payload.nota))
+    return {"ok": True}
 
 
 # ---------- RH (solo Mark Inc): pago en efectivo quincenal, caja de ahorro y préstamos (dic 2026) ----------
@@ -16009,6 +16466,8 @@ def _rh_efectivo(usuario):
 
 def _empleados_ms_seguro(empresa_id):
     """Empleados de Microsip para nombres/puestos; si Microsip no responde se sigue con lo guardado."""
+    if _nomina_despacho(empresa_id):
+        return _empleados_app_rh(empresa_id)["empleados"], None
     try:
         config = db.obtener_config_microsip(empresa_id)
         if MICROSIP_DISPONIBLE and config and config.get("microsip_host"):
@@ -16031,7 +16490,12 @@ def _valor(v, nombre):
 def _agregar_nomina_quincena(empresa_id, datos):
     """Recibo único (dic 2026): a cada renglón le pone el neto de nómina depositado de esa quincena (Microsip)."""
     q = datos["quincena"]
+    manuales = set()
     try:
+      if _nomina_despacho(empresa_id):
+        netos, manuales = db.netos_despacho(empresa_id, q["inicio"], q["fin"])
+        datos["despacho"] = True
+      else:
         config = db.obtener_config_microsip(empresa_id)
         netos = microsip_nomina.netos_quincena(config, date.fromisoformat(q["inicio"]), date.fromisoformat(q["fin"])) \
             if MICROSIP_DISPONIBLE and config and config.get("microsip_host") else {}
@@ -16050,6 +16514,7 @@ def _agregar_nomina_quincena(empresa_id, datos):
     for f in datos["filas"]:
         num = str(f["numero"]).strip()
         f["nomina"] = netos.get(num)
+        f["nomina_manual"] = num in manuales
         desde = sin_nomina.get(num, "-")
         f["sin_nomina"] = f["nomina"] is None and num in sin_nomina and (desde is None or q["inicio"] < str(desde))
         if not f.get("puesto") and num in altas:
@@ -16467,7 +16932,7 @@ def _estado_alta(a):
         "sueldo": a.get("sueldo_quincenal") is not None,
         "biometrico": bool(a.get("en_checadores")),
         "cuenta": bool(a.get("cuenta_ligada_en") or (a.get("acceso_app") and not str(a.get("username") or "").startswith("emp"))),
-        "microsip": bool(a.get("microsip_subido_en")),
+        "microsip": bool(a.get("microsip_subido_en")) or bool(a.get("_despacho")),
     }
     a["pasos"] = pasos
     a["pendiente_sistemas"] = not (pasos["cuenta"] and pasos["microsip"])
@@ -16712,6 +17177,8 @@ def api_alta_microsip(usuario_id: int, payload: MicrosipAltaIn, usuario: dict = 
     probar=true lo hace y lo deshace, para ver si Microsip lo acepta sin guardar nada."""
     import microsip_altas
     eid = usuario["empresa_id"]
+    if _nomina_despacho(eid):
+        raise HTTPException(status_code=400, detail="Ya no se usa Microsip Nómina: el alta se queda en la app (el despacho la lleva).")
     a = db.obtener_alta_rh(eid, usuario_id)
     if not a:
         raise HTTPException(status_code=404, detail="No encontré a esa persona.")

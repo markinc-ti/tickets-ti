@@ -2830,6 +2830,37 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         ALTER TABLE users ADD COLUMN IF NOT EXISTS nomina_desde DATE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS apellido_paterno TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS apellido_materno TEXT;
+        -- Nómina por despacho (dic 2026, Mark Inc): ya no se usa Microsip Nómina; los datos del personal
+        -- viven aquí (copiados una vez de Microsip) y RH sube los recibos timbrados que manda el despacho.
+        ALTER TABLE empresas ADD COLUMN IF NOT EXISTS nomina_despacho BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS salario_diario NUMERIC(12,2);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS datos_microsip_en TIMESTAMP;
+        CREATE TABLE IF NOT EXISTS nomina_recibos_despacho (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL,
+            usuario_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            numero_empleado TEXT,
+            rfc TEXT,
+            nombre TEXT,
+            uuid TEXT,
+            tipo TEXT,
+            periodo_inicio DATE,
+            periodo_fin DATE,
+            fecha_pago DATE,
+            neto NUMERIC(12,2),
+            xml TEXT,
+            pdf BYTEA,
+            nombre_archivo TEXT,
+            nombre_pdf TEXT,
+            origen TEXT NOT NULL DEFAULT 'xml',
+            nota TEXT,
+            subido_por INTEGER,
+            subido_en TIMESTAMP DEFAULT NOW()
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_recibo_despacho_uuid ON nomina_recibos_despacho(empresa_id, uuid) WHERE uuid IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_recibo_despacho_manual ON nomina_recibos_despacho(empresa_id, numero_empleado, periodo_inicio)
+            WHERE origen = 'manual';
+        CREATE INDEX IF NOT EXISTS ix_recibo_despacho_periodo ON nomina_recibos_despacho(empresa_id, periodo_inicio);
         ALTER TABLE users ADD COLUMN IF NOT EXISTS nombres TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS alta_rh_en TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS alta_rh_por INTEGER;
@@ -3333,7 +3364,7 @@ def listar_empresas():
     columnas_modulos = ", ".join(MODULOS_EMPRESA.keys())
     cur.execute(f"""SELECT id, nombre, logo_base64, activo, creado_en, datos_pago_cotizacion, {columnas_modulos},
                            modulo_bienvenida, bienvenida_nombre, bienvenida_texto,
-                           rh_sin_microsip, bienvenida_obligatoria, app_movil FROM empresas ORDER BY nombre""")
+                           rh_sin_microsip, bienvenida_obligatoria, nomina_despacho, app_movil FROM empresas ORDER BY nombre""")
     rows = [dict(r) for r in cur.fetchall()]
     cur.close(); conn.close()
     for r in rows:
@@ -4291,7 +4322,9 @@ def obtener_usuario_por_id(empresa_id, usuario_id):
     cur.execute(
         """SELECT u.id, u.username, u.nombre_completo, u.rol, u.puesto, u.numero_empleado, u.sucursal_id,
                   u.telefono_whatsapp,
-                  u.fecha_ingreso_ajustada, u.notas_ajuste_antiguedad, u.vacaciones_tomadas_previas
+                  u.fecha_ingreso_ajustada, u.notas_ajuste_antiguedad, u.vacaciones_tomadas_previas,
+                  u.rfc, u.curp, u.nss, u.departamento, u.fecha_nacimiento, u.apellido_paterno, u.apellido_materno,
+                  u.nombres, u.salario_diario::float AS salario_diario, u.sueldo_quincenal::float AS sueldo_quincenal
            FROM users u WHERE u.empresa_id = %s AND u.id = %s""",
         (empresa_id, usuario_id),
     )
@@ -16929,16 +16962,19 @@ def eliminar_vacacion_empleado_prueba(vacacion_id):
 def config_rh_empresa(empresa_id):
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("SELECT rh_sin_microsip, bienvenida_obligatoria FROM empresas WHERE id = %s", (empresa_id,))
+    cur.execute("SELECT rh_sin_microsip, bienvenida_obligatoria, nomina_despacho FROM empresas WHERE id = %s", (empresa_id,))
     r = cur.fetchone()
     cur.close(); conn.close()
     r = dict(r) if r else {}
     return {"rh_sin_microsip": bool(r.get("rh_sin_microsip")),
-            "bienvenida_obligatoria": r.get("bienvenida_obligatoria") is not False}
+            "bienvenida_obligatoria": r.get("bienvenida_obligatoria") is not False,
+            "nomina_despacho": bool(r.get("nomina_despacho")) and not r.get("rh_sin_microsip")}
 
 
-def guardar_config_rh_empresa(empresa_id, rh_sin_microsip=None, bienvenida_obligatoria=None):
+def guardar_config_rh_empresa(empresa_id, rh_sin_microsip=None, bienvenida_obligatoria=None, nomina_despacho=None):
     campos, valores = [], []
+    if nomina_despacho is not None:
+        campos.append("nomina_despacho = %s"); valores.append(bool(nomina_despacho))
     if rh_sin_microsip is not None:
         campos.append("rh_sin_microsip = %s"); valores.append(bool(rh_sin_microsip))
     if bienvenida_obligatoria is not None:
@@ -18121,7 +18157,8 @@ _COLUMNAS_ALTA = _COLUMNAS_PERSONAL + """, u.sueldo_quincenal, u.en_nomina, u.no
        u.apellido_materno, u.nombres, u.alta_rh_en, u.alta_rh_por, u.cuenta_ligada_en, u.cuenta_ligada_por,
        u.microsip_subido_en, u.microsip_subido_por, u.microsip_empleado_id, u.microsip_base,
        (SELECT nombre_completo FROM users x WHERE x.id = u.alta_rh_por) AS alta_rh_por_nombre,
-       (SELECT COUNT(*) FROM rh_checador_gente g WHERE g.usuario_id = u.id AND g.baja_en IS NULL) AS en_checadores"""
+       (SELECT COUNT(*) FROM rh_checador_gente g WHERE g.usuario_id = u.id AND g.baja_en IS NULL) AS en_checadores,
+       (SELECT e.nomina_despacho FROM empresas e WHERE e.id = u.empresa_id) AS _despacho"""
 
 
 def _alta_limpia(r):
@@ -18669,3 +18706,228 @@ def personas_para_vacaciones(empresa_id):
     filas = [dict(r) for r in cur.fetchall()]
     cur.close(); conn.close()
     return filas
+
+
+
+# ---------------- Nómina por despacho (dic 2026, Mark Inc) ----------------
+# Se quitó el módulo de nómina de Microsip: el despacho contable timbra la nómina y RH sube aquí los
+# recibos (XML + PDF). Cada recibo se liga a la persona por RFC (o No. de empleado). RH también puede
+# capturar a mano el neto depositado de una quincena (origen 'manual'): ese manda sobre el del XML.
+
+_COLS_RECIBO_DESP = """r.id, r.usuario_id, r.numero_empleado, r.rfc, r.nombre, r.uuid, r.tipo, r.periodo_inicio, r.periodo_fin,
+       r.fecha_pago, r.neto, r.nombre_archivo, r.nombre_pdf, r.origen, r.nota, r.subido_en,
+       (r.pdf IS NOT NULL) AS tiene_pdf, (r.xml IS NOT NULL) AS tiene_xml,
+       u.nombre_completo AS persona, u.numero_empleado AS persona_numero"""
+
+
+def _recibo_desp(r):
+    d = dict(r)
+    for k in ("periodo_inicio", "periodo_fin", "fecha_pago", "subido_en"):
+        if d.get(k) is not None and not isinstance(d[k], str):
+            d[k] = d[k].isoformat()[:19 if k == "subido_en" else 10]
+    if d.get("neto") is not None:
+        d["neto"] = float(d["neto"])
+    return d
+
+
+def personas_para_recibos(empresa_id):
+    """Personas de la empresa (sin maquila) con su RFC y No. de empleado, para ligar recibos."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, nombre_completo, numero_empleado, UPPER(TRIM(COALESCE(rfc, ''))) AS rfc, activo
+                   FROM users WHERE empresa_id = %s AND COALESCE(maquila, FALSE) = FALSE""", (empresa_id,))
+    rows = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+
+def guardar_recibo_despacho(empresa_id, d, quien_id):
+    """Guarda un recibo timbrado. Regresa (id, nuevo). Si el UUID ya estaba, no lo duplica (pero sí lo
+    vuelve a ligar a la persona por si antes no se encontró)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO nomina_recibos_despacho (empresa_id, usuario_id, numero_empleado, rfc, nombre, uuid, tipo,
+                       periodo_inicio, periodo_fin, fecha_pago, neto, xml, nombre_archivo, origen, subido_por)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'xml',%s)
+                   ON CONFLICT (empresa_id, uuid) WHERE uuid IS NOT NULL DO NOTHING RETURNING id""",
+                (empresa_id, d.get("usuario_id"), d.get("numero_empleado"), d.get("rfc"), d.get("nombre"), d.get("uuid") or None,
+                 d.get("tipo"), d.get("periodo_inicio") or None, d.get("periodo_fin") or None, d.get("fecha_pago") or None,
+                 d.get("neto"), d.get("xml"), d.get("nombre_archivo"), quien_id))
+    r = cur.fetchone()
+    nuevo = bool(r)
+    if r:
+        rid = r["id"]
+    else:
+        cur.execute("SELECT id FROM nomina_recibos_despacho WHERE empresa_id = %s AND uuid = %s", (empresa_id, d.get("uuid")))
+        rid = cur.fetchone()["id"]
+        if d.get("usuario_id"):
+            cur.execute("UPDATE nomina_recibos_despacho SET usuario_id = %s WHERE id = %s AND usuario_id IS NULL", (d["usuario_id"], rid))
+    conn.commit()
+    cur.close(); conn.close()
+    return rid, nuevo
+
+
+def poner_pdf_recibo_despacho(empresa_id, recibo_id, pdf, nombre):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE nomina_recibos_despacho SET pdf = %s, nombre_pdf = %s WHERE empresa_id = %s AND id = %s",
+                (pdf, nombre, empresa_id, recibo_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def listar_recibos_despacho(empresa_id, usuario_id=None, rfc=None, numero=None, inicio=None, fin=None, sin_persona=False):
+    """Recibos (sin el XML/PDF). Con usuario_id: los ligados a esa persona y los que no se ligaron pero
+    traen su RFC o su No. de empleado (si RH le corrigió el RFC después, ya le salen)."""
+    where, vals = ["r.empresa_id = %s"], [empresa_id]
+    if usuario_id is not None:
+        cond, cv = ["r.usuario_id = %s"], [usuario_id]
+        if rfc:
+            cond.append("(r.usuario_id IS NULL AND UPPER(r.rfc) = %s)"); cv.append(str(rfc).strip().upper())
+        if numero:
+            cond.append("(r.usuario_id IS NULL AND r.numero_empleado = %s)"); cv.append(str(numero).strip())
+        where.append("(" + " OR ".join(cond) + ")"); vals += cv
+    if inicio:
+        where.append("r.periodo_inicio >= %s"); vals.append(inicio)
+    if fin:
+        where.append("r.periodo_fin <= %s"); vals.append(fin)
+    if sin_persona:
+        where.append("r.usuario_id IS NULL")
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"""SELECT {_COLS_RECIBO_DESP} FROM nomina_recibos_despacho r LEFT JOIN users u ON u.id = r.usuario_id
+                    WHERE {' AND '.join(where)} ORDER BY r.periodo_inicio DESC NULLS LAST, r.nombre""", vals)
+    rows = [_recibo_desp(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return rows
+
+
+def periodos_recibos_despacho(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT periodo_inicio, periodo_fin, tipo, COUNT(*) AS recibos,
+                          COUNT(*) FILTER (WHERE usuario_id IS NULL) AS sin_persona,
+                          COUNT(*) FILTER (WHERE pdf IS NULL AND origen = 'xml') AS sin_pdf,
+                          COUNT(*) FILTER (WHERE origen = 'manual') AS manuales, SUM(neto) AS total
+                   FROM nomina_recibos_despacho WHERE empresa_id = %s
+                   GROUP BY periodo_inicio, periodo_fin, tipo ORDER BY periodo_inicio DESC NULLS LAST LIMIT 60""", (empresa_id,))
+    rows = []
+    for r in cur.fetchall():
+        d = _recibo_desp(r)
+        d["total"] = float(r["total"] or 0)
+        rows.append(d)
+    cur.close(); conn.close()
+    return rows
+
+
+def obtener_recibo_despacho(empresa_id, recibo_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM nomina_recibos_despacho WHERE empresa_id = %s AND id = %s", (empresa_id, recibo_id))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    if not r:
+        return None
+    d = _recibo_desp(r)
+    if d.get("pdf") is not None:
+        d["pdf"] = bytes(d["pdf"])
+    return d
+
+
+def eliminar_recibo_despacho(empresa_id, recibo_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM nomina_recibos_despacho WHERE empresa_id = %s AND id = %s", (empresa_id, recibo_id))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
+
+
+def ligar_recibo_despacho(empresa_id, recibo_id, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE nomina_recibos_despacho SET usuario_id = %s WHERE empresa_id = %s AND id = %s",
+                (usuario_id, empresa_id, recibo_id))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
+
+
+def poner_neto_manual_despacho(empresa_id, numero, inicio, fin, neto, quien_id, usuario_id=None, nota=None):
+    """Neto de nómina capturado a mano por RH para una quincena. neto=None lo quita."""
+    numero = str(numero).strip()
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("DELETE FROM nomina_recibos_despacho WHERE empresa_id = %s AND numero_empleado = %s AND periodo_inicio = %s AND origen = 'manual'",
+                (empresa_id, numero, inicio))
+    if neto is not None:
+        cur.execute("""INSERT INTO nomina_recibos_despacho (empresa_id, usuario_id, numero_empleado, tipo, periodo_inicio, periodo_fin,
+                           fecha_pago, neto, origen, nota, subido_por)
+                       VALUES (%s,%s,%s,'Ordinaria',%s,%s,%s,%s,'manual',%s,%s)""",
+                    (empresa_id, usuario_id, numero, inicio, fin, fin, round(float(neto), 2), nota, quien_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def netos_despacho(empresa_id, inicio, fin):
+    """{No. de empleado: neto depositado} de la quincena: recibos ordinarios del despacho dentro del periodo;
+    si RH capturó el neto a mano, ese manda."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT COALESCE(NULLIF(TRIM(u.numero_empleado), ''), r.numero_empleado) AS numero, r.neto, r.origen
+                   FROM nomina_recibos_despacho r LEFT JOIN users u ON u.id = r.usuario_id
+                   WHERE r.empresa_id = %s AND r.periodo_inicio >= %s AND r.periodo_fin <= %s
+                     AND COALESCE(r.tipo, 'Ordinaria') <> 'Extraordinaria'""", (empresa_id, inicio, fin))
+    xml, manual = {}, {}
+    for r in cur.fetchall():
+        num = str(r["numero"] or "").strip().lstrip("0") or str(r["numero"] or "").strip()
+        if not num:
+            continue
+        dest = manual if r["origen"] == "manual" else xml
+        dest[num] = round(dest.get(num, 0) + float(r["neto"] or 0), 2)
+    cur.close(); conn.close()
+    xml.update(manual)
+    return xml, set(manual)
+
+
+def personal_despacho(empresa_id):
+    """Personal de la empresa con los datos de RH que ahora viven en la app (sin maquila)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT u.id, u.nombre_completo, u.username, u.numero_empleado, u.puesto, u.departamento, u.rfc, u.curp, u.nss,
+                          u.fecha_ingreso_ajustada AS fecha_ingreso, u.fecha_nacimiento, u.salario_diario, u.sueldo_quincenal,
+                          u.activo, u.acceso_app, u.fecha_baja, u.datos_microsip_en, s.nombre AS sucursal_nombre
+                   FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+                   WHERE u.empresa_id = %s AND COALESCE(u.maquila, FALSE) = FALSE AND COALESCE(TRIM(u.numero_empleado), '') <> ''
+                   ORDER BY u.nombre_completo""", (empresa_id,))
+    rows = []
+    for r in cur.fetchall():
+        d = dict(r)
+        for k in ("salario_diario", "sueldo_quincenal"):
+            if d.get(k) is not None:
+                d[k] = float(d[k])
+        if d.get("datos_microsip_en") is not None and not isinstance(d["datos_microsip_en"], str):
+            d["datos_microsip_en"] = d["datos_microsip_en"].isoformat()[:16]
+        rows.append(d)
+    cur.close(); conn.close()
+    return rows
+
+
+_CAMPOS_DATOS_RH = ("rfc", "curp", "nss", "puesto", "departamento", "fecha_ingreso_ajustada", "fecha_nacimiento",
+                    "salario_diario", "sueldo_quincenal", "apellido_paterno", "apellido_materno", "nombres")
+
+
+def actualizar_datos_rh(empresa_id, usuario_id, cambios: dict, de_microsip=False):
+    cambios = {k: v for k, v in cambios.items() if k in _CAMPOS_DATOS_RH}
+    if not cambios and not de_microsip:
+        return
+    sets = [f"{k} = %s" for k in cambios]
+    if de_microsip:
+        sets.append("datos_microsip_en = NOW()")
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute(f"UPDATE users SET {', '.join(sets)} WHERE empresa_id = %s AND id = %s", (*cambios.values(), empresa_id, usuario_id))
+    conn.commit()
+    cur.close(); conn.close()

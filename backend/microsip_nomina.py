@@ -297,3 +297,28 @@ def puesto_empleado(config, numero):
         return _nombre(r[0]) if r and r[0] else ""
     finally:
         con.close()
+
+
+def listar_empleados_completo(config):
+    """Ficha completa de todos los empleados (solo lectura): para copiar una sola vez los datos de RH
+    a la app cuando se deja de usar Microsip Nómina (dic 2026)."""
+    con = microsip._conectar(config)
+    try:
+        cur = con.cursor()
+        cur.execute("""SELECT e.NUMERO, e.NOMBRES, e.APELLIDO_PATERNO, e.APELLIDO_MATERNO, e.NOMBRE_COMPLETO,
+                              e.RFC, e.CURP, e.REG_IMSS, e.FECHA_INGRESO, e.ESTATUS, e.SALARIO_DIARIO,
+                              p.NOMBRE, d.NOMBRE
+                       FROM EMPLEADOS e
+                       LEFT JOIN PUESTOS_NO p ON p.PUESTO_NO_ID = e.PUESTO_NO_ID
+                       LEFT JOIN DEPTOS_NO d ON d.DEPTO_NO_ID = e.DEPTO_NO_ID""")
+        out = []
+        for (num, noms, ap, am, completo, rfc, curp, imss, ingreso, estatus, sd, puesto, depto) in cur.fetchall():
+            out.append({"numero": num, "nombres": _nombre(noms), "apellido_paterno": _nombre(ap), "apellido_materno": _nombre(am),
+                        "nombre": _nombre(" ".join(x for x in (noms, ap, am) if x)) or _nombre(completo),
+                        "rfc": (_txt(rfc) or "").upper() or None, "curp": (_txt(curp) or "").upper() or None,
+                        "nss": _txt(imss) or None, "fecha_ingreso": _fecha(ingreso), "activo": _txt(estatus) != "B",
+                        "salario_diario": float(sd) if sd is not None else None,
+                        "puesto": _nombre(puesto), "departamento": _nombre(depto)})
+        return out
+    finally:
+        con.close()

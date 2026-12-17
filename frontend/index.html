@@ -1456,7 +1456,7 @@ const GRUPOS_PESTANAS = {
     { titulo: '🙋 Mi espacio', ids: ['tabRHMias', 'tabRHMisHoras', 'tabRHMiAsistencia'] },
     { titulo: '📝 Incidencias y horas', ids: ['tabRHEncargado', 'tabRHTodas', 'tabRHHoras'] },
     { titulo: '⏱️ Asistencia', ids: ['tabRHAsistencia', 'tabRHChecadorApp'] },
-    { titulo: () => (typeof rhSinMicrosip === 'function' && rhSinMicrosip()) ? '👥 Personal y nómina' : '👥 Personal (Microsip)',
+    { titulo: () => (typeof rhSinMicrosip === 'function' && rhSinMicrosip()) ? '👥 Personal y nómina' : ((typeof nominaDespacho === 'function' && nominaDespacho()) ? '👥 Personal' : '👥 Personal (Microsip)'),
       ids: ['tabRHPersonal', 'tabRHNomina', 'tabRHEmpleados', 'tabRHEfectivo', 'tabRHVacaciones', 'tabRHPrueba'] },
     { titulo: '🎓 Capacitación y avisos', ids: ['tabRHCapacitacion', 'tabRHAnuncios', 'tabRHCursos'] },
   ],
@@ -2011,7 +2011,7 @@ async function cargarMiNominaUI() {
       <div style="font-family:'JetBrains Mono',monospace; font-size:10px; color:var(--muted); text-transform:uppercase;">${et}</div>
       <div style="font-weight:700; font-size:13px; letter-spacing:.2px; user-select:all; overflow-wrap:anywhere;">${escapeHtml(v || '—')}</div></div>`;
   cont.innerHTML = `
-    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">🪪 Mis datos (Microsip · empleado ${escapeHtml(String(e.numero))})</label>
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">🪪 Mis datos (${MI_NOMINA.despacho ? '' : 'Microsip · '}empleado ${escapeHtml(String(e.numero || '—'))})</label>
     <div style="display:flex; flex-wrap:wrap; gap:8px; margin:8px 0 16px;">
       ${dato('No. seguridad social', e.nss)}${dato('RFC', e.rfc)}${dato('CURP', e.curp, 190)}
     </div>
@@ -6236,7 +6236,7 @@ async function _vacacionesPorFirmarHtml() {
   if (r.vacaciones_modo !== 'firma') return '';
   window._VAC_LIDER = r.vacaciones || [];
   return `<h3 style="margin:22px 0 6px;">🏖️ Vacaciones por autorizar</h3>
-    <p style="font-size:12px; color:var(--muted); margin-bottom:8px;">Las autorizas con tu firma. Se compara con tus firmas anteriores: firma como siempre lo haces. Al autorizarlas quedan registradas en Microsip.</p>
+    <p style="font-size:12px; color:var(--muted); margin-bottom:8px;">Las autorizas con tu firma. Se compara con tus firmas anteriores: firma como siempre lo haces. Al autorizarlas quedan ${nominaDespacho() ? 'aprobadas' : 'registradas en Microsip'}.</p>
     <table class="users"><thead><tr><th>Persona</th><th>Desde</th><th>Días</th><th>Nota</th><th></th></tr></thead><tbody>
     ${window._VAC_LIDER.map((v, i) => `<tr><td>${escapeHtml(v.usuario_nombre || '')}</td>
       <td>${_fDMY(v.fecha_inicio)}${v.fecha_regreso ? `<div style="font-size:10px; color:var(--muted);">al ${_fDMY(v.fecha_fin)} · regresa ${_fDMY(v.fecha_regreso)}</div>` : ''}</td>
@@ -6275,7 +6275,7 @@ async function _firmarVacacion(id, btn) {
   await conBloqueoDeBoton(btn, async () => {
     try {
       await api(`/api/rh/vacaciones-microsip/${id}/firmar-lider`, { method: 'POST', body: JSON.stringify({ firma_base64: document.getElementById('firma_vac_canvas').toDataURL('image/png') }) });
-      cerrarModal(); mostrarExito('Vacaciones autorizadas y registradas en Microsip');
+      cerrarModal(); mostrarExito(nominaDespacho() ? 'Vacaciones autorizadas' : 'Vacaciones autorizadas y registradas en Microsip');
       if (typeof renderIncidenciasPendientesEncargado === 'function') await renderIncidenciasPendientesEncargado();
     } catch (e) {
       msg.textContent = e.message;
@@ -6390,7 +6390,7 @@ async function renderVacDescontarRH() {
   cont.innerHTML = `${_vacRhTabs()}
     <div class="card" style="max-width:760px;">
       <h3 style="margin:0 0 6px;">➖ Tomar días de las vacaciones de varios</h3>
-      <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Ej. la empresa acordó no trabajar el 26 de diciembre y se toma 1 día de las vacaciones de todos. Se registran como vacaciones aprobadas (y en Microsip). A quien no le alcanzan los días <b>no se le descuenta</b> y te sale en la lista.</p>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Ej. la empresa acordó no trabajar el 26 de diciembre y se toma 1 día de las vacaciones de todos. Se registran como vacaciones aprobadas${nominaDespacho() ? '' : ' (y en Microsip)'}. A quien no le alcanzan los días <b>no se le descuenta</b> y te sale en la lista.</p>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
         <div class="field" style="margin:0;"><label>Día(s)</label><input id="vdd_fechas" placeholder="2026-12-26" value="" style="width:220px;" title="Uno o varios días separados por coma (AAAA-MM-DD)" /></div>
         <div class="field" style="margin:0; flex:1; min-width:220px;"><label>Motivo</label><input id="vdd_motivo" placeholder="ej. Acuerdo de la empresa: no se labora el 26 de diciembre" /></div>
@@ -6415,7 +6415,7 @@ async function _vacDescontar(btn, probar) {
   if (!fechas.length || motivo.length < 3) { res.innerHTML = '<p class="error-msg">Escribe el día y el motivo.</p>'; return; }
   const alcance = _vacRhAlcance('vdd');
   if (alcance.usuario_ids && !alcance.usuario_ids.length) { res.innerHTML = '<p class="error-msg">Elige a las personas.</p>'; return; }
-  if (!probar && !confirm(`¿Descontar ${fechas.length} día(s) de vacaciones? Se registra en Microsip y se les avisa.`)) return;
+  if (!probar && !confirm(`¿Descontar ${fechas.length} día(s) de vacaciones? ${nominaDespacho() ? 'Se registra' : 'Se registra en Microsip'} y se les avisa.`)) return;
   await conBloqueoDeBoton(btn, async () => {
     try {
       const r = await api('/api/rh/vacaciones/descontar', { method: 'POST', body: JSON.stringify({ fechas, motivo, probar, ...alcance }) });
@@ -11095,7 +11095,7 @@ function bloqueIncapacidadHTML(p) {
         <input type="file" id="${p}_incap_doc" accept="image/*,application/pdf" onchange="leerIncapacidadIMSS('${p}', this)" />
         <p id="${p}_incap_msg" style="font-size:11px; color:var(--muted); margin:4px 0 0;">Súbela y los datos se llenan solos; revísalos. Si no se puede leer, escríbelos a mano. También queda como evidencia.</p>
       </div>
-      <p style="font-size:11px; color:var(--muted); margin:0 0 8px;">Los datos deben coincidir con la incapacidad del IMSS. Al aprobarla RH, queda registrada en Microsip Nómina → Incapacidades.</p>
+      <p style="font-size:11px; color:var(--muted); margin:0 0 8px;">Los datos deben coincidir con la incapacidad del IMSS. Al aprobarla RH, queda registrada${nominaDespacho() ? '' : ' en Microsip Nómina → Incapacidades'}.</p>
       <div class="row-2">
         <div class="field"><label>Folio del IMSS</label><input id="${p}_incap_folio" placeholder="Ej. YWT4457" style="text-transform:uppercase;" /></div>
         <div class="field"><label>Días de incapacidad</label><input type="number" id="${p}_incap_dias" min="1" max="365" value="1" /></div>
@@ -12173,6 +12173,7 @@ async function abrirRH() {
   document.getElementById('tabRHHoras').style.display = (esAdmin || esRH) ? 'inline-block' : 'none';
   const sinMicrosip = rhSinMicrosip();
   document.getElementById('tabRHEmpleados').style.display = esRH && !sinMicrosip ? 'inline-block' : 'none';
+  document.getElementById('tabRHEmpleados').textContent = nominaDespacho() ? 'Empleados' : 'Empleados (Microsip)';
   document.getElementById('tabRHEfectivo').style.display = esRH && !sinMicrosip ? 'inline-block' : 'none';
   document.getElementById('tabRHPersonal').style.display = esRH && sinMicrosip ? 'inline-block' : 'none';
   document.getElementById('tabRHNomina').style.display = esRH && sinMicrosip ? 'inline-block' : 'none';
@@ -13937,7 +13938,7 @@ async function renderVacacionesAjusteRH() {
     </table>` : '';
   const tablaMs = !rhSinMicrosip() && (listaMs.length || VACACIONES_AJUSTE_FILTRO === 'pendiente') ? `
     <h3 style="margin:14px 0 6px;">🏖️ Pedidas desde la app → Microsip</h3>
-    <p style="font-size:12px; color:var(--muted); margin-bottom:8px;">Al aprobarlas se descuentan de los días que le asignaste (📋 Días por empleado) y se registran en Microsip (Nómina → vacaciones). Si Microsip no las acepta, se quedan pendientes con el motivo.</p>
+    <p style="font-size:12px; color:var(--muted); margin-bottom:8px;">Al aprobarlas se descuentan de los días que le asignaste (📋 Días por empleado) ${nominaDespacho() ? 'y quedan aprobadas en la app.' : 'y se registran en Microsip (Nómina → vacaciones). Si Microsip no las acepta, se quedan pendientes con el motivo.'}</p>
     <table class="users">
       <thead><tr><th>Persona</th><th>No. emp.</th><th>Desde</th><th>Días</th><th>Nota</th><th>Estado</th><th></th></tr></thead>
       <tbody>
@@ -14060,7 +14061,7 @@ async function resolverVacacionMicrosipUI(id, estado, btn) {
   await conBloqueoDeBoton(btn, async () => {
     try {
       await api(`/api/rh/vacaciones-microsip/${id}/resolver`, { method: 'POST', body: JSON.stringify({ estado, respuesta_admin: respuesta || null }) });
-      mostrarExito(estado === 'aprobada' ? 'Vacaciones aprobadas y registradas en Microsip' : 'Vacaciones rechazadas');
+      mostrarExito(estado === 'aprobada' ? (nominaDespacho() ? 'Vacaciones aprobadas' : 'Vacaciones aprobadas y registradas en Microsip') : 'Vacaciones rechazadas');
     } catch (e) { alert(e.message); }
     await renderVacacionesAjusteRH();
   });
@@ -14277,7 +14278,7 @@ function abrirAceptarIncidenciaEncargado(incidenciaId) {
       ${i.foto_base64 ? `<img src="${i.foto_base64}" style="max-width:100%; border-radius:4px; margin-bottom:14px;" />` : ''}
       <p style="font-size:12px; color:var(--muted); margin-bottom:10px;">
         ${i.tipo === 'incapacidad'
-          ? 'Revisa que la foto y los datos coincidan con la incapacidad del IMSS. Al firmar, pasa a Recursos Humanos, que la aprueba y la registra en Microsip Nómina.'
+          ? 'Revisa que la foto y los datos coincidan con la incapacidad del IMSS. Al firmar, pasa a Recursos Humanos, que la aprueba' + (nominaDespacho() ? '.' : ' y la registra en Microsip Nómina.')
           : 'Tu decisión es final -- una vez que aceptes o rechaces, Recursos Humanos solo la ve como información (ya no la vuelve a aprobar).'}
       </p>
       <div id="encargadoAceptarBloque">
@@ -14705,7 +14706,7 @@ async function abrirDetalleIncidenciaRH(id) {
         <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Resolver</label>
         <div class="field"><label>Comentario (opcional)</label><textarea id="rh_respuesta"></textarea></div>
         <div style="display:flex; gap:8px;">
-          <button class="primary" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'aprobada', this)">${i.tipo === 'incapacidad' ? '✅ Aprobar y registrar en Microsip' : '✅ Aprobar'}</button>
+          <button class="primary" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'aprobada', this)">${i.tipo === 'incapacidad' && !nominaDespacho() ? '✅ Aprobar y registrar en Microsip' : '✅ Aprobar'}</button>
           <button class="danger" style="flex:1;" onclick="resolverIncidenciaRHUI(${i.id}, 'rechazada', this)">❌ Rechazar</button>
         </div>
         ${!['dia_libre_sin_goce', 'incapacidad'].includes(i.tipo) ? `
@@ -15062,7 +15063,7 @@ let EMP_MS = { datos: null, filtro: '', depto: '', bajas: false };
 
 async function renderEmpleadosRH() {
   const cont = document.getElementById('rhContenido');
-  cont.innerHTML = '<p style="color:var(--muted);">Consultando Microsip…</p>';
+  cont.innerHTML = `<p style="color:var(--muted);">${nominaDespacho() ? 'Cargando…' : 'Consultando Microsip…'}</p>`;
   try { EMP_MS.datos = await api('/api/rh/empleados-microsip'); }
   catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
   pintarEmpleadosRH();
@@ -15091,14 +15092,20 @@ function pintarEmpleadosRH() {
       <label style="font-size:12px; display:flex; gap:4px; align-items:center; white-space:nowrap;"><input type="checkbox" ${EMP_MS.bajas ? 'checked' : ''} onchange="EMP_MS.bajas=this.checked; pintarEmpleadosRH();" /> Ver bajas</label>
       <button class="secondary" onclick="descargarEmpleadosMicrosipExcel()">📥 Descargar Excel</button>
     </div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+      <button class="secondary" title="Copia una sola vez a la ficha de cada persona su RFC, CURP, NSS, ingreso, puesto, departamento y salario de Microsip (solo lee Microsip)" onclick="abrirImportarMicrosipRH()">📥 Copiar datos de Microsip a la app</button>
+      <button class="${d.despacho ? 'primary' : 'secondary'}" onclick="abrirRecibosDespachoRH()">🧾 Recibos del despacho</button>
+    </div>
     <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; font-size:12px;">
       <span style="color:var(--muted);">🖨️ Imprimir recibos en Mi cuenta (${d.empleados.filter(e => e.activo && e.imprime_recibos).length} habilitados):</span>
       <button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="permisoImpresionMasivo(true)">Habilitar a los ${lista.length} de la lista</button>
       <button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="permisoImpresionMasivo(false)">Quitar a los ${lista.length} de la lista</button>
     </div>
     <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
-      ${activos} empleado(s) activos en Microsip. El <b>puesto</b> y el <b>departamento</b> son los de la ficha de cada empleado en Microsip
-      (para cambiarlos, se cambian allá). La cuenta de la app se liga por el No. de empleado (Administrar → Usuarios).
+      ${d.despacho ? `${activos} empleado(s) activos. Los datos de cada persona (RFC, CURP, NSS, puesto, departamento, ingreso, salario) viven en la app: se cambian con ✏️.
+      Los recibos son los timbrados que manda el despacho (🧾 Recibos del despacho).`
+      : `${activos} empleado(s) activos en Microsip. El <b>puesto</b> y el <b>departamento</b> son los de la ficha de cada empleado en Microsip
+      (para cambiarlos, se cambian allá). La cuenta de la app se liga por el No. de empleado (Administrar → Usuarios).`}
     </p>
     <div style="overflow-x:auto;">
     <table class="users">
@@ -15115,6 +15122,7 @@ function pintarEmpleadosRH() {
             <td style="text-align:center;"><input type="checkbox" title="Puede imprimir sus recibos en Mi cuenta" ${e.imprime_recibos ? 'checked' : ''} onchange="permisoImpresionEmpleado('${e.numero}', this.checked, this)" /></td>
             <td style="white-space:nowrap;"><button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirRecibosEmpleadoRH('${e.numero}')">🧾 Recibos</button>
             <button class="secondary" style="padding:5px 10px; font-size:11px;" title="Pago en efectivo, caja de ahorro y préstamo" onclick="abrirEfectivoEmpleado('${e.numero}', ${JSON.stringify(e.nombre).replace(/"/g, '&quot;')})">💵</button>
+            ${d.despacho ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" title="Datos de RH" onclick="abrirDatosRH(${e.id})">✏️</button>` : ''}
             ${e.usuario ? `<button class="secondary" style="padding:5px 10px; font-size:11px;" onclick="abrirFichaEmpleadoRH(${e.usuario.id}, '${escapeHtml(e.usuario.nombre || e.nombre).replace(/'/g, "\\'")}')">Ver ficha</button>` : ''}</td>
           </tr>`).join('') || '<tr><td colspan="8" class="empty-col">— nadie con ese filtro —</td></tr>'}
       </tbody>
@@ -15146,10 +15154,176 @@ async function permisoImpresionMasivo(permitido) {
   } catch (err) { alert(err.message); }
 }
 
+// ---------- Nómina por despacho (dic 2026): datos del personal en la app y recibos del despacho ----------
+async function editarNetoNomina(numero, actual) {
+  const q = EFE.datos.quincena;
+  const v = prompt(`Neto de nómina depositado al No. ${numero} en la quincena ${fmtFechaCorta(q.inicio)} – ${fmtFechaCorta(q.fin)}.\n` +
+    'Manda sobre el del XML del despacho. Déjalo vacío para quitar lo capturado a mano.', actual != null ? String(actual) : '');
+  if (v === null) return;
+  const txt = v.replace(/[$,\s]/g, '');
+  if (txt && !(Number(txt) >= 0)) { alert('Escribe una cantidad válida.'); return; }
+  try {
+    await api('/api/rh/efectivo/neto-nomina', { method: 'PUT', body: JSON.stringify({ inicio: q.inicio, fin: q.fin, numero, neto: txt ? Number(txt) : null }) });
+    renderEfectivoRH();
+  } catch (e) { alert(e.message); }
+}
+
+function abrirDatosRH(id) {
+  const e = (EMP_MS.datos.empleados || []).find(x => x.id === id);
+  if (!e) return;
+  const campo = (k, label, tipo = 'text', extra = '') => `<label style="font-size:12px; display:block; margin-top:8px;">${label}
+      <input id="drh_${k}" type="${tipo}" ${extra} value="${escapeHtml(e[k] == null ? '' : String(e[k]))}" style="width:100%;" /></label>`;
+  document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>Datos de RH</h2>
+    <p style="font-size:13px; margin:0;"><b>${escapeHtml(e.nombre)}</b> · No. ${escapeHtml(String(e.numero))}</p>
+    ${e.datos_microsip_en ? `<p style="font-size:11px; color:var(--muted); margin:2px 0 0;">Copiado de Microsip el ${escapeHtml(e.datos_microsip_en.replace('T', ' '))}</p>` : ''}
+    ${campo('rfc', 'RFC', 'text', 'maxlength="13" style="text-transform:uppercase;"')}
+    ${campo('curp', 'CURP', 'text', 'maxlength="18"')}
+    ${campo('nss', 'No. de seguridad social')}
+    ${campo('puesto', 'Puesto')}
+    ${campo('departamento', 'Departamento')}
+    ${campo('fecha_ingreso', 'Fecha de ingreso', 'date')}
+    ${campo('fecha_nacimiento', 'Fecha de nacimiento', 'date')}
+    ${campo('salario_diario', 'Salario diario', 'number', 'step="0.01" min="0"')}
+    ${campo('sueldo_quincenal', 'Sueldo quincenal', 'number', 'step="0.01" min="0"')}
+    <p style="font-size:11px; color:var(--muted);">El RFC es con el que se ligan los recibos del despacho.</p>
+    <button class="primary" style="width:100%; margin-top:6px;" onclick="conBloqueoDeBoton(this, () => guardarDatosRH(${id}))">Guardar</button>
+    <div id="drhError" class="error-msg"></div>`;
+  abrirModal();
+}
+
+async function guardarDatosRH(id) {
+  const val = k => document.getElementById('drh_' + k).value.trim();
+  const num = k => val(k) === '' ? null : Number(val(k));
+  const body = { rfc: val('rfc') || null, curp: val('curp') || null, nss: val('nss') || null, puesto: val('puesto') || null,
+    departamento: val('departamento') || null, fecha_ingreso: val('fecha_ingreso') || null,
+    fecha_nacimiento: val('fecha_nacimiento') || null, salario_diario: num('salario_diario'), sueldo_quincenal: num('sueldo_quincenal') };
+  try {
+    await api(`/api/rh/empleado-datos/${id}`, { method: 'PUT', body: JSON.stringify(body) });
+    cerrarModal(); mostrarExito('Guardado'); renderEmpleadosRH();
+  } catch (e) { document.getElementById('drhError').textContent = e.message; }
+}
+
+function abrirImportarMicrosipRH() {
+  document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>📥 Copiar datos de Microsip a la app</h2>
+    <p style="font-size:12px; color:var(--muted);">Se hace una sola vez, antes de dejar Microsip Nómina. A cada persona de la app (por su No. de empleado)
+      se le copian de Microsip: RFC, CURP, NSS, fecha de ingreso, puesto, departamento y salario diario. <b>Solo se lee Microsip</b>; no se cambia nada allá.
+      Después RH los edita aquí (✏️).</p>
+    <label style="font-size:13px; display:flex; gap:6px; align-items:center;"><input type="checkbox" id="impMsSobre" /> Reemplazar también lo que ya tiene la app (si no, solo llena lo vacío)</label>
+    <div style="display:flex; gap:8px; margin-top:10px;">
+      <button class="secondary" onclick="conBloqueoDeBoton(this, () => correrImportarMicrosip(true))">🔍 Revisar qué cambiaría</button>
+      <button class="primary" onclick="conBloqueoDeBoton(this, () => correrImportarMicrosip(false))">📥 Copiar</button>
+    </div>
+    <div id="impMsRes" style="margin-top:12px;"></div>`;
+  abrirModal();
+}
+
+async function correrImportarMicrosip(probar) {
+  const res = document.getElementById('impMsRes');
+  if (!probar && !confirm('¿Copiar los datos de Microsip a las fichas de la app?')) return;
+  res.innerHTML = '<p style="color:var(--muted);">Consultando Microsip…</p>';
+  let r;
+  try { r = await api('/api/rh/despacho/importar-microsip', { method: 'POST', body: JSON.stringify({ probar, sobrescribir: document.getElementById('impMsSobre').checked }) }); }
+  catch (e) { res.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  const lista = (xs, f) => xs.length ? `<div style="max-height:160px; overflow:auto; font-size:12px; border:1px solid var(--border); border-radius:6px; padding:6px;">${xs.map(f).join('<br>')}</div>` : '<p style="font-size:12px; color:var(--muted);">— ninguno —</p>';
+  res.innerHTML = `
+    <p style="font-size:13px;"><b>${probar ? 'Revisión (no se guardó nada)' : '✔ Copiado'}</b> · ${r.en_microsip} empleados en Microsip ·
+      ${r.actualizados.length} ficha(s) ${probar ? 'cambiarían' : 'actualizadas'} · ${r.sin_cambios} sin cambios</p>
+    ${lista(r.actualizados, x => `<b>${escapeHtml(String(x.numero))}</b> ${escapeHtml(x.nombre || '')}: <span style="color:var(--muted);">${escapeHtml(x.campos.join(', ').replace('fecha_ingreso_ajustada', 'fecha_ingreso'))}</span>`)}
+    <p style="font-size:12px; margin:10px 0 4px;"><b>Activos en Microsip que no están en la app</b> (no se crean; dalos de alta si hace falta):</p>
+    ${lista(r.en_microsip_sin_usuario, x => `${escapeHtml(String(x.numero))} · ${escapeHtml(x.nombre)} <span style="color:var(--muted);">${escapeHtml(x.puesto || '')}</span>`)}
+    <p style="font-size:12px; margin:10px 0 4px;"><b>En la app pero no en Microsip</b> (revisa su No. de empleado):</p>
+    ${lista(r.en_app_sin_microsip, x => `${escapeHtml(String(x.numero))} · ${escapeHtml(x.nombre || '')}`)}`;
+  if (!probar) renderEmpleadosRH();
+}
+
+let RDESP = { periodo: null };
+async function abrirRecibosDespachoRH() {
+  document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🧾 Recibos del despacho</h2>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Sube los recibos timbrados que manda el despacho: varios <b>.xml</b> y <b>.pdf</b> o un <b>.zip</b>.
+      Cada XML se liga a la persona por su <b>RFC</b> (o su No. de empleado) y su PDF por el nombre del archivo o el UUID. Cada quien los ve en Mi cuenta
+      y el neto entra al recibo único de la quincena. Si un recibo ya estaba, no se duplica.</p>
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <input type="file" id="rdespArchivos" multiple accept=".xml,.pdf,.zip" />
+      <button class="primary" onclick="conBloqueoDeBoton(this, subirRecibosDespacho)">⬆️ Subir</button>
+    </div>
+    <div id="rdespRes" style="margin-top:10px;"></div>
+    <div id="rdespLista" style="margin-top:12px;"><p style="color:var(--muted);">Cargando…</p></div>`;
+  abrirModal();
+  pintarPeriodosDespacho();
+}
+
+async function subirRecibosDespacho() {
+  const inp = document.getElementById('rdespArchivos');
+  if (!inp.files.length) { alert('Elige los archivos.'); return; }
+  const fd = new FormData();
+  [...inp.files].forEach(f => fd.append('archivos', f));
+  const res = document.getElementById('rdespRes');
+  res.innerHTML = '<p style="color:var(--muted);">Subiendo…</p>';
+  let r;
+  try {
+    const resp = await fetch(`${API}/api/rh/recibos-despacho`, { method: 'POST', body: fd, headers: headers(false) });
+    r = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(typeof r.detail === 'string' ? r.detail : 'No se pudieron subir los recibos.');
+  } catch (e) { res.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  inp.value = '';
+  res.innerHTML = `<div style="font-size:12px; border:1px solid var(--border); border-radius:6px; padding:8px;">
+    ✔ ${r.nuevos} recibo(s) nuevos · ${r.repetidos} ya estaban · ${r.pdfs_pegados} PDF pegados a su XML
+    ${r.sin_persona.length ? `<div style="color:#c98a00; margin-top:6px;">⚠️ ${r.sin_persona.length} sin persona (nadie tiene ese RFC): ${r.sin_persona.map(x => escapeHtml(`${x.nombre || ''} ${x.rfc || ''}`)).join(' · ')}. Corrige su RFC (✏️) o lígalos abajo.</div>` : ''}
+    ${r.pdfs_sin_recibo.length ? `<div style="color:#c98a00; margin-top:6px;">⚠️ PDF sin su XML: ${r.pdfs_sin_recibo.map(escapeHtml).join(', ')}</div>` : ''}
+    ${r.avisos.length ? `<div style="color:var(--muted); margin-top:6px;">${r.avisos.map(escapeHtml).join('<br>')}</div>` : ''}</div>`;
+  pintarPeriodosDespacho();
+}
+
+async function pintarPeriodosDespacho() {
+  const cont = document.getElementById('rdespLista');
+  if (!cont) return;
+  let d;
+  try { d = await api('/api/rh/recibos-despacho/periodos'); } catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  cont.innerHTML = d.periodos.length ? `<table class="users"><thead><tr><th>Periodo</th><th>Tipo</th><th style="text-align:right;">Recibos</th><th style="text-align:right;">Neto total</th><th></th></tr></thead><tbody>
+    ${d.periodos.map(x => `<tr><td>${fmtFechaCorta(x.periodo_inicio)} – ${fmtFechaCorta(x.periodo_fin)}</td><td style="font-size:12px;">${escapeHtml(x.tipo || '')}</td>
+      <td style="text-align:right;">${x.recibos}${x.manuales ? ` <span style="font-size:11px; color:var(--muted);">(${x.manuales} a mano)</span>` : ''}${x.sin_persona ? ` <span style="font-size:11px; color:var(--urgente);">${x.sin_persona} sin persona</span>` : ''}${x.sin_pdf ? ` <span style="font-size:11px; color:#c98a00;">${x.sin_pdf} sin PDF</span>` : ''}</td>
+      <td style="text-align:right;">${fmtPesos(x.total)}</td>
+      <td><button class="secondary" style="padding:4px 9px; font-size:11px;" onclick="verPeriodoDespacho('${x.periodo_inicio}', '${x.periodo_fin}')">Ver</button></td></tr>`).join('')}
+    </tbody></table><div id="rdespPeriodo" style="margin-top:10px;"></div>` : '<p style="font-size:12px; color:var(--muted);">Todavía no se ha subido ningún recibo.</p>';
+}
+
+async function verPeriodoDespacho(inicio, fin) {
+  const cont = document.getElementById('rdespPeriodo');
+  cont.innerHTML = '<p style="color:var(--muted);">Cargando…</p>';
+  let d;
+  try { d = await api(`/api/rh/recibos-despacho?inicio=${inicio}&fin=${fin}`); } catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  RDESP.personas = d.personas;
+  const opciones = d.personas.map(p => `<option value="${p.id}">${escapeHtml(`${p.numero || ''} · ${p.nombre}`)}</option>`).join('');
+  cont.innerHTML = `<div style="max-height:320px; overflow:auto; border:1px solid var(--border); border-radius:6px;">
+    ${d.recibos.map(r => `<div style="display:flex; gap:6px; align-items:center; padding:6px 8px; border-bottom:1px solid var(--border); font-size:12px;">
+      <div style="flex:1; min-width:0;"><b>${escapeHtml(r.persona || r.nombre || '—')}</b> <span style="color:var(--muted);">${escapeHtml(r.persona_numero || r.numero_empleado || '')} · ${escapeHtml(r.rfc || '')}${r.origen === 'manual' ? ' · capturado a mano' : ''}</span>
+        ${r.usuario_id ? '' : `<div><select onchange="ligarReciboDespacho(${r.id}, this.value, '${inicio}', '${fin}')" style="font-size:11px; width:auto;"><option value="">— ¿de quién es? —</option>${opciones}</select></div>`}</div>
+      <b style="white-space:nowrap;">${fmtPesos(r.neto)}</b>
+      ${r.origen === 'xml' ? `<button class="secondary" style="padding:3px 7px; font-size:11px;" onclick="descargarReciboNomina('/api/rh/recibos-despacho/${r.id}/pdf', 'pdf', this)">PDF</button>
+      <button class="secondary" style="padding:3px 7px; font-size:11px;" onclick="descargarReciboNomina('/api/rh/recibos-despacho/${r.id}/xml', 'xml', this)">XML</button>` : ''}
+      <button class="secondary" style="padding:3px 7px; font-size:11px;" title="Borrar (se subió mal o el despacho lo canceló)" onclick="borrarReciboDespacho(${r.id}, '${inicio}', '${fin}')">🗑️</button>
+    </div>`).join('') || '<p style="padding:8px; font-size:12px; color:var(--muted);">— nada —</p>'}</div>`;
+}
+
+async function ligarReciboDespacho(id, usuarioId, inicio, fin) {
+  if (!usuarioId) return;
+  try { await api(`/api/rh/recibos-despacho/${id}/persona`, { method: 'PUT', body: JSON.stringify({ usuario_id: Number(usuarioId) }) }); verPeriodoDespacho(inicio, fin); pintarPeriodosDespacho(); }
+  catch (e) { alert(e.message); }
+}
+
+async function borrarReciboDespacho(id, inicio, fin) {
+  if (!confirm('¿Borrar este recibo? Ya no le saldrá a la persona.')) return;
+  try { await api(`/api/rh/recibos-despacho/${id}`, { method: 'DELETE' }); pintarPeriodosDespacho(); }
+  catch (e) { alert(e.message); }
+}
+
 // RH: recibos de nómina de cualquier empleado (ver, imprimir, descargar PDF/XML).
 async function abrirRecibosEmpleadoRH(numero) {
   document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button>
-    <h2>Recibos de nómina</h2><div id="rhRecibosCont"><p style="color:var(--muted);">Consultando Microsip…</p></div>`;
+    <h2>Recibos de nómina</h2><div id="rhRecibosCont"><p style="color:var(--muted);">Cargando…</p></div>`;
   abrirModal();
   const cont = document.getElementById('rhRecibosCont');
   let d;
@@ -15165,13 +15339,13 @@ async function abrirRecibosEmpleadoRH(numero) {
         <div style="display:flex; gap:8px; align-items:center; padding:9px 10px; border-bottom:1px solid var(--border); ${r.cancelado ? 'opacity:.55;' : ''}">
           <div style="flex:1; min-width:0;">
             <div style="font-weight:600; font-size:13px;">${_mnFecha(r.periodo_inicio)} al ${_mnFecha(r.periodo_fin)}${r.cancelado ? '<span style="color:var(--urgente); font-size:11px;"> · CANCELADO</span>' : ''}${r.tipo && r.tipo !== 'Normal' ? `<span style="color:var(--muted); font-size:11px;"> · ${escapeHtml(r.tipo)}</span>` : ''}</div>
-            <div style="font-size:11px; color:var(--muted);">Pago ${_mnFecha(r.fecha_pago)} · Percepciones ${_mnDinero(r.percepciones)} · Deducciones ${_mnDinero(r.deducciones)}${r.timbrado ? '' : ' · sin timbrar'}</div>
+            <div style="font-size:11px; color:var(--muted);">Pago ${_mnFecha(r.fecha_pago)}${r.percepciones != null ? ` · Percepciones ${_mnDinero(r.percepciones)} · Deducciones ${_mnDinero(r.deducciones)}` : ''}${r.timbrado ? '' : ' · sin timbrar'}${d.despacho && !r.tiene_pdf ? ' · sin PDF del despacho (se arma del XML)' : ''}</div>
           </div>
           <div style="font-weight:700; white-space:nowrap;">${_mnDinero(r.neto)}</div>
           <button class="secondary" style="padding:6px 10px;" title="Imprimir" onclick="imprimirReciboNomina('${base}/${r.pago_id}/pdf', this)">🖨️</button>
           <button class="secondary" style="padding:6px 10px;" onclick="descargarReciboNomina('${base}/${r.pago_id}/pdf', 'pdf', this)">PDF</button>
           ${r.timbrado ? `<button class="secondary" style="padding:6px 10px;" onclick="descargarReciboNomina('${base}/${r.pago_id}/xml', 'xml', this)">XML</button>` : ''}
-        </div>`).join('') : '<p style="padding:12px; font-size:12px; color:var(--muted);">No tiene recibos en Microsip.</p>'}
+        </div>`).join('') : `<p style="padding:12px; font-size:12px; color:var(--muted);">${d.despacho ? 'Todavía no hay recibos del despacho para esta persona.' : 'No tiene recibos en Microsip.'}</p>`}
     </div>`;
 }
 
@@ -15247,8 +15421,8 @@ function _efHtmlQuincena() {
     </div>
     ${d.aviso ? `<p style="font-size:12px; color:var(--urgente);">${escapeHtml(d.aviso)}</p>` : ''}
     <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
-      <b>Total quincena</b> = nómina depositada (Microsip) + efectivo − ahorro − abono de préstamo. Efectivo a entregar = efectivo − ahorro − abono.
-      ${d.nomina_encontrada ? '' : '<span style="color:#c98a00;">La nómina de esta quincena todavía no está en Microsip.</span>'} ${cerrada ? 'La quincena está cerrada: el ahorro ya se sumó a la caja y los abonos a los préstamos.'
+      <b>Total quincena</b> = nómina depositada (${d.despacho ? 'recibos del despacho' : 'Microsip'}) + efectivo − ahorro − abono de préstamo. Efectivo a entregar = efectivo − ahorro − abono.
+      ${d.nomina_encontrada ? '' : (d.despacho ? '<span style="color:#c98a00;">Todavía no hay recibos del despacho de esta quincena (RH → Empleados → 🧾 Recibos del despacho). También puedes capturar el neto a mano con ✏️ en la columna Nómina.</span>' : '<span style="color:#c98a00;">La nómina de esta quincena todavía no está en Microsip.</span>')} ${cerrada ? 'La quincena está cerrada: el ahorro ya se sumó a la caja y los abonos a los préstamos.'
       : 'Puedes ajustar a alguien solo para esta quincena (✏️). Al <b>cerrar</b> se guarda el ahorro de cada quien y se abona a los préstamos.'}
       Para dar de alta el efectivo de alguien: pestaña <b>Empleados, caja de ahorro y préstamos</b>.
     </p>
@@ -15261,7 +15435,7 @@ function _efHtmlQuincena() {
             <td><b>${escapeHtml(f.numero)}</b></td>
             <td>${escapeHtml(f.nombre)}${f.detalle ? '<div style="font-size:11px; color:#1f7a3a;">🧾 comprobante detallado capturado</div>' : ''}${f.nota ? `<div style="font-size:11px; color:var(--muted);">📝 ${escapeHtml(f.nota)}</div>` : ''}${f.editado && !cerrada ? '<div style="font-size:11px; color:#c98a00;">ajustado esta quincena</div>' : ''}</td>
             <td style="font-size:12px;">${escapeHtml(f.puesto || '—')}</td>
-            <td style="text-align:right;">${f.nomina != null ? _efM(f.nomina) : (f.sin_nomina ? '<span style="color:var(--copper); font-size:11px;" title="Dado de alta desde la app y todavía no entra a la nómina: se le paga su sueldo de alta en efectivo">Sin nómina</span>' : '<span style="color:var(--muted);" title="La nómina de esta quincena no está en Microsip">—</span>')}</td>
+            <td style="text-align:right; white-space:nowrap;">${f.nomina != null ? _efM(f.nomina) : (f.sin_nomina ? '<span style="color:var(--copper); font-size:11px;" title="Dado de alta desde la app y todavía no entra a la nómina: se le paga su sueldo de alta en efectivo">Sin nómina</span>' : '<span style="color:var(--muted);" title="La nómina de esta quincena no está en Microsip">—</span>')}${d.despacho && !cerrada && !f.detalle ? ` <button class="secondary" style="padding:2px 6px; font-size:10px;" title="Capturar a mano el neto depositado de la nómina" onclick="editarNetoNomina('${escapeHtml(String(f.numero))}', ${f.nomina_manual && f.nomina != null ? f.nomina : 'null'})">✏️</button>` : ''}${f.nomina_manual ? '<div style="font-size:10px; color:var(--muted);">capturado a mano</div>' : ''}</td>
             <td style="text-align:right;">${_efM(f.efectivo)}</td>
             <td style="text-align:right;">${f.ahorro ? _efM(f.ahorro) : '—'}</td>
             <td style="text-align:right;">${f.abono ? _efM(f.abono) : '—'}${f.prestamo_saldo != null && !cerrada ? `<div style="font-size:11px; color:var(--muted);">debe ${_efM(f.prestamo_saldo)}</div>` : ''}</td>
@@ -15582,6 +15756,7 @@ async function cerrarPrestamoEfectivo(id, estado, numero) {
 // RH pone cuánto se le paga. Los retardos solo se informan.
 
 function rhSinMicrosip() { return !!(META && META.rh && META.rh.rh_sin_microsip); }
+function nominaDespacho() { return !!(META && META.rh && META.rh.nomina_despacho); }
 function etiquetaNave() { return t('campo.sucursal', rhSinMicrosip() ? 'Nave' : 'Sucursal'); }
 const fmtPesos = (n) => (n === null || n === undefined || n === '') ? '—' : Number(n).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
 const fmtFechaCorta = (iso) => { if (!iso) return '—'; const [a, m, d] = iso.slice(0, 10).split('-'); return `${d}/${m}/${a}`; };
@@ -16534,7 +16709,7 @@ async function _jfCambioTipo() {
   info.style.display = vac ? '' : 'none';
   if (!vac) return;
   const uid = Number(document.getElementById('jfPersona').value || 0);
-  info.innerHTML = '🏖️ Se registran como <b>vacaciones aprobadas por RH</b>: se descuentan de sus días disponibles y se registran en Microsip (sin domingos ni festivos).'
+  info.innerHTML = '🏖️ Se registran como <b>vacaciones aprobadas por RH</b>: se descuentan de sus días disponibles' + (nominaDespacho() ? '' : ' y se registran en Microsip') + ' (sin domingos ni festivos).'
     + (uid ? ' <span id="jfSaldo">Consultando sus días…</span>' : ' Elige primero a la persona para ver sus días.');
   if (!uid) return;
   try {
@@ -16575,7 +16750,7 @@ async function _guardarQuitarFalta(btn) {
   if (!desde) return err('Elige la fecha.');
   if (hasta && hasta < desde) return err('"Hasta" no puede ser antes de "Desde".');
   if (tipo === JF_VACACIONES) {
-    if (!confirm('¿Registrar esos días como vacaciones? Se descuentan de sus días disponibles y se registran en Microsip.')) return;
+    if (!confirm('¿Registrar esos días como vacaciones? Se descuentan de sus días disponibles' + (nominaDespacho() ? '.' : ' y se registran en Microsip.'))) return;
     return conBloqueoDeBoton(btn, async () => {
       try {
         const r = await api('/api/rh/asistencia/justificar-vacaciones', { method: 'POST', body: JSON.stringify({ usuario_id: usuarioId, desde, hasta: hasta || desde,
@@ -26347,6 +26522,13 @@ function abrirModulosEmpresa(id) {
       </label>
       <p style="font-size:12px; color:var(--muted); margin:4px 0 0;">RH da de alta al personal aquí (No. de empleado de los biométricos, puesto, departamento, nave, fecha de ingreso y sueldo semanal) y lleva la nómina semanal con el checador. Las vacaciones se calculan por ley. Para empresas que no tienen Microsip.</p>
     </div>
+    <div style="border:1px solid var(--line); border-radius:6px; padding:10px; margin-top:10px;">
+      <label style="font-size:13px; display:flex; align-items:center; gap:8px; font-weight:600;">
+        <input type="checkbox" id="mod_nomina_despacho" ${empresa.nomina_despacho ? 'checked' : ''} />
+        🧾 Nómina por despacho (sin Microsip Nómina)
+      </label>
+      <p style="font-size:12px; color:var(--muted); margin:4px 0 0;">Para empresas que llevaban la nómina en Microsip (Mark Inc) y ahora la lleva el despacho contable. Los datos del personal viven en la app, RH sube los recibos timbrados del despacho (RH → Empleados) y las vacaciones, incapacidades y altas ya no se mandan a Microsip. Antes de prenderlo, copia los datos con RH → Empleados → «📥 Copiar datos de Microsip».</p>
+    </div>
     <button class="primary" style="width:100%; margin-top:10px;" onclick="conBloqueoDeBoton(this, () => guardarModulosEmpresa(${id}))">Guardar</button>
     <div id="modulosEmpresaError" class="error-msg"></div>
   `;
@@ -26368,6 +26550,7 @@ async function guardarModulosEmpresa(id) {
     }) });
     await api(`/api/empresas/${id}/rh-config`, { method: 'PATCH', body: JSON.stringify({
       rh_sin_microsip: document.getElementById('mod_rh_sin_microsip').checked,
+      nomina_despacho: document.getElementById('mod_nomina_despacho').checked,
       bienvenida_obligatoria: document.getElementById('mod_bienvenida_obligatoria').checked,
     }) });
     cerrarModal();
@@ -29152,7 +29335,7 @@ async function renderVacacionesDiasRH() {
   catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
   cont.innerHTML = `
     <p style="font-size:12px; color:var(--muted); margin-bottom:12px;">Aquí le asignas a cada empleado los <b>días de vacaciones que tiene disponibles</b> (ya no se toman de Microsip).
-      Es lo que el empleado ve en 🏖️ Mis vacaciones. Lo que pida y apruebes después se descuenta de aquí y se registra en Microsip.
+      Es lo que el empleado ve en 🏖️ Mis vacaciones. Lo que pida y apruebes después se descuenta de aquí${nominaDespacho() ? '' : ' y se registra en Microsip'}.
       Si lo vuelves a cambiar, el número nuevo reemplaza al anterior (queda en el historial 🕘).</p>
     <div class="admin-tabs" style="margin-bottom:12px;">
       ${['pendiente', 'aprobada', 'rechazada', 'cancelada', 'todas'].map(k => `<button class="admin-tab" onclick="VACACIONES_AJUSTE_FILTRO='${k}'; renderVacacionesAjusteRH();">${{ pendiente: '⏳ Pendientes', aprobada: '✅ Aprobadas', rechazada: '❌ Rechazadas', cancelada: '🚫 Canceladas', todas: 'Todas' }[k]}</button>`).join('')}
@@ -30478,7 +30661,7 @@ async function renderAltasSistemas(tabsHtml) {
   const filas = d.altas.map(a => `<tr>
       <td><b>${escapeHtml(a.nombre_completo)}</b><div style="font-size:11px; color:var(--muted);">No. ${escapeHtml(a.numero_empleado || '—')} · ${escapeHtml(a.puesto || 'sin puesto')} · ${escapeHtml(a.departamento || 'sin depto.')}${a.sucursal_nombre ? ' · ' + escapeHtml(a.sucursal_nombre) : ''}</div>
         <div style="font-size:11px; color:var(--muted);">Ingreso ${escapeHtml(a.fecha_ingreso || '—')} · alta por ${escapeHtml(a.alta_rh_por_nombre || '—')} · sueldo quincenal ${din(a.sueldo_quincenal)}${a.en_nomina === false ? ' · <b>sin nómina</b>' : ''}</div></td>
-      <td style="white-space:nowrap;">${chip(a.pasos.biometrico, 'Biométrico')}<br>${chip(a.pasos.cuenta, a.pasos.cuenta ? 'Cuenta: ' + escapeHtml(a.username || '') : 'Cuenta')}<br>${chip(a.pasos.microsip, a.pasos.microsip ? 'Microsip' + (a.microsip_base ? ' (' + escapeHtml(a.microsip_base) + ')' : '') : 'Microsip')}</td>
+      <td style="white-space:nowrap;">${chip(a.pasos.biometrico, 'Biométrico')}<br>${chip(a.pasos.cuenta, a.pasos.cuenta ? 'Cuenta: ' + escapeHtml(a.username || '') : 'Cuenta')}<br>${a._despacho ? '' : chip(a.pasos.microsip, a.pasos.microsip ? 'Microsip' + (a.microsip_base ? ' (' + escapeHtml(a.microsip_base) + ')' : '') : 'Microsip')}</td>
       <td style="white-space:nowrap;">${d.es_sistemas ? `
         ${a.pasos.cuenta ? '' : `<button class="secondary" style="padding:5px 9px;" onclick="altasCuentaUI(${a.id})">🔗 Crear cuenta</button><br>`}
         ${a.pasos.microsip ? '' : `<button class="secondary" style="padding:5px 9px; margin-top:4px;" onclick="altasMicrosipUI(${a.id})">📤 Subir a Microsip</button>`}` : '<span style="font-size:11px; color:var(--muted);">Lo hace Sistemas</span>'}</td>
