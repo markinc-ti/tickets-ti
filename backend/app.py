@@ -1092,7 +1092,11 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
         ],
         "dscore_conectado_laboratorio": bool(db.obtener_tokens_dscore(usuario["empresa_id"])),
         "estados_entrega": list(db.TRANSICIONES_VALIDAS_ENTREGA.keys()),
-        "tipos_incidencia_rh": db.TIPOS_INCIDENCIA_RH, "estados_incidencia_rh": db.ESTADOS_INCIDENCIA_RH,
+        # Tipos de permiso que RH tiene prendidos (+ / −, dic 2026); en Mark Inc ya no hay «por horas».
+        "tipos_incidencia_rh": _tipos_activos(usuario["empresa_id"]) if usuario.get("empresa_id") else db.TIPOS_INCIDENCIA_RH,
+        "nombres_tipos_incidencia": _nombres_tipos(usuario["empresa_id"]) if usuario.get("empresa_id") else {},
+        "incidencias_por_horas": _por_horas_permitido(usuario["empresa_id"]) if usuario.get("empresa_id") else True,
+        "estados_incidencia_rh": db.ESTADOS_INCIDENCIA_RH,
         "incapacidad_opciones": ({campo: [{"valor": k, "nombre": n} for k, n in lista]
                                   for campo, lista in microsip_incapacidades.LISTAS.items()} if MICROSIP_DISPONIBLE else {}),
         "tipos_movimiento_horas_rh": db.TIPOS_MOVIMIENTO_HORAS_RH,
@@ -6682,7 +6686,12 @@ def _mis_vacaciones_manual(usuario, persona):
         aviso = "No tienes número de empleado capturado — pídele a RH que lo agregue en tu perfil para poder pedir vacaciones."
     elif not _vacaciones_microsip_activas(eid):
         aviso = "Pedir vacaciones desde la app todavía no está activado — pídelas con RH."
+    extra = _datos_vacaciones_extra(usuario, persona, sal, solicitudes) if _reglas_mark(eid) else {}
+    para_pedir = extra.get("dias_para_pedir_total", sal["para_pedir"])
+    if aviso is None and extra.get("bloqueado"):
+        aviso = extra["mensaje_bloqueo"]
     return {
+        **extra,
         "disponible": True,
         "tipo": "manual",
         "saldo": {"dias_otorgados": sal["asignados"] or 0, "dias_consumidos": sal["tomados"], "dias_disponibles": sal["disponibles"]},
@@ -6691,9 +6700,9 @@ def _mis_vacaciones_manual(usuario, persona):
         "control": vacaciones_excel.para_empleado(sal.get("detalle")),
         "periodos": [],
         "saldo_ajustado": None,
-        "puede_solicitar": aviso is None and sal["para_pedir"] > 0,
+        "puede_solicitar": aviso is None and para_pedir > 0,
         "dias_pendientes": sal["pendientes"],
-        "dias_para_pedir": sal["para_pedir"],
+        "dias_para_pedir": para_pedir,
         "solicitudes": solicitudes,
         "aviso": aviso,
     }
@@ -6710,15 +6719,762 @@ def _solicitar_vacaciones_manual(usuario, persona, payload):
         raise HTTPException(status_code=400, detail="RH todavía no te asigna tus días de vacaciones.")
     fechas, tramos = _dias_de_vacaciones(payload)
     inicio, total = fechas[0], float(len(fechas))
-    if total > sal["para_pedir"] + 1e-6:
+    para_pedir = sal["para_pedir"]
+    if _reglas_mark(eid):
+        extra = _datos_vacaciones_extra(usuario, persona, sal, db.listar_solicitudes_vacaciones_microsip(eid, usuario["id"]))
+        para_pedir = extra["dias_para_pedir_total"]
+        if extra["bloqueado"]:
+            raise HTTPException(status_code=400, detail=extra["mensaje_bloqueo"])
+    if total > para_pedir + 1e-6:
         pend = sal["pendientes"]
-        raise HTTPException(status_code=400, detail=f"No tienes suficientes días: te quedan {sal['para_pedir']:g}"
-                                                    f"{f' (y {pend:g} ya pedidos esperando a RH)' if pend else ''}, pediste {total:g}.")
+        raise HTTPException(status_code=400, detail=f"No tienes suficientes días: te quedan {para_pedir:g}"
+                                                    f"{f' (y {pend:g} ya pedidos esperando autorización)' if pend else ''}, pediste {total:g}.")
     desc = _limpio(payload.descripcion)
     ids = [db.crear_solicitud_vacaciones_microsip(eid, usuario["id"], ini, float(n), _texto_tramo(desc, i, len(tramos), ini, n))
            for i, (ini, n) in enumerate(tramos)]
-    _avisar_vacaciones_rh(usuario, inicio, total)
-    return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente", "tipo": "manual"}
+    _aviso_nueva_vacacion(usuario, inicio, total)
+    lideres = _lideres_de(eid, usuario["id"]) if _reglas_mark(eid) else []
+    return {"id": ids[0], "ids": ids, "dias": total, "tramos": len(tramos), "estado": "pendiente", "tipo": "manual",
+            "autoriza": {"tipo": "lider", "lideres": lideres} if lideres else {"tipo": "rh"},
+            "leyenda_prima": LEYENDA_PRIMA_VACACIONAL if _reglas_mark(eid) else None}
+
+
+# ======================= Permisos y vacaciones (dic 2026, Mark Inc) =======================
+# Pedido de David (17 dic 2026):
+# - Ya no hay permisos por horas. Los tipos de permiso los prende y apaga RH (+ / −).
+# - Día sin goce: 1 cada 60 días desde el último que usó. Mientras, se bloquea y se le dice cuántos días faltan.
+#   RH o el administrador se lo pueden habilitar antes (por una emergencia); al empleado no se le anuncia.
+# - Vacaciones: las autoriza la encargada de su sucursal con su firma, que se compara con sus firmas anteriores.
+#   Si no se parece, se le pide que firme bien. RH sigue pudiendo aprobar.
+# - Mi cuenta → Vacaciones: nombre, antigüedad, saldo, pedidas, lo que falta, histórico; bloqueo cuando ya no tiene
+#   días (hasta su aniversario); leyenda de la prima vacacional; aviso 2 meses y 1 mes antes de que caduquen.
+# - RH: descontar días a varios (persona, área o sucursal) y regalar días extra (solo en la app) con vigencia.
+
+import firma_compara
+
+LEYENDA_PRIMA_VACACIONAL = ("Tu prima vacacional equivale al 25% de tu salario diario y será pagada dentro de la "
+                            "quincena correspondiente a tu periodo vacacional disfrutado.")
+DIAS_ENTRE_SIN_GOCE = 60
+_APAGADOS_MARK = ("permiso_horas",)
+
+
+def _reglas_mark(empresa_id):
+    """Las reglas nuevas de permisos y vacaciones son de Mark Inc (RH con Microsip)."""
+    try:
+        return bool(empresa_id) and _nomina_microsip_aplica(empresa_id)
+    except Exception:
+        return False
+
+
+def _tipos_incidencia(empresa_id):
+    return db.tipos_incidencia_empresa(empresa_id, _APAGADOS_MARK if _reglas_mark(empresa_id) else ())
+
+
+def _tipos_activos(empresa_id):
+    return [t["clave"] for t in _tipos_incidencia(empresa_id) if t["activo"]]
+
+
+def _nombres_tipos(empresa_id):
+    return {t["clave"]: t["nombre"] for t in _tipos_incidencia(empresa_id)}
+
+
+def _por_horas_permitido(empresa_id):
+    return "permiso_horas" in _tipos_activos(empresa_id)
+
+
+def _validar_tipo_y_horas(empresa_id, tipo, horas, tipo_anterior=None):
+    """Tipo de permiso prendido por RH (o el mismo que ya tenía) y, sin «por horas», nada por horas."""
+    if tipo != tipo_anterior and tipo not in _tipos_activos(empresa_id):
+        raise HTTPException(status_code=400, detail="Ese tipo de permiso no está disponible.")
+    if horas and not _por_horas_permitido(empresa_id):
+        raise HTTPException(status_code=400, detail="Ya no hay permisos por horas: los permisos son por día completo.")
+
+
+def _es_rh_o_admin(usuario):
+    u = _con_permisos(usuario)
+    return bool(u.get("acceso_datos_empleado_rh") or u.get("rol") == "admin")
+
+
+def requiere_rh_o_admin(usuario: dict = Depends(requiere_empresa)) -> dict:
+    if not _es_rh_o_admin(usuario):
+        raise HTTPException(status_code=403, detail="Solo RH o el administrador.")
+    return _con_permisos(usuario)
+
+
+def _estado_sin_goce(empresa_id, usuario_id, para_rh=False):
+    """¿Puede pedir un día sin goce? 1 cada 60 días desde el último que usó (o el que tiene en trámite)."""
+    if not _reglas_mark(empresa_id):
+        return {"limite": False, "puede": True}
+    hoy = db.ahora().date()
+    filas = db.dias_sin_goce_usuario(empresa_id, usuario_id)
+    en_tramite = [f for f in filas if f["estado"] in ("propuesta_empleado", "pendiente_encargado", "pendiente")]
+    usados = [f for f in filas if f["estado"] in ("aprobada", "pagada")]
+    r = {"limite": True, "puede": True, "dias_entre": DIAS_ENTRE_SIN_GOCE, "faltan_dias": 0, "disponible_desde": None,
+         "ultimo": None, "en_tramite": bool(en_tramite)}
+    desbloqueo = db.desbloqueo_sin_goce_vigente(empresa_id, usuario_id)
+    if usados:
+        u = usados[0]
+        try:
+            ultimo = date.fromisoformat(str(u["fecha_fin"] or u["fecha_inicio"])[:10])
+        except ValueError:
+            ultimo = None
+        if ultimo:
+            proximo = ultimo + timedelta(days=DIAS_ENTRE_SIN_GOCE)
+            r["ultimo"] = ultimo.isoformat()
+            r["disponible_desde"] = proximo.isoformat()
+            if hoy < proximo:
+                r["faltan_dias"] = (proximo - hoy).days
+                r["puede"] = False
+    if en_tramite:
+        r["puede"] = False
+        r["mensaje"] = "Ya tienes un día sin goce en trámite."
+    elif not r["puede"]:
+        r["mensaje"] = (f"Ya usaste tu día sin goce. Podrás pedir otro en {r['faltan_dias']} día(s), "
+                        f"a partir del {date.fromisoformat(r['disponible_desde']).strftime('%d/%m/%Y')}.")
+    if desbloqueo and not en_tramite and not r["puede"]:
+        r["puede"] = True        # RH lo habilitó: al empleado no se le explica
+        r["mensaje"] = None
+        r["_desbloqueo_id"] = desbloqueo["id"]
+    if para_rh:
+        r["desbloqueo"] = ({k: desbloqueo.get(k) for k in ("id", "motivo", "creado_en", "otorgado_por_nombre")}
+                           if desbloqueo else None)
+    return r
+
+
+def _validar_sin_goce_empleado(empresa_id, usuario_id, fecha_inicio, fecha_fin):
+    """Al pedir un día sin goce (el empleado): un solo día y respetando los 60 días. Regresa el desbloqueo a usar."""
+    est = _estado_sin_goce(empresa_id, usuario_id)
+    if not est["limite"]:
+        return None
+    if fecha_fin and str(fecha_fin)[:10] != str(fecha_inicio)[:10]:
+        raise HTTPException(status_code=400, detail="El día sin goce de sueldo es de un solo día.")
+    if not est["puede"]:
+        raise HTTPException(status_code=400, detail=est.get("mensaje") or "Todavía no puedes pedir otro día sin goce.")
+    return est.get("_desbloqueo_id")
+
+
+@app.get("/api/rh/incidencias/tipos")
+def api_tipos_incidencia_para_pedir(usuario: dict = Depends(requiere_empresa)):
+    """Para pedir un permiso: los tipos que RH tiene prendidos y si puede pedir el día sin goce."""
+    eid = usuario["empresa_id"]
+    tipos = [{"clave": t["clave"], "nombre": t["nombre"]} for t in _tipos_incidencia(eid) if t["activo"]]
+    est = _estado_sin_goce(eid, usuario["id"])
+    est.pop("_desbloqueo_id", None)
+    return {"tipos": tipos, "por_horas": _por_horas_permitido(eid), "sin_goce": est,
+            "puede_administrar": _es_rh_o_admin(usuario)}
+
+
+@app.get("/api/rh/tipos-incidencia")
+def api_tipos_incidencia_rh(usuario: dict = Depends(requiere_rh_o_admin)):
+    return {"tipos": _tipos_incidencia(usuario["empresa_id"])}
+
+
+class TipoIncidenciaIn(BaseModel):
+    nombre: str = Field(min_length=3, max_length=60)
+
+
+@app.post("/api/rh/tipos-incidencia")
+def api_crear_tipo_incidencia(payload: TipoIncidenciaIn, usuario: dict = Depends(requiere_rh_o_admin)):
+    """+ : un tipo de permiso nuevo (por día completo)."""
+    eid = usuario["empresa_id"]
+    nombre = re.sub(r"\s+", " ", payload.nombre).strip()
+    existentes = {t["nombre"].strip().lower(): t for t in _tipos_incidencia(eid)}
+    if nombre.lower() in existentes:
+        t = existentes[nombre.lower()]
+        if t["activo"]:
+            raise HTTPException(status_code=400, detail="Ya existe ese tipo de permiso.")
+        db.activar_tipo_incidencia(eid, t["clave"], True)
+        return {"ok": True, "clave": t["clave"], "tipos": _tipos_incidencia(eid)}
+    clave = db.crear_tipo_incidencia(eid, nombre, usuario["id"])
+    return {"ok": True, "clave": clave, "tipos": _tipos_incidencia(eid)}
+
+
+class ActivarTipoIn(BaseModel):
+    activo: bool
+
+
+@app.put("/api/rh/tipos-incidencia/{clave}")
+def api_activar_tipo_incidencia(clave: str, payload: ActivarTipoIn, usuario: dict = Depends(requiere_rh_o_admin)):
+    """− (apagar) o volver a prender un tipo. Los permisos que ya existen no cambian."""
+    eid = usuario["empresa_id"]
+    if not payload.activo and len(_tipos_activos(eid)) <= 1 and clave in _tipos_activos(eid):
+        raise HTTPException(status_code=400, detail="Debe quedar al menos un tipo de permiso.")
+    if not db.activar_tipo_incidencia(eid, clave, payload.activo):
+        raise HTTPException(status_code=404, detail="Tipo no encontrado")
+    return {"ok": True, "tipos": _tipos_incidencia(eid)}
+
+
+@app.get("/api/rh/sin-goce")
+def api_rh_personas_sin_goce(usuario: dict = Depends(requiere_rh_o_admin)):
+    """Personas para elegir a quién habilitarle el día sin goce (RH o administrador)."""
+    return {"personas": [{"id": p["id"], "nombre": p["nombre_completo"], "numero_empleado": p.get("numero_empleado"),
+                          "sucursal": p.get("sucursal_nombre")} for p in db.personas_para_vacaciones(usuario["empresa_id"])]}
+
+
+@app.get("/api/rh/sin-goce/{usuario_id}")
+def api_rh_estado_sin_goce(usuario_id: int, usuario: dict = Depends(requiere_rh_o_admin)):
+    persona = db.obtener_usuario_por_id(usuario["empresa_id"], usuario_id)
+    if not persona:
+        raise HTTPException(status_code=404, detail="Persona no encontrada")
+    est = _estado_sin_goce(usuario["empresa_id"], usuario_id, para_rh=True)
+    est.pop("_desbloqueo_id", None)
+    est["persona"] = {"id": persona["id"], "nombre": persona.get("nombre_completo")}
+    return est
+
+
+class DesbloqueoSinGoceIn(BaseModel):
+    motivo: str = Field(min_length=3, max_length=300)
+
+
+@app.post("/api/rh/sin-goce/{usuario_id}/habilitar")
+def api_rh_habilitar_sin_goce(usuario_id: int, payload: DesbloqueoSinGoceIn, usuario: dict = Depends(requiere_rh_o_admin)):
+    """RH o el administrador le habilitan un día sin goce antes de que se cumplan los 60 días (emergencia)."""
+    eid = usuario["empresa_id"]
+    if not db.obtener_usuario_por_id(eid, usuario_id):
+        raise HTTPException(status_code=404, detail="Persona no encontrada")
+    if db.desbloqueo_sin_goce_vigente(eid, usuario_id):
+        raise HTTPException(status_code=400, detail="Ya lo tiene habilitado.")
+    db.crear_desbloqueo_sin_goce(eid, usuario_id, usuario["id"], payload.motivo.strip())
+    est = _estado_sin_goce(eid, usuario_id, para_rh=True)
+    est.pop("_desbloqueo_id", None)
+    return est
+
+
+@app.post("/api/rh/sin-goce/{usuario_id}/quitar")
+def api_rh_quitar_habilitado_sin_goce(usuario_id: int, usuario: dict = Depends(requiere_rh_o_admin)):
+    db.cancelar_desbloqueos_sin_goce(usuario["empresa_id"], usuario_id)
+    est = _estado_sin_goce(usuario["empresa_id"], usuario_id, para_rh=True)
+    est.pop("_desbloqueo_id", None)
+    return est
+
+
+# ---- Vacaciones: lo que ve el empleado ----
+
+def _antiguedad_texto(fecha_ingreso):
+    try:
+        ing = date.fromisoformat(str(fecha_ingreso)[:10])
+    except (TypeError, ValueError):
+        return None
+    hoy = db.ahora().date()
+    meses = (hoy.year - ing.year) * 12 + hoy.month - ing.month - (1 if hoy.day < ing.day else 0)
+    meses = max(meses, 0)
+    a, m = divmod(meses, 12)
+    partes = ([f"{a} año{'s' if a != 1 else ''}"] if a else []) + ([f"{m} mes{'es' if m != 1 else ''}"] if m or not a else [])
+    return {"fecha_ingreso": ing.isoformat(), "anios": a, "meses": m, "texto": " y ".join(partes)}
+
+
+def _mas_un_anio(d):
+    try:
+        return d.replace(year=d.year + 1)
+    except ValueError:
+        return d.replace(year=d.year + 1, day=28)
+
+
+def _proximo_aniversario(fecha_ingreso, desde=None):
+    try:
+        ing = date.fromisoformat(str(fecha_ingreso)[:10])
+    except (TypeError, ValueError):
+        return None
+    hoy = desde or db.ahora().date()
+    try:
+        a = ing.replace(year=hoy.year)
+    except ValueError:
+        a = ing.replace(year=hoy.year, day=28)
+    return a if a > hoy else _mas_un_anio(a)
+
+
+def _por_caducar(sal, detalle, hoy=None):
+    """Días que vencen: los del periodo anterior (se gastan primero) y los del actual. [{tipo, dias, vence, faltan}]."""
+    hoy = hoy or db.ahora().date()
+    det = detalle or {}
+    disponibles = max(float(sal.get("disponibles") or 0), 0)
+    out = []
+    anterior = 0.0
+    if det.get("pendientes_anterior") and det.get("vence_anterior"):
+        try:
+            vence = date.fromisoformat(det["vence_anterior"][:10])
+            anterior = max(min(float(det["pendientes_anterior"]) - float(sal.get("tomados") or 0), disponibles), 0)
+            if anterior > 0 and vence >= hoy:
+                out.append({"tipo": "anterior", "dias": round(anterior, 2), "vence": vence.isoformat(), "faltan": (vence - hoy).days})
+        except (TypeError, ValueError):
+            pass
+    if det.get("vence_actual"):
+        try:
+            vence = date.fromisoformat(det["vence_actual"][:10])
+            actual = round(disponibles - anterior, 2)
+            if actual > 0 and vence >= hoy:
+                out.append({"tipo": "actual", "dias": actual, "vence": vence.isoformat(), "faltan": (vence - hoy).days})
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _lideres_de(empresa_id, usuario_id):
+    ids = db.ids_encargados_de_usuario(empresa_id, usuario_id)
+    if not ids:
+        return []
+    usuarios = {u["id"]: u for u in db.listar_usuarios(empresa_id)}
+    return [{"id": i, "nombre": (usuarios.get(i) or {}).get("nombre_completo")} for i in ids]
+
+
+def _datos_vacaciones_extra(usuario, persona, sal, solicitudes):
+    """Lo nuevo de Mi cuenta → Vacaciones (Mark Inc): datos del colaborador, días extra, por caducar, renovación,
+    bloqueo, quién autoriza y la leyenda de la prima vacacional."""
+    eid = usuario["empresa_id"]
+    det = sal.get("detalle") or {}
+    extra = db.saldo_dias_extra(eid, usuario["id"], solicitudes)
+    ingreso = det.get("fecha_ingreso") or persona.get("fecha_ingreso_ajustada")
+    antig = _antiguedad_texto(ingreso) if ingreso else None
+    renov = _proximo_aniversario(ingreso) if ingreso else None
+    para_pedir = round(max(float(sal["para_pedir"] or 0) + extra["vigentes"], 0), 2)
+    lideres = _lideres_de(eid, usuario["id"])
+    bloqueado = sal["asignados"] is not None and para_pedir <= 0 and not sal["pendientes"]
+    msg = None
+    if bloqueado:
+        msg = ("Ya usaste todos tus días de vacaciones de este periodo. "
+               + (f"Se renuevan en tu aniversario de ingreso, el {renov.strftime('%d/%m/%Y')}." if renov else "Se renuevan en tu aniversario de ingreso."))
+    return {
+        "empleado": {"nombre_completo": persona.get("nombre_completo"), "puesto": persona.get("puesto"),
+                     "sucursal": persona.get("sucursal_nombre"), "numero_empleado": persona.get("numero_empleado"),
+                     "antiguedad": antig},
+        "dias_extra": extra,
+        "por_caducar": _por_caducar(sal, det),
+        "renovacion": {"fecha": renov.isoformat(), "faltan": (renov - db.ahora().date()).days} if renov else None,
+        "bloqueado": bloqueado, "mensaje_bloqueo": msg,
+        "dias_para_pedir_total": para_pedir,
+        "autoriza": {"tipo": "lider", "lideres": lideres} if lideres else {"tipo": "rh"},
+        "leyenda_prima": LEYENDA_PRIMA_VACACIONAL,
+    }
+
+
+# ---- Vacaciones: la encargada autoriza con su firma ----
+
+class FirmaLiderIn(BaseModel):
+    firma_base64: str = Field(min_length=200)
+
+
+def _sol_para_lider(usuario, solicitud_id):
+    eid = usuario["empresa_id"]
+    sol = db.obtener_solicitud_vacaciones_microsip(eid, solicitud_id)
+    if not sol:
+        raise HTTPException(status_code=404, detail="Solicitud no encontrada")
+    if sol["usuario_id"] == usuario["id"]:
+        raise HTTPException(status_code=403, detail="No puedes autorizarte a ti misma: lo autoriza RH.")
+    if usuario["id"] not in db.ids_encargados_de_usuario(eid, sol["usuario_id"]):
+        raise HTTPException(status_code=403, detail="Solo la encargada de su sucursal (o RH) autoriza estas vacaciones.")
+    if sol["estado"] != "pendiente":
+        raise HTTPException(status_code=400, detail="Esta solicitud ya se resolvió.")
+    return sol
+
+
+@app.post("/api/rh/vacaciones-microsip/{solicitud_id}/firmar-lider")
+def api_firmar_vacacion_lider(solicitud_id: int, payload: FirmaLiderIn, usuario: dict = Depends(requiere_empresa)):
+    """La encargada autoriza con su firma. Se compara con sus firmas anteriores: si no se parece, no se autoriza y se
+    le pide que firme otra vez como siempre lo hace. Si se parece (o es su primera firma), queda aprobada y se graba
+    en Microsip."""
+    eid = usuario["empresa_id"]
+    sol = _sol_para_lider(usuario, solicitud_id)
+    if len(payload.firma_base64) > MAX_ADJUNTO_BASE64:
+        raise HTTPException(status_code=400, detail="La firma pesa demasiado")
+    try:
+        r = firma_compara.comparar(payload.firma_base64, db.firmas_lider_anteriores(eid, usuario["id"]))
+    except firma_compara.FirmaInvalida as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo leer la firma: {e}")
+    if not r["ok"]:
+        db.guardar_firma_lider(eid, usuario["id"], payload.firma_base64, r["parecido"], False, f"vacacion:{solicitud_id}")
+        raise HTTPException(status_code=409, detail=(
+            f"La firma no coincide con tus firmas anteriores (se parece {round((r['parecido'] or 0) * 100)}%). "
+            "No se autorizó. Vuelve a firmar con calma, como siempre lo haces."))
+    db.guardar_firma_lider(eid, usuario["id"], payload.firma_base64, r["parecido"], True, f"vacacion:{solicitud_id}")
+    db.poner_firma_lider_vacacion(solicitud_id, usuario["id"], payload.firma_base64, r["parecido"])
+    nombre = usuario.get("nombre") or usuario.get("nombre_completo") or ""
+    try:
+        ms = _aprobar_vacacion_microsip(usuario, sol, f"Autorizada por {nombre} (firma)")
+    except HTTPException as e:
+        # La firma queda; la solicitud sigue pendiente con el error y RH la puede reintentar.
+        avisos.avisar_seguro(db.ids_usuarios_con_permiso(eid, "acceso_datos_empleado_rh", incluir_admin=False),
+                             "🏖️ Vacaciones firmadas, falta Microsip",
+                             f"{sol.get('usuario_nombre', '')}: {nombre} la autorizó pero Microsip no la aceptó ({e.detail}). Reintenta en Vacaciones.",
+                             modulo="rh", extra={"pantalla": "vacaciones_rh"})
+        raise HTTPException(status_code=400, detail=f"Tu firma quedó, pero no se pudo registrar en Microsip: {e.detail}. RH lo va a reintentar.")
+    _avisar_vacaciones_resueltas(sol["usuario_id"], "aprobada", sol["fecha_inicio"], sol["dias"] or 0, f"Autorizada por {nombre}")
+    return {"ok": True, "estado": "aprobada", "parecido": r["parecido"], "primera_firma": r["primera"], "microsip": ms}
+
+
+class RechazoLiderIn(BaseModel):
+    motivo: str = Field(min_length=3, max_length=500)
+
+
+@app.post("/api/rh/vacaciones-microsip/{solicitud_id}/rechazar-lider")
+def api_rechazar_vacacion_lider(solicitud_id: int, payload: RechazoLiderIn, usuario: dict = Depends(requiere_empresa)):
+    sol = _sol_para_lider(usuario, solicitud_id)
+    nombre = usuario.get("nombre") or usuario.get("nombre_completo") or ""
+    resp = f"No autorizada por {nombre}: {payload.motivo.strip()}"
+    db.resolver_solicitud_vacaciones_microsip(solicitud_id, usuario["id"], "rechazada", resp)
+    _avisar_vacaciones_resueltas(sol["usuario_id"], "rechazada", sol["fecha_inicio"], sol["dias"] or 0, resp)
+    return {"ok": True, "estado": "rechazada"}
+
+
+def _vacaciones_para_lider(empresa_id, yo):
+    """Las vacaciones pendientes de la gente de la sucursal de la encargada (para firmarlas)."""
+    suc = db.obtener_sucursal_id_usuario(yo)
+    if not suc:
+        return []
+    usuarios = {u["id"]: u for u in db.listar_usuarios(empresa_id)}
+    out = []
+    for v in db.listar_solicitudes_vacaciones_microsip(empresa_id, None, "pendiente"):
+        u = usuarios.get(v["usuario_id"]) or {}
+        if v["usuario_id"] == yo or u.get("sucursal_id") != suc:
+            continue
+        per = _periodo_vacacion(v["fecha_inicio"], v.get("dias") or 1)
+        out.append({"tipo": "microsip", "id": v["id"], "usuario_id": v["usuario_id"], "usuario_nombre": u.get("nombre_completo"),
+                    "usuario_puesto": u.get("puesto"), "sucursal_nombre": u.get("sucursal_nombre"),
+                    "fecha_inicio": str(v["fecha_inicio"])[:10], "dias": float(v.get("dias") or 0),
+                    "fecha_fin": per.get("fecha_fin"), "fecha_regreso": per.get("fecha_regreso"),
+                    "descripcion": v.get("descripcion"), "error": v.get("microsip_error"), "creado_en": v.get("creado_en"),
+                    "por_firmar": True})
+    out.sort(key=lambda x: (x["fecha_inicio"] or "", x["id"]))
+    return out
+
+
+def _aviso_nueva_vacacion(usuario, fecha_inicio, total):
+    """Nueva solicitud: a la encargada de su sucursal (la firma); si no tiene, a RH como antes."""
+    lideres = db.ids_encargados_de_usuario(usuario["empresa_id"], usuario["id"])
+    if lideres and _reglas_mark(usuario["empresa_id"]):
+        avisos.avisar_seguro(lideres, "🏖️ Vacaciones por autorizar",
+                             f"{usuario.get('nombre', '')} pide {total:g} día(s) desde el {str(fecha_inicio)[:10]}. Autorízalas con tu firma.",
+                             modulo="rh", extra={"pantalla": "autorizar"}, excluir=[usuario["id"]])
+    else:
+        _avisar_vacaciones_rh(usuario, fecha_inicio, total)
+
+
+# ---- Días extra: en la aprobación se usan primero (no se registran en Microsip) ----
+
+def _dias_extra_a_usar(empresa_id, sol):
+    if not _reglas_mark(empresa_id):
+        return 0.0
+    otras = [s for s in db.listar_solicitudes_vacaciones_microsip(empresa_id, sol["usuario_id"]) if s["id"] != sol["id"]]
+    fecha = date.fromisoformat(str(sol["fecha_inicio"])[:10])
+    ex = db.saldo_dias_extra(empresa_id, sol["usuario_id"], otras, a_la_fecha=fecha)
+    return float(min(int(ex["vigentes"]), int(round(sol["dias"] or 0))))
+
+
+# ---- RH: descontar días a varios y días extra ----
+
+class DescontarVacacionesIn(BaseModel):
+    fechas: List[str] = Field(min_length=1, max_length=10)
+    motivo: str = Field(min_length=3, max_length=200)
+    usuario_ids: Optional[List[int]] = None
+    departamento: Optional[str] = None
+    sucursal_id: Optional[int] = None
+    todos: bool = False
+    probar: bool = True
+
+
+def _personas_alcance(eid, payload):
+    personas = db.personas_para_vacaciones(eid)
+    if payload.usuario_ids:
+        ids = set(payload.usuario_ids)
+        return [p for p in personas if p["id"] in ids], f"{len(ids)} persona(s) elegidas"
+    if payload.departamento:
+        d = payload.departamento.strip().lower()
+        return [p for p in personas if (p.get("departamento") or "").strip().lower() == d], f"Área {payload.departamento}"
+    if payload.sucursal_id:
+        sel = [p for p in personas if p.get("sucursal_id") == payload.sucursal_id]
+        return sel, f"Sucursal {sel[0]['sucursal_nombre'] if sel else payload.sucursal_id}"
+    if payload.todos:
+        return personas, "Todos"
+    raise HTTPException(status_code=400, detail="Elige a quién: personas, un área, una sucursal o todos.")
+
+
+@app.get("/api/rh/vacaciones/personas")
+def api_rh_vacaciones_personas(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Personas con su saldo (para descontar o regalar días) y las áreas y sucursales para filtrar."""
+    eid = usuario["empresa_id"]
+    saldos = {p["id"]: p for p in db.saldos_vacaciones_manual(eid)}
+    personas = []
+    for p in db.personas_para_vacaciones(eid):
+        s = saldos.get(p["id"]) or {}
+        ex = db.saldo_dias_extra(eid, p["id"]) if s else {"vigentes": 0}
+        personas.append({**{k: p.get(k) for k in ("id", "nombre_completo", "numero_empleado", "puesto", "departamento",
+                                                  "sucursal_id", "sucursal_nombre")},
+                         "asignados": s.get("asignados"), "disponibles": s.get("disponibles"), "pendientes": s.get("pendientes"),
+                         "extra": ex["vigentes"], "para_pedir": round((s.get("para_pedir") or 0) + ex["vigentes"], 2)})
+    areas = sorted({(p.get("departamento") or "").strip() for p in personas if (p.get("departamento") or "").strip()})
+    sucursales = sorted({(p["sucursal_id"], p["sucursal_nombre"]) for p in personas if p.get("sucursal_id")}, key=lambda x: x[1] or "")
+    return {"personas": personas, "areas": areas, "sucursales": [{"id": i, "nombre": n} for i, n in sucursales],
+            "descuentos": db.listar_descuentos_vacaciones(eid, 10)}
+
+
+@app.post("/api/rh/vacaciones/descontar")
+def api_rh_descontar_vacaciones(payload: DescontarVacacionesIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Descontar días de vacaciones a varios (ej. la empresa acordó no trabajar el 26 de diciembre). A quien no le
+    alcanzan los días no se le descuenta: se regresa en la lista sin_dias. probar=True solo dice qué pasaría."""
+    eid = usuario["empresa_id"]
+    if not _vacaciones_manuales(eid):
+        raise HTTPException(status_code=400, detail="Esta empresa no lleva vacaciones con días asignados.")
+    datos = type("P", (), {"fechas": payload.fechas, "fecha_inicio": None, "fecha_fin": None, "dias": None})()
+    fechas, tramos = _dias_de_vacaciones(datos, permitir_pasado=True)
+    total = float(len(fechas))
+    personas, alcance = _personas_alcance(eid, payload)
+    if not personas:
+        raise HTTPException(status_code=400, detail="No hay personas con ese filtro.")
+    hechos, sin_dias, errores, sin_numero = [], [], [], []
+    saldos = {p["id"]: p for p in db.saldos_vacaciones_manual(eid)}
+    for p in personas:
+        s = saldos.get(p["id"]) or {}
+        extra = db.saldo_dias_extra(eid, p["id"])["vigentes"] if s.get("asignados") is not None else 0
+        tiene = round((s.get("para_pedir") or 0) + extra, 2)
+        fila = {"usuario_id": p["id"], "nombre": p["nombre_completo"], "tiene": tiene}
+        if s.get("asignados") is None or tiene + 1e-6 < total:
+            sin_dias.append(fila); continue
+        if not p.get("numero_empleado"):
+            sin_numero.append(fila); continue
+        if payload.probar:
+            hechos.append(fila); continue
+        ok = True
+        for i, (ini, n) in enumerate(tramos):
+            sid = db.crear_solicitud_vacaciones_microsip(eid, p["id"], ini, float(n),
+                                                         _texto_tramo(f"{payload.motivo.strip()} (RH)", i, len(tramos), ini, n))
+            db.marcar_origen_vacacion(sid, "descuento_rh")
+            try:
+                _aprobar_vacacion_microsip(usuario, db.obtener_solicitud_vacaciones_microsip(eid, sid), "Descontada por RH")
+            except HTTPException as e:
+                ok = False
+                errores.append({**fila, "error": e.detail})
+        if ok:
+            hechos.append(fila)
+            avisos.avisar_seguro([p["id"]], "🏖️ Se tomó de tus vacaciones",
+                                 f"{total:g} día(s): {', '.join(d.strftime('%d/%m') for d in fechas)} · {payload.motivo.strip()}",
+                                 modulo="rh", extra={"pantalla": "vacaciones"})
+    r = {"probar": payload.probar, "dias": total, "fechas": [d.isoformat() for d in fechas], "alcance": alcance,
+         "hechos": hechos, "sin_dias": sin_dias, "sin_numero": sin_numero, "errores": errores}
+    if not payload.probar:
+        db.registrar_descuento_vacaciones(eid, r["fechas"], payload.motivo.strip(), alcance,
+                                          {k: r[k] for k in ("hechos", "sin_dias", "sin_numero", "errores")}, usuario["id"])
+    return r
+
+
+class DiasExtraIn(BaseModel):
+    nombre: str = Field(min_length=3, max_length=80)
+    motivo: Optional[str] = Field(default=None, max_length=300)
+    dias: float = Field(gt=0, le=10)
+    vence: str
+    usuario_ids: List[int] = Field(min_length=1)
+
+
+@app.get("/api/rh/vacaciones/extra")
+def api_rh_dias_extra(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    return {"grupos": db.listar_grupos_vacaciones_extra(usuario["empresa_id"])}
+
+
+@app.post("/api/rh/vacaciones/extra")
+def api_rh_crear_dias_extra(payload: DiasExtraIn, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Regalar días de vacaciones a un grupo (ej. fueron a un evento). Se llevan solo en la app (no en Microsip),
+    se suman a su saldo, se usan primero y vencen en la fecha que se ponga."""
+    eid = usuario["empresa_id"]
+    if payload.dias != int(payload.dias):
+        raise HTTPException(status_code=400, detail="Los días son completos.")
+    try:
+        vence = date.fromisoformat(payload.vence[:10])
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha de vencimiento inválida.")
+    if vence < db.ahora().date():
+        raise HTTPException(status_code=400, detail="La vigencia ya pasó.")
+    validos = {p["id"] for p in db.personas_para_vacaciones(eid)}
+    ids = [i for i in dict.fromkeys(payload.usuario_ids) if i in validos]
+    if not ids:
+        raise HTTPException(status_code=400, detail="Elige a las personas.")
+    gid = db.crear_grupo_vacaciones_extra(eid, payload.nombre.strip(), (payload.motivo or "").strip() or None, payload.dias,
+                                          vence.isoformat(), ids, usuario["id"])
+    avisos.avisar_seguro(ids, "🎁 Te regalaron días de vacaciones",
+                         f"{payload.dias:g} día(s) por {payload.nombre.strip()}. Úsalos antes del {vence.strftime('%d/%m/%Y')}.",
+                         modulo="rh", extra={"pantalla": "vacaciones"})
+    return {"ok": True, "id": gid, "personas": len(ids)}
+
+
+@app.delete("/api/rh/vacaciones/extra/{grupo_id}")
+def api_rh_cancelar_dias_extra(grupo_id: int, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    db.cancelar_grupo_vacaciones_extra(usuario["empresa_id"], grupo_id)
+    return {"ok": True}
+
+
+# ---- Vacaciones por caducar, renovación en el aniversario y caducidad (revisión diaria) ----
+
+def _revision_vacaciones_empresa(eid, hoy=None, avisar=True):
+    """Para cada persona con días asignados (y su control del Excel):
+    - Renueva sus días en su aniversario: disponibles + días por ley del nuevo año.
+    - Quita los días del periodo anterior que no usó cuando vencen.
+    - Avisa al empleado 2 meses y 1 mes antes de que venzan sus días; a RH le manda el resumen."""
+    import vacaciones_excel
+    hoy = hoy or db.ahora().date()
+    ultima = {}
+    for a in db.asignaciones_vacaciones(eid):
+        ultima.setdefault(a["usuario_id"], a)
+    sols = {}
+    for s in db.listar_solicitudes_vacaciones_microsip(eid):
+        sols.setdefault(s["usuario_id"], []).append(s)
+    activos = {p["id"]: p for p in db.personas_para_vacaciones(eid)}
+    resumen = {"renovados": [], "caducados": [], "avisos": []}
+    for uid, asig in ultima.items():
+        if uid not in activos:
+            continue
+        det = asig.get("detalle") or {}
+        if isinstance(det, str):
+            try:
+                det = json.loads(det)
+            except ValueError:
+                det = {}
+        sal = db._saldo_manual(asig, sols.get(uid, []))
+        nombre = activos[uid]["nombre_completo"]
+        # Solo lo que pasa DESPUÉS de que RH cargó o editó los datos (lo anterior ya venía en sus números).
+        try:
+            cargado = date.fromisoformat(str(asig["creado_en"])[:10])
+        except (TypeError, ValueError):
+            cargado = hoy
+        # 1) Renovación en el aniversario
+        try:
+            aniv = date.fromisoformat(det["aniversario"][:10]) if det.get("aniversario") else None
+        except ValueError:
+            aniv = None
+        if aniv:
+            nuevo = _mas_un_anio(aniv)
+            if hoy >= nuevo > cargado and db.marcar_aviso_vacaciones(eid, uid, f"renovado:{nuevo.isoformat()}"):
+                antig = int(det.get("antiguedad") or 0) + 1
+                if det.get("fecha_ingreso"):
+                    try:
+                        ing = date.fromisoformat(det["fecha_ingreso"][:10])
+                        antig = nuevo.year - ing.year - ((nuevo.month, nuevo.day) < (ing.month, ing.day))
+                    except ValueError:
+                        pass
+                ley = db.dias_vacaciones_lft(antig)
+                quedan = max(float(sal["disponibles"] or 0), 0)
+                nuevo_det = dict(det)
+                nuevo_det.update({"aniversario": nuevo.isoformat(), "antiguedad": antig, "dias_ley": ley,
+                                  "vence_actual": _mas_un_anio(nuevo).isoformat(),
+                                  "vence_anterior": (nuevo + timedelta(days=180)).isoformat(),
+                                  "pendientes_anterior": quedan, "renovado_en": hoy.isoformat()})
+                db.asignar_vacaciones_manual(eid, uid, round(quedan + ley, 2),
+                                             f"Renovación automática en su aniversario ({antig} año(s): +{ley} días por ley; "
+                                             f"le quedaban {quedan:g})", None, nuevo_det)
+                resumen["renovados"].append({"usuario_id": uid, "nombre": nombre, "mas": ley, "quedaban": quedan})
+                if avisar:
+                    avisos.avisar_seguro([uid], "🎉 Se renovaron tus vacaciones",
+                                         f"Por tu aniversario tienes {ley} día(s) nuevos. Total disponible: {quedan + ley:g}.",
+                                         modulo="rh", extra={"pantalla": "vacaciones"})
+                continue
+        # 2) Caducan los del periodo anterior
+        try:
+            vence_ant = date.fromisoformat(det["vence_anterior"][:10]) if det.get("vence_anterior") else None
+        except ValueError:
+            vence_ant = None
+        if vence_ant and hoy > vence_ant >= cargado and float(det.get("pendientes_anterior") or 0) > 0:
+            restan = max(min(float(det["pendientes_anterior"]) - float(sal["tomados"] or 0), float(sal["disponibles"] or 0)), 0)
+            if db.marcar_aviso_vacaciones(eid, uid, f"caducados:{vence_ant.isoformat()}"):
+                nuevo_det = dict(det)
+                nuevo_det["pendientes_anterior"] = 0
+                if restan > 0:
+                    db.asignar_vacaciones_manual(eid, uid, round(float(sal["disponibles"]) - restan, 2),
+                                                 f"Caducaron {restan:g} día(s) del periodo anterior (vencían el "
+                                                 f"{vence_ant.strftime('%d/%m/%Y')})", None, nuevo_det)
+                    resumen["caducados"].append({"usuario_id": uid, "nombre": nombre, "dias": restan})
+                    if avisar:
+                        avisos.avisar_seguro([uid], "⌛ Caducaron días de vacaciones",
+                                             f"{restan:g} día(s) del periodo anterior vencieron el {vence_ant.strftime('%d/%m/%Y')}.",
+                                             modulo="rh", extra={"pantalla": "vacaciones"})
+                continue
+        # 3) Avisos de que están por caducar (2 meses y 1 mes antes)
+        for c in _por_caducar(sal, det, hoy):
+            for umbral in (30, 60):
+                if c["faltan"] <= umbral and db.marcar_aviso_vacaciones(eid, uid, f"aviso{umbral}:{c['tipo']}:{c['vence']}"):
+                    resumen["avisos"].append({"usuario_id": uid, "nombre": nombre, **c})
+                    if avisar:
+                        avisos.avisar_seguro([uid], "⏳ Tus vacaciones están por caducar",
+                                             f"Tienes {c['dias']:g} día(s) que vencen el {date.fromisoformat(c['vence']).strftime('%d/%m/%Y')}. "
+                                             "Pídelos pronto: si no los usas, se perderán.",
+                                             modulo="rh", extra={"pantalla": "vacaciones"})
+                    break
+    if avisar and any(resumen.values()):
+        partes = []
+        if resumen["avisos"]:
+            partes.append(f"{len(resumen['avisos'])} persona(s) con vacaciones por caducar")
+        if resumen["renovados"]:
+            partes.append(f"{len(resumen['renovados'])} renovación(es) por aniversario")
+        if resumen["caducados"]:
+            partes.append(f"{len(resumen['caducados'])} con días que caducaron")
+        avisos.avisar_seguro(db.ids_usuarios_con_permiso(eid, "acceso_datos_empleado_rh", incluir_admin=False),
+                             "🏖️ Vacaciones: revisión del día", " · ".join(partes) + ". Ve RH → Vacaciones → Por caducar.",
+                             modulo="rh", extra={"pantalla": "vacaciones_rh"})
+    return resumen
+
+
+_ULTIMA_REVISION_VACACIONES = {"fecha": None}
+
+
+def _revisar_vacaciones_diario():
+    hoy = db.ahora().date()
+    if _ULTIMA_REVISION_VACACIONES["fecha"] == hoy or db.ahora().hour < 8:
+        return
+    _ULTIMA_REVISION_VACACIONES["fecha"] = hoy
+    try:
+        for emp in db.listar_empresas():
+            eid = emp["id"]
+            if _reglas_mark(eid) and _vacaciones_manuales(eid):
+                try:
+                    r = _revision_vacaciones_empresa(eid, hoy)
+                    print(f"[vacaciones] empresa {eid}: {len(r['renovados'])} renovadas, {len(r['caducados'])} caducadas, {len(r['avisos'])} avisos")
+                except Exception as e:
+                    print(f"[vacaciones] empresa {eid}: {e}")
+    except Exception as e:
+        print(f"[vacaciones] revisión diaria: {e}")
+
+
+@app.on_event("startup")
+def iniciar_revision_vacaciones():
+    if not APSCHEDULER_DISPONIBLE:
+        return
+    sched = BackgroundScheduler(timezone=str(db.ZONA_MX))
+    sched.add_job(_revisar_vacaciones_diario, "interval", minutes=30, id="revision_vacaciones",
+                  next_run_time=db.ahora() + timedelta(minutes=2), max_instances=1, coalesce=True)
+    sched.start()
+
+
+@app.get("/api/rh/vacaciones/por-caducar")
+def api_rh_vacaciones_por_caducar(dias: int = 60, usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Quién tiene días que vencen en los próximos N días (para RH)."""
+    eid = usuario["empresa_id"]
+    ultima = {}
+    for a in db.asignaciones_vacaciones(eid):
+        ultima.setdefault(a["usuario_id"], a)
+    sols = {}
+    for s in db.listar_solicitudes_vacaciones_microsip(eid):
+        sols.setdefault(s["usuario_id"], []).append(s)
+    out = []
+    for p in db.personas_para_vacaciones(eid):
+        asig = ultima.get(p["id"])
+        if not asig:
+            continue
+        det = asig.get("detalle") or {}
+        if isinstance(det, str):
+            try:
+                det = json.loads(det)
+            except ValueError:
+                det = {}
+        sal = db._saldo_manual(asig, sols.get(p["id"], []))
+        for c in _por_caducar(sal, det):
+            if c["faltan"] <= dias:
+                out.append({"usuario_id": p["id"], "nombre": p["nombre_completo"], "sucursal": p.get("sucursal_nombre"),
+                            "departamento": p.get("departamento"), **c})
+    out.sort(key=lambda x: (x["faltan"], x["nombre"] or ""))
+    return {"personas": out, "dias": dias}
+
+
+@app.post("/api/rh/vacaciones/revision")
+def api_rh_vacaciones_revision(usuario: dict = Depends(requiere_datos_empleado_rh)):
+    """Corre ya la revisión del día (renovaciones, caducados y avisos). No repite lo ya hecho."""
+    return _revision_vacaciones_empresa(usuario["empresa_id"])
 
 
 class AsignarVacacionesIn(BaseModel):
@@ -7088,13 +7844,14 @@ def api_cancelar_vacacion_prueba_rh(vacacion_id: int, payload: CancelarVacacionP
 # Para compartir en el grupo: nunca lleva el motivo (lo conocen el jefe directo y RH).
 
 def _pdf_solicitud(empresa_id, titulo, folio, solicitada_en, persona, detalle, estado,
-                   resuelto_por=None, resuelto_en=None, firma_jefe=None, firma_jefe_nombre=None):
+                   resuelto_por=None, resuelto_en=None, firma_jefe=None, firma_jefe_nombre=None, nota=None):
     empresa = db.obtener_empresa(empresa_id) or {}
     datos = {
         "empresa": empresa.get("nombre") or "", "logo_base64": empresa.get("logo_base64"),
         "titulo": titulo, "folio": folio, "solicitada_en": solicitada_en, "persona": persona,
         "detalle": detalle, "estado": estado, "resuelto_por": resuelto_por, "resuelto_en": resuelto_en,
         "firma_jefe_base64": firma_jefe, "firma_jefe_nombre": firma_jefe_nombre, "generado_en": db.ahora().date(),
+        "nota": nota,
     }
     contenido = rh_formato_pdf.generar(datos)
     nombre = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{folio}_{persona.get('nombre') or ''}").strip("_")[:80]
@@ -7113,9 +7870,13 @@ def _persona_formato(empresa_id, usuario_id, respaldo=None):
 def _pdf_vacacion(empresa_id, tipo, v):
     letra = {"microsip": "M", "ajuste": "A", "prueba": "P"}[tipo]
     persona = _persona_formato(empresa_id, v.get("usuario_id"), {"nombre": v.get("usuario_nombre"), "puesto": v.get("usuario_puesto")})
+    firma = db.firma_lider_vacacion(v["id"]) if tipo == "microsip" else {}
+    mark = _reglas_mark(empresa_id)
     return _pdf_solicitud(empresa_id, "SOLICITUD DE VACACIONES", f"VAC-{letra}{int(v['id']):05d}", v.get("creado_en"), persona,
                           rh_formato_pdf.detalle_vacaciones(v.get("fecha_inicio"), v.get("dias")), v.get("estado"),
-                          v.get("resuelto_por_nombre") or v.get("cancelada_por_nombre"), v.get("resuelto_en") or v.get("cancelada_en"))
+                          v.get("resuelto_por_nombre") or v.get("cancelada_por_nombre"), v.get("resuelto_en") or v.get("cancelada_en"),
+                          firma_jefe=firma.get("firma_lider_base64"), firma_jefe_nombre=firma.get("nombre"),
+                          nota=LEYENDA_PRIMA_VACACIONAL if mark and v.get("estado") == "aprobada" else None)
 
 
 def _vacacion_para_pdf(empresa_id, tipo, vacacion_id):
@@ -7252,12 +8013,24 @@ def api_resolver_vacacion_microsip_rh(solicitud_id: int, payload: ResolverVacaci
 def _aprobar_vacacion_microsip(usuario, sol, respuesta=None):
     """Registra la solicitud en Microsip y la deja aprobada (si Microsip no la acepta, queda pendiente con el error)."""
     solicitud_id = sol["id"]
+    # Días extra que regaló la empresa: se usan primero y esos no van a Microsip (dic 2026).
+    extra = _dias_extra_a_usar(usuario["empresa_id"], sol) if _vacaciones_manuales(usuario["empresa_id"]) else 0.0
+    dias_ms = float(sol["dias"] or 0) - extra
+    inicio_ms = sol["fecha_inicio"]
+    if extra:
+        fechas_sol = calendario_laboral.rango_laboral(date.fromisoformat(str(sol["fecha_inicio"])[:10]), int(round(sol["dias"] or 0)))[0]
+        if dias_ms <= 0:
+            db.poner_dias_extra_vacacion(solicitud_id, extra)
+            db.resolver_solicitud_vacaciones_microsip(solicitud_id, usuario["id"], "aprobada",
+                                                      ((respuesta + " · ") if respuesta else "") + f"Con {extra:g} día(s) extra (no van a Microsip)")
+            return {"dias_extra": extra, "microsip": None}
+        inicio_ms = fechas_sol[int(extra)].isoformat()
     cfg = _config_escritura_o_error(usuario["empresa_id"])
     if not sol.get("numero_empleado"):
         raise HTTPException(status_code=400, detail="Esa persona no tiene número de empleado de Microsip.")
     try:
         r = microsip_vacaciones.registrar_vacacion(
-            cfg, numero_empleado=sol["numero_empleado"], fecha_inicio=sol["fecha_inicio"], dias=sol["dias"],
+            cfg, numero_empleado=sol["numero_empleado"], fecha_inicio=inicio_ms, dias=dias_ms,
             descripcion=sol.get("descripcion") or "Vacaciones (pedidas desde la app)",
             estatus=cfg.get("rh_vac_microsip_estatus"), usuario=cfg.get("rh_vac_microsip_usuario"),
             # Con días asignados a mano por RH, el saldo lo lleva la app: Microsip solo registra la vacación.
@@ -7268,6 +8041,10 @@ def _aprobar_vacacion_microsip(usuario, sol, respuesta=None):
     except Exception as e:
         db.marcar_error_solicitud_vacaciones_microsip(solicitud_id, str(e))
         raise HTTPException(status_code=400, detail=f"No se pudo conectar con Microsip: {e}")
+    if extra:
+        db.poner_dias_extra_vacacion(solicitud_id, extra)
+        respuesta = ((respuesta + " · ") if respuesta else "") + f"{extra:g} día(s) extra (no van a Microsip)"
+        r = {**r, "dias_extra": extra}
     db.resolver_solicitud_vacaciones_microsip(solicitud_id, usuario["id"], "aprobada", respuesta, r.get("vacacion_id"),
                                               "pruebas" if cfg.get("_pruebas") else "real")
     return r
@@ -8170,8 +8947,10 @@ def api_eliminar_vacacion_empleado_prueba(empleado_id: int, vacacion_id: int, us
 
 @app.post("/api/rh/incidencias")
 def api_crear_incidencia_rh(payload: NuevaIncidenciaRH, usuario: dict = Depends(requiere_ver_rh)):
-    if payload.tipo not in db.TIPOS_INCIDENCIA_RH:
-        raise HTTPException(status_code=400, detail="Tipo de incidencia inválido")
+    _validar_tipo_y_horas(usuario["empresa_id"], payload.tipo, payload.horas)
+    desbloqueo_id = None
+    if payload.tipo == "dia_libre_sin_goce":
+        desbloqueo_id = _validar_sin_goce_empleado(usuario["empresa_id"], usuario["id"], payload.fecha_inicio, payload.fecha_fin)
     if payload.foto_base64 and len(payload.foto_base64) > MAX_ADJUNTO_BASE64:
         raise HTTPException(status_code=400, detail="La foto pesa demasiado (máximo 5MB)")
     if payload.horas is not None and payload.horas <= 0:
@@ -8189,6 +8968,8 @@ def api_crear_incidencia_rh(payload: NuevaIncidenciaRH, usuario: dict = Depends(
                                             payload.foto_base64, payload.horas)
     if datos_incap:
         db.guardar_datos_incapacidad_rh(usuario["empresa_id"], incidencia_id, datos_incap)
+    if desbloqueo_id:
+        db.usar_desbloqueo_sin_goce(desbloqueo_id, incidencia_id)
     nueva = db.obtener_incidencia_rh(usuario["empresa_id"], incidencia_id) or {}
     # Va a la encargada de su sucursal; si no tiene (o es ella misma), a RH.
     destinatarios = (db.ids_encargados_de_usuario(usuario["empresa_id"], usuario["id"])
@@ -8263,8 +9044,7 @@ def api_crear_incidencia_rh_directa(payload: NuevaIncidenciaRHDirecta, usuario: 
     encargado de sucursal la capturan directamente a nombre del empleado.
     Si la registra RH, queda aprobada de inmediato. Si la registra el
     encargado de sucursal, queda pendiente para que RH la revise y apruebe."""
-    if payload.tipo not in db.TIPOS_INCIDENCIA_RH:
-        raise HTTPException(status_code=400, detail="Tipo de incidencia inválido")
+    _validar_tipo_y_horas(usuario["empresa_id"], payload.tipo, payload.horas)
     if payload.horas is not None and payload.horas <= 0:
         raise HTTPException(status_code=400, detail="Las horas deben ser un número positivo")
     if payload.tipo == "permiso_horas" and not payload.horas:
@@ -8873,8 +9653,10 @@ def api_editar_incidencia_rh(incidencia_id: int, payload: EdicionIncidenciaRH, u
             raise HTTPException(status_code=403, detail="Esta incidencia no es de tu sucursal")
         if incidencia["estado"] != "pendiente_encargado":
             raise HTTPException(status_code=400, detail="Ya no se puede editar — esta incidencia ya pasó a Recursos Humanos")
-    if payload.tipo and payload.tipo not in db.TIPOS_INCIDENCIA_RH and payload.tipo != incidencia["tipo"]:
-        raise HTTPException(status_code=400, detail="Tipo de incidencia inválido")
+    if payload.tipo and payload.tipo != incidencia["tipo"]:
+        _validar_tipo_y_horas(usuario["empresa_id"], payload.tipo, None)
+    if payload.horas and not incidencia.get("horas"):
+        _validar_tipo_y_horas(usuario["empresa_id"], payload.tipo or incidencia["tipo"], payload.horas, incidencia["tipo"])
     # Permiso por horas: siempre con horas. Día sin goce: día completo (sin horas),
     # salvo la conversión automática de horas que ya debía (esa sí lleva 8 h).
     tipo_final = payload.tipo or incidencia["tipo"]
@@ -9075,8 +9857,13 @@ def api_rh_por_autorizar(usuario: dict = Depends(requiere_empresa)):
     # Vacaciones por aprobar (solo quien tiene "Datos RH", como en la web): de Microsip, por ajuste y en prueba.
     puede_vac = tipo == "rh" and bool(_con_permisos(usuario).get("acceso_datos_empleado_rh"))
     vacaciones = _vacaciones_por_aprobar(usuario["empresa_id"], yo) if puede_vac else []
+    modo_vac = "rh" if puede_vac else None
+    # Mark Inc (dic 2026): la encargada autoriza con su firma las vacaciones de su gente.
+    if tipo == "encargado" and _reglas_mark(usuario["empresa_id"]):
+        vacaciones = _vacaciones_para_lider(usuario["empresa_id"], yo)
+        puede_vac, modo_vac = True, "firma"
     return {"rol": tipo, "incidencias": incidencias, "horas": horas, "saldos": saldos,
-            "vacaciones": vacaciones, "puede_vacaciones": puede_vac}
+            "vacaciones": vacaciones, "puede_vacaciones": puede_vac, "vacaciones_modo": modo_vac}
 
 
 def _vacaciones_por_aprobar(empresa_id, yo):

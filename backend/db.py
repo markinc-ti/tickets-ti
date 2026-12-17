@@ -2258,6 +2258,93 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         CREATE INDEX IF NOT EXISTS idx_vac_asig_usuario ON vacaciones_asignaciones (empresa_id, usuario_id, id);
         -- Renglón del Excel "Control de vacaciones" de RH (fechas, antigüedad, quincenas, notas…), en JSON.
         ALTER TABLE vacaciones_asignaciones ADD COLUMN IF NOT EXISTS detalle TEXT;
+        -- Permisos y vacaciones (dic 2026, Mark Inc) -----------------------------------------------
+        -- Tipos de permiso que RH prende o apaga (+ / −); sin renglones = los de siempre.
+        CREATE TABLE IF NOT EXISTS rh_tipos_incidencia (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            clave TEXT NOT NULL,
+            nombre TEXT NOT NULL,
+            activo BOOLEAN NOT NULL DEFAULT TRUE,
+            propio BOOLEAN NOT NULL DEFAULT FALSE,
+            orden INTEGER NOT NULL DEFAULT 0,
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT,
+            UNIQUE (empresa_id, clave)
+        );
+        -- Día sin goce: 1 cada 60 días. RH/admin le puede dar uno antes (no se le anuncia al empleado).
+        CREATE TABLE IF NOT EXISTS rh_sin_goce_desbloqueos (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            usuario_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            otorgado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            motivo TEXT,
+            creado_en TEXT NOT NULL,
+            usado_incidencia_id INTEGER,
+            cancelado BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        -- Firmas de la encargada (líder) al autorizar vacaciones: se comparan con las anteriores.
+        CREATE TABLE IF NOT EXISTS rh_firmas_lider (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            usuario_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            firma TEXT NOT NULL,
+            parecido NUMERIC,
+            aceptada BOOLEAN NOT NULL DEFAULT TRUE,
+            origen TEXT,
+            creado_en TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_firmas_lider ON rh_firmas_lider (usuario_id, id);
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS dias_extra NUMERIC NOT NULL DEFAULT 0;
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS firma_lider_base64 TEXT;
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS firma_lider_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS firma_lider_en TEXT;
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS firma_lider_parecido NUMERIC;
+        ALTER TABLE vacaciones_microsip_solicitudes ADD COLUMN IF NOT EXISTS origen TEXT;
+        -- Días extra de vacaciones que regala la empresa (solo en la app, no en Microsip), con vigencia.
+        CREATE TABLE IF NOT EXISTS vacaciones_extra_grupos (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            nombre TEXT NOT NULL,
+            motivo TEXT,
+            dias NUMERIC NOT NULL,
+            vence DATE NOT NULL,
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT NOT NULL,
+            cancelado BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        CREATE TABLE IF NOT EXISTS vacaciones_extra (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            grupo_id INTEGER REFERENCES vacaciones_extra_grupos(id) ON DELETE CASCADE,
+            usuario_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            dias NUMERIC NOT NULL,
+            vence DATE NOT NULL,
+            motivo TEXT,
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT NOT NULL,
+            cancelado BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        CREATE INDEX IF NOT EXISTS idx_vac_extra_usuario ON vacaciones_extra (empresa_id, usuario_id);
+        -- Avisos de vacaciones por caducar / renovaciones ya hechas (para no repetirlos).
+        CREATE TABLE IF NOT EXISTS vacaciones_avisos (
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            usuario_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            clave TEXT NOT NULL,
+            enviado_en TEXT NOT NULL,
+            PRIMARY KEY (usuario_id, clave)
+        );
+        -- Descuentos de vacaciones que hace RH a varios (ej. la empresa acuerda no trabajar el 26 de diciembre).
+        CREATE TABLE IF NOT EXISTS vacaciones_descuentos (
+            id SERIAL PRIMARY KEY,
+            empresa_id INTEGER NOT NULL REFERENCES empresas(id) ON DELETE CASCADE,
+            fechas TEXT NOT NULL,
+            motivo TEXT,
+            alcance TEXT,
+            resultado TEXT,
+            creado_por_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+            creado_en TEXT NOT NULL
+        );
         -- Recibos de nómina (11 dic 2026): RH decide quién puede imprimir sus recibos en Mi cuenta.
         -- Por número de empleado de Microsip (no todos tienen usuario en la app). Sin renglón = no habilitado.
         CREATE TABLE IF NOT EXISTS nomina_impresion (
@@ -12775,6 +12862,11 @@ def _filas_vac_ms(cur):
         d = dict(r)
         d["fecha_inicio"] = d["fecha_inicio"].isoformat() if d.get("fecha_inicio") else None
         d["dias"] = float(d["dias"]) if d.get("dias") is not None else None
+        d["dias_extra"] = float(d.get("dias_extra") or 0)
+        # La firma de la encargada no viaja en las listas (pesa): solo si ya firmó.
+        d["firmada_lider"] = bool(d.pop("firma_lider_base64", None))
+        if d.get("firma_lider_parecido") is not None:
+            d["firma_lider_parecido"] = float(d["firma_lider_parecido"])
         filas.append(d)
     return filas
 
@@ -12876,7 +12968,9 @@ def _saldo_manual(asignacion, solicitudes):
                 "tomados": 0.0, "pendientes": round(sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente"), 2),
                 "disponibles": 0.0, "para_pedir": 0.0}
     desde = asignacion["creado_en"]
-    tomados = sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "aprobada" and (s.get("resuelto_en") or "") >= desde)
+    # Los días extra que regaló la empresa (dias_extra) no salen de lo asignado.
+    tomados = sum((s["dias"] or 0) - (s.get("dias_extra") or 0) for s in solicitudes
+                  if s["estado"] == "aprobada" and (s.get("resuelto_en") or "") >= desde)
     pendientes = sum(s["dias"] or 0 for s in solicitudes if s["estado"] == "pendiente")
     disp = asignacion["dias"] - tomados
     return {"asignados": asignacion["dias"], "asignado_en": desde, "nota": asignacion.get("nota"),
@@ -14448,6 +14542,19 @@ def incidencias_justifican_asistencia(empresa_id, desde, hasta):
                 continue
             a = _date_asis.fromisoformat(str(v["fecha_inicio"])[:10])
             b = a + timedelta(days=max(int(float(v["dias"])) - 1, 0))
+            r.setdefault(v["usuario_id"], []).append((a, b, "Vacaciones"))
+    except Exception:
+        pass
+    # Vacaciones aprobadas desde la app (incluye días extra que no se registran en Microsip).
+    try:
+        import calendario_laboral as _cal
+        for v in listar_solicitudes_vacaciones_microsip(empresa_id, None, "aprobada"):
+            a = _date_asis.fromisoformat(str(v["fecha_inicio"])[:10])
+            if a > hasta:
+                continue
+            b = _cal.rango_laboral(a, max(int(round(v["dias"] or 1)), 1))[1]
+            if b < desde:
+                continue
             r.setdefault(v["usuario_id"], []).append((a, b, "Vacaciones"))
     except Exception:
         pass
@@ -18218,3 +18325,347 @@ def es_maquila(empresa_id, usuario_id):
     r = cur.fetchone()
     cur.close(); conn.close()
     return bool(r and r["maquila"])
+
+
+
+# ======================= Permisos y vacaciones (dic 2026, Mark Inc) =======================
+
+NOMBRES_TIPO_INCIDENCIA = {
+    "permiso_horas": "Permiso por horas", "dia_libre_sin_goce": "Día libre sin goce de sueldo",
+    "enfermedad": "Falta por enfermedad", "lesion": "Lesión", "embarazo": "Embarazo", "accidente": "Accidente",
+    "incapacidad": "Incapacidad del IMSS", "otro": "Otro",
+}
+
+
+def tipos_incidencia_empresa(empresa_id, apagados_al_iniciar=()):
+    """Catálogo de tipos de permiso de la empresa. La primera vez se llena con los de siempre
+    (los de apagados_al_iniciar quedan apagados)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) AS n FROM rh_tipos_incidencia WHERE empresa_id = %s", (empresa_id,))
+    if not cur.fetchone()["n"]:
+        for i, clave in enumerate(TIPOS_INCIDENCIA_RH):
+            cur.execute("""INSERT INTO rh_tipos_incidencia (empresa_id, clave, nombre, activo, propio, orden, creado_en)
+                           VALUES (%s, %s, %s, %s, FALSE, %s, %s) ON CONFLICT DO NOTHING""",
+                        (empresa_id, clave, NOMBRES_TIPO_INCIDENCIA[clave], clave not in apagados_al_iniciar, i,
+                         ahora().isoformat(timespec="seconds")))
+        conn.commit()
+    cur.execute("""SELECT clave, nombre, activo, propio, orden FROM rh_tipos_incidencia WHERE empresa_id = %s
+                   ORDER BY orden, id""", (empresa_id,))
+    filas = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return filas
+
+
+def crear_tipo_incidencia(empresa_id, nombre, creado_por_id):
+    import re as _re
+    import unicodedata as _ud
+    base = _ud.normalize("NFD", nombre).encode("ascii", "ignore").decode().lower()
+    base = _re.sub(r"[^a-z0-9]+", "_", base).strip("_")[:30] or "tipo"
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT clave FROM rh_tipos_incidencia WHERE empresa_id = %s", (empresa_id,))
+    usadas = {r["clave"] for r in cur.fetchall()}
+    clave, n = f"propio_{base}", 2
+    while clave in usadas:
+        clave = f"propio_{base}_{n}"; n += 1
+    cur.execute("SELECT COALESCE(MAX(orden), 0) + 1 AS o FROM rh_tipos_incidencia WHERE empresa_id = %s", (empresa_id,))
+    orden = cur.fetchone()["o"]
+    cur.execute("""INSERT INTO rh_tipos_incidencia (empresa_id, clave, nombre, activo, propio, orden, creado_por_id, creado_en)
+                   VALUES (%s, %s, %s, TRUE, TRUE, %s, %s, %s)""",
+                (empresa_id, clave, nombre, orden, creado_por_id, ahora().isoformat(timespec="seconds")))
+    conn.commit()
+    cur.close(); conn.close()
+    return clave
+
+
+def activar_tipo_incidencia(empresa_id, clave, activo):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE rh_tipos_incidencia SET activo = %s WHERE empresa_id = %s AND clave = %s", (activo, empresa_id, clave))
+    ok = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return ok
+
+
+def dias_sin_goce_usuario(empresa_id, usuario_id):
+    """Días sin goce de la persona que cuentan para el límite: aprobados/pagados y los que están en trámite."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, fecha_inicio, fecha_fin, estado, creado_en FROM incidencias_rh
+                   WHERE empresa_id = %s AND usuario_id = %s AND tipo = 'dia_libre_sin_goce'
+                     AND estado NOT IN ('rechazada', 'cancelada')
+                     AND COALESCE(motivo, '') NOT LIKE 'Generado automáticamente%%'
+                   ORDER BY LEFT(COALESCE(fecha_fin, fecha_inicio), 10) DESC, id DESC""", (empresa_id, usuario_id))
+    filas = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return filas
+
+
+def desbloqueo_sin_goce_vigente(empresa_id, usuario_id):
+    """El desbloqueo que RH dio y que todavía no se usa (o cuyo permiso se rechazó)."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT d.*, o.nombre_completo AS otorgado_por_nombre FROM rh_sin_goce_desbloqueos d
+                   LEFT JOIN users o ON o.id = d.otorgado_por_id
+                   LEFT JOIN incidencias_rh i ON i.id = d.usado_incidencia_id
+                   WHERE d.empresa_id = %s AND d.usuario_id = %s AND NOT d.cancelado
+                     AND (d.usado_incidencia_id IS NULL OR i.id IS NULL OR i.estado IN ('rechazada', 'cancelada'))
+                   ORDER BY d.id DESC LIMIT 1""", (empresa_id, usuario_id))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return dict(r) if r else None
+
+
+def crear_desbloqueo_sin_goce(empresa_id, usuario_id, otorgado_por_id, motivo):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO rh_sin_goce_desbloqueos (empresa_id, usuario_id, otorgado_por_id, motivo, creado_en)
+                   VALUES (%s, %s, %s, %s, %s) RETURNING id""",
+                (empresa_id, usuario_id, otorgado_por_id, motivo, ahora().isoformat(timespec="seconds")))
+    nuevo = cur.fetchone()["id"]
+    conn.commit()
+    cur.close(); conn.close()
+    return nuevo
+
+
+def cancelar_desbloqueos_sin_goce(empresa_id, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""UPDATE rh_sin_goce_desbloqueos SET cancelado = TRUE
+                   WHERE empresa_id = %s AND usuario_id = %s AND NOT cancelado AND usado_incidencia_id IS NULL""",
+                (empresa_id, usuario_id))
+    n = cur.rowcount
+    conn.commit()
+    cur.close(); conn.close()
+    return n
+
+
+def usar_desbloqueo_sin_goce(desbloqueo_id, incidencia_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE rh_sin_goce_desbloqueos SET usado_incidencia_id = %s WHERE id = %s", (incidencia_id, desbloqueo_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+# ---- Firma de la líder (encargada) ----
+
+def firmas_lider_anteriores(empresa_id, usuario_id, limite=8):
+    """Las últimas firmas de esa persona: las que hizo al autorizar vacaciones y las de permisos que aceptó."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT firma FROM rh_firmas_lider WHERE empresa_id = %s AND usuario_id = %s AND aceptada
+                   ORDER BY id DESC LIMIT %s""", (empresa_id, usuario_id, limite))
+    firmas = [r["firma"] for r in cur.fetchall()]
+    if len(firmas) < limite:
+        cur.execute("""SELECT firma_encargado_base64 AS firma FROM incidencias_rh
+                       WHERE empresa_id = %s AND firma_encargado_por_id = %s AND firma_encargado_base64 IS NOT NULL
+                       ORDER BY id DESC LIMIT %s""", (empresa_id, usuario_id, limite - len(firmas)))
+        firmas += [r["firma"] for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return firmas
+
+
+def guardar_firma_lider(empresa_id, usuario_id, firma, parecido, aceptada, origen):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO rh_firmas_lider (empresa_id, usuario_id, firma, parecido, aceptada, origen, creado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                (empresa_id, usuario_id, firma, parecido, aceptada, origen, ahora().isoformat(timespec="seconds")))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def poner_firma_lider_vacacion(solicitud_id, lider_id, firma, parecido):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""UPDATE vacaciones_microsip_solicitudes SET firma_lider_base64 = %s, firma_lider_por_id = %s,
+                          firma_lider_en = %s, firma_lider_parecido = %s WHERE id = %s""",
+                (firma, lider_id, ahora().isoformat(timespec="seconds"), parecido, solicitud_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def firma_lider_vacacion(solicitud_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT v.firma_lider_base64, v.firma_lider_por_id, u.nombre_completo AS nombre
+                   FROM vacaciones_microsip_solicitudes v LEFT JOIN users u ON u.id = v.firma_lider_por_id WHERE v.id = %s""",
+                (solicitud_id,))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return dict(r) if r else {}
+
+
+def poner_dias_extra_vacacion(solicitud_id, dias_extra):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE vacaciones_microsip_solicitudes SET dias_extra = %s WHERE id = %s", (dias_extra, solicitud_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def marcar_origen_vacacion(solicitud_id, origen):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE vacaciones_microsip_solicitudes SET origen = %s WHERE id = %s", (origen, solicitud_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+# ---- Días extra (regalo de la empresa, solo en la app) ----
+
+def crear_grupo_vacaciones_extra(empresa_id, nombre, motivo, dias, vence, usuario_ids, creado_por_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    now = ahora().isoformat(timespec="seconds")
+    cur.execute("""INSERT INTO vacaciones_extra_grupos (empresa_id, nombre, motivo, dias, vence, creado_por_id, creado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""", (empresa_id, nombre, motivo, dias, vence, creado_por_id, now))
+    gid = cur.fetchone()["id"]
+    for uid in usuario_ids:
+        cur.execute("""INSERT INTO vacaciones_extra (empresa_id, grupo_id, usuario_id, dias, vence, motivo, creado_por_id, creado_en)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""", (empresa_id, gid, uid, dias, vence, motivo or nombre, creado_por_id, now))
+    conn.commit()
+    cur.close(); conn.close()
+    return gid
+
+
+def listar_grupos_vacaciones_extra(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT g.*, c.nombre_completo AS creado_por_nombre,
+                          (SELECT COUNT(*) FROM vacaciones_extra e WHERE e.grupo_id = g.id AND NOT e.cancelado) AS personas
+                   FROM vacaciones_extra_grupos g LEFT JOIN users c ON c.id = g.creado_por_id
+                   WHERE g.empresa_id = %s ORDER BY g.id DESC""", (empresa_id,))
+    filas = []
+    for r in cur.fetchall():
+        d = dict(r)
+        d["dias"] = float(d["dias"]); d["vence"] = d["vence"].isoformat()
+        filas.append(d)
+    cur.execute("""SELECT e.grupo_id, e.usuario_id, u.nombre_completo FROM vacaciones_extra e JOIN users u ON u.id = e.usuario_id
+                   WHERE e.empresa_id = %s AND NOT e.cancelado AND e.grupo_id IS NOT NULL ORDER BY u.nombre_completo""", (empresa_id,))
+    gente = {}
+    for r in cur.fetchall():
+        gente.setdefault(r["grupo_id"], []).append({"usuario_id": r["usuario_id"], "nombre": r["nombre_completo"]})
+    for g in filas:
+        g["gente"] = gente.get(g["id"], [])
+    cur.close(); conn.close()
+    return filas
+
+
+def cancelar_grupo_vacaciones_extra(empresa_id, grupo_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE vacaciones_extra_grupos SET cancelado = TRUE WHERE empresa_id = %s AND id = %s", (empresa_id, grupo_id))
+    cur.execute("UPDATE vacaciones_extra SET cancelado = TRUE WHERE empresa_id = %s AND grupo_id = %s", (empresa_id, grupo_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def dias_extra_usuario(empresa_id, usuario_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT id, dias, vence, motivo, creado_en FROM vacaciones_extra
+                   WHERE empresa_id = %s AND usuario_id = %s AND NOT cancelado ORDER BY vence, id""", (empresa_id, usuario_id))
+    filas = []
+    for r in cur.fetchall():
+        d = dict(r)
+        d["dias"] = float(d["dias"]); d["vence"] = d["vence"].isoformat()
+        filas.append(d)
+    cur.close(); conn.close()
+    return filas
+
+
+def saldo_dias_extra(empresa_id, usuario_id, solicitudes=None, a_la_fecha=None):
+    """Reparte lo ya usado (dias_extra de las vacaciones aprobadas, en orden de fecha) entre los regalos (los que
+    vencen primero) y regresa lo que queda vigente a la fecha: {"vigentes", "detalle": [{dias, restan, vence, motivo}]}."""
+    regalos = dias_extra_usuario(empresa_id, usuario_id)
+    if not regalos:
+        return {"vigentes": 0.0, "detalle": []}
+    if solicitudes is None:
+        solicitudes = listar_solicitudes_vacaciones_microsip(empresa_id, usuario_id)
+    for g in regalos:
+        g["restan"] = g["dias"]
+    usos = sorted([s for s in solicitudes if s["estado"] == "aprobada" and (s.get("dias_extra") or 0) > 0],
+                  key=lambda s: (s["fecha_inicio"] or "", s["id"]))
+    for s in usos:
+        falta = s["dias_extra"]
+        for g in regalos:
+            if falta <= 0:
+                break
+            if g["restan"] > 0 and g["vence"] >= (s["fecha_inicio"] or "")[:10]:
+                t = min(g["restan"], falta)
+                g["restan"] -= t; falta -= t
+    hoy = (a_la_fecha or ahora().date()).isoformat()
+    vivos = [g for g in regalos if g["restan"] > 0 and g["vence"] >= hoy]
+    return {"vigentes": round(sum(g["restan"] for g in vivos), 2),
+            "detalle": [{"dias": g["dias"], "restan": round(g["restan"], 2), "vence": g["vence"], "motivo": g["motivo"]} for g in regalos]}
+
+
+# ---- Avisos y renovaciones (para no repetir) ----
+
+def aviso_vacaciones_hecho(usuario_id, clave):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT 1 AS x FROM vacaciones_avisos WHERE usuario_id = %s AND clave = %s", (usuario_id, clave))
+    r = cur.fetchone()
+    cur.close(); conn.close()
+    return bool(r)
+
+
+def marcar_aviso_vacaciones(empresa_id, usuario_id, clave):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO vacaciones_avisos (empresa_id, usuario_id, clave, enviado_en) VALUES (%s, %s, %s, %s)
+                   ON CONFLICT DO NOTHING""", (empresa_id, usuario_id, clave, ahora().isoformat(timespec="seconds")))
+    nuevo = cur.rowcount > 0
+    conn.commit()
+    cur.close(); conn.close()
+    return nuevo
+
+
+def registrar_descuento_vacaciones(empresa_id, fechas, motivo, alcance, resultado, creado_por_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""INSERT INTO vacaciones_descuentos (empresa_id, fechas, motivo, alcance, resultado, creado_por_id, creado_en)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (empresa_id, ",".join(fechas), motivo, alcance, json.dumps(resultado, ensure_ascii=False), creado_por_id,
+                 ahora().isoformat(timespec="seconds")))
+    nuevo = cur.fetchone()["id"]
+    conn.commit()
+    cur.close(); conn.close()
+    return nuevo
+
+
+def listar_descuentos_vacaciones(empresa_id, limite=30):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT d.*, c.nombre_completo AS creado_por_nombre FROM vacaciones_descuentos d
+                   LEFT JOIN users c ON c.id = d.creado_por_id WHERE d.empresa_id = %s ORDER BY d.id DESC LIMIT %s""",
+                (empresa_id, limite))
+    filas = []
+    for r in cur.fetchall():
+        d = dict(r)
+        try:
+            d["resultado"] = json.loads(d["resultado"] or "{}")
+        except ValueError:
+            d["resultado"] = {}
+        filas.append(d)
+    cur.close(); conn.close()
+    return filas
+
+
+def personas_para_vacaciones(empresa_id):
+    """Personas activas con lo necesario para filtrar por área (departamento) o sucursal."""
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("""SELECT u.id, u.nombre_completo, u.numero_empleado, u.puesto, u.departamento, u.sucursal_id,
+                          s.nombre AS sucursal_nombre, u.fecha_ingreso_ajustada
+                   FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
+                   WHERE u.empresa_id = %s AND u.activo AND u.rol <> 'master' AND COALESCE(u.maquila, FALSE) = FALSE
+                   ORDER BY u.nombre_completo""", (empresa_id,))
+    filas = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    return filas

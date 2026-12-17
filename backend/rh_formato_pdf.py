@@ -237,6 +237,10 @@ def generar(d):
         filas_p.append(("Jefe directo", p.get("jefe_directo")))
     y = seccion("Datos del colaborador", filas_p, y)
     y = seccion("Detalle de la solicitud", list(d.get("detalle") or []), y)
+    if d.get("nota"):          # ej. la leyenda de la prima vacacional
+        y -= 4 * mm
+        y = _texto_ajustado(c, d["nota"], m + 1 * mm, y, ancho - 2 * mm, fuente="Helvetica-Bold", tam=7.2,
+                            interlinea=9, color=TINTA) + 9 - 2 * mm
 
     # Motivo (nunca se imprime)
     y -= 8 * mm

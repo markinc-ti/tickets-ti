@@ -1167,6 +1167,7 @@ button.sgc-kpi { cursor:pointer; box-shadow:none; } button.sgc-kpi:hover { borde
       <button class="secondary" onclick="volverATableroDesdeRH()">← Menú principal</button>
       <button class="secondary" id="btnReporteRHPDF" onclick="descargarReporte(this, '/api/rh/reporte', 'incidencias_rh', 'pdf')" style="display:none;">Descargar PDF</button>
       <button class="secondary" onclick="abrirSolicitarPagoHoras()">🕒 Registrar horas pagadas</button>
+      <button class="secondary" id="btnTiposPermisoRH" onclick="abrirTiposPermisoRH()" style="display:none;" title="Tipos de permiso (+ / −) y día sin goce antes de tiempo">⚙️ Tipos de permiso</button>
       <button class="primary" onclick="abrirCrearIncidenciaRH()">+ Nueva incidencia</button>
       <button class="secondary" onclick="cerrarSesionConConfirmacion()">Salir</button>
     </div>
@@ -1967,6 +1968,7 @@ function abrirMiCuenta() {
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2>Mi cuenta</h2>
     <p style="font-size:12px; color:var(--muted);">${escapeHtml(SESION.usuario.nombre)} (${escapeHtml(SESION.usuario.username)})</p>
+    <button class="secondary" style="width:100%; margin:4px 0 14px;" onclick="abrirMisVacaciones()">🏖️ Mis vacaciones — saldo, histórico y pedir días</button>
     <div id="miNominaContenido" style="margin-bottom:18px;"><p style="color:var(--muted); font-size:12px;">Buscando tus datos de nómina…</p></div>
     <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Cambiar contraseña</label>
     <div class="field"><label>Contraseña actual</label><input type="password" id="mc_actual" /></div>
@@ -6111,6 +6113,387 @@ async function descargarAnalisisReparaciones(boton) {
     boton.textContent = textoOriginal;
     boton.disabled = false;
   }
+}
+
+// ==================== Permisos y vacaciones (dic 2026, Mark Inc) ====================
+// Tipos de permiso con + / − (RH), día sin goce 1 cada 60 días (RH lo habilita antes), vacaciones que autoriza la
+// encargada con su firma, descontar días a varios, días extra con vigencia y vacaciones por caducar.
+
+function _esRhOAdmin() { return SESION.usuario.rol === 'admin' || !!(META.mis_permisos || {}).acceso_datos_empleado_rh; }
+function _fDMY(s) { if (!s) return '—'; const [a, m, d] = String(s).slice(0, 10).split('-'); return `${d}/${m}/${a}`; }
+
+// Sin «Permiso por horas» activo, en los formularios no sale la casilla de horas.
+function _ocultarPorHoras(p) {
+  if (META.incidencias_por_horas !== false) return;
+  const caja = document.getElementById(p + '_es_por_horas');
+  if (caja) { caja.checked = false; caja.closest('label').style.display = 'none'; }
+  const wrap = document.getElementById(p + '_horas_wrap'); if (wrap) wrap.style.display = 'none';
+  const nota = document.getElementById(p + '_nota_horas');
+  if (nota && document.getElementById(p + '_tipo') && document.getElementById(p + '_tipo').value === 'dia_libre_sin_goce') nota.textContent = 'Es por el día completo.';
+  else if (nota) nota.textContent = '';
+}
+
+// Al pedir un permiso: si el día sin goce está bloqueado, la opción sale apagada con los días que faltan.
+async function _marcarSinGoce(p) {
+  try {
+    const r = await api('/api/rh/incidencias/tipos');
+    const sel = document.getElementById(p + '_tipo'); if (!sel) return;
+    const op = [...sel.options].find(o => o.value === 'dia_libre_sin_goce');
+    if (op && r.sin_goce && r.sin_goce.limite && !r.sin_goce.puede) {
+      op.disabled = true;
+      op.textContent = `${NOMBRES_TIPO_INCIDENCIA_RH.dia_libre_sin_goce} — ${r.sin_goce.en_tramite ? 'ya tienes uno en trámite' : `disponible en ${r.sin_goce.faltan_dias} día(s)`}`;
+      if (sel.value === 'dia_libre_sin_goce') { const otra = [...sel.options].find(o => !o.disabled); if (otra) { sel.value = otra.value; tipoIncidenciaPorHoras(p); } }
+    } else if (op && r.sin_goce && r.sin_goce.limite) {
+      op.textContent = `${NOMBRES_TIPO_INCIDENCIA_RH.dia_libre_sin_goce} (1 cada ${r.sin_goce.dias_entre} días)`;
+    }
+  } catch (e) {}
+}
+
+// ---- RH: ⚙️ Tipos de permiso (+ / −) y 🔓 día sin goce antes de tiempo ----
+async function abrirTiposPermisoRH() {
+  document.getElementById('modalContent').innerHTML = `<button class="close-btn" onclick="cerrarModal()">cerrar</button><h2>⚙️ Tipos de permiso</h2><p style="color:var(--muted);">Cargando…</p>`;
+  abrirModal();
+  let r;
+  try { r = await api('/api/rh/tipos-incidencia'); } catch (e) { document.getElementById('modalContent').innerHTML += `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  const filas = r.tipos.map(t => `<tr style="${t.activo ? '' : 'opacity:.5;'}">
+      <td>${escapeHtml(t.nombre)}${t.propio ? ' <span style="font-size:10px; color:var(--muted);">(agregado por RH)</span>' : ''}</td>
+      <td>${t.activo ? '✅ Se puede pedir' : 'Apagado'}</td>
+      <td>${t.activo ? `<button class="secondary" style="padding:4px 10px;" title="Quitar (ya no se podrá pedir)" onclick="_tipoPermisoActivar('${t.clave}', false, this)">−</button>`
+                     : `<button class="secondary" style="padding:4px 10px;" title="Volver a prender" onclick="_tipoPermisoActivar('${t.clave}', true, this)">+</button>`}</td></tr>`).join('');
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>⚙️ Tipos de permiso</h2>
+    <p style="font-size:12px; color:var(--muted);">Lo que la gente puede elegir al pedir un permiso. Con <b>−</b> lo quitas y con <b>+</b> lo vuelves a prender o agregas uno nuevo (por día completo). Los permisos que ya existen no cambian.</p>
+    <table class="users"><tbody>${filas}</tbody></table>
+    <div style="display:flex; gap:6px; margin:10px 0 4px;">
+      <input id="tp_nuevo" placeholder="Nombre del tipo nuevo (ej. Trámite personal)" style="flex:1; margin:0;" />
+      <button class="primary" onclick="_tipoPermisoAgregar(this)">+ Agregar</button>
+    </div>
+    <div id="tp_err" class="error-msg"></div>
+    <h3 style="margin:22px 0 6px;">🔓 Día sin goce antes de tiempo</h3>
+    <p style="font-size:12px; color:var(--muted);">Cada persona tiene 1 día sin goce cada 60 días. Por una emergencia puedes habilitarle uno antes. A la persona no se le dice: solo le vuelve a salir la opción.</p>
+    <div style="display:flex; gap:6px;">
+      <select id="sg_persona" style="flex:1;"><option value="">— elige a la persona —</option></select>
+      <button class="secondary" onclick="_sinGoceVer()">Ver</button>
+    </div>
+    <div id="sg_estado" style="margin-top:8px;"></div>`;
+  try {
+    const gente = await api('/api/rh/sin-goce');
+    document.getElementById('sg_persona').innerHTML += gente.personas.map(p => `<option value="${p.id}">${escapeHtml(p.nombre)}${p.numero_empleado ? ' (' + escapeHtml(p.numero_empleado) + ')' : ''}</option>`).join('');
+  } catch (e) {}
+}
+async function _tipoPermisoActivar(clave, activo, btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try { await api(`/api/rh/tipos-incidencia/${encodeURIComponent(clave)}`, { method: 'PUT', body: JSON.stringify({ activo }) }); await cargarMeta(); abrirTiposPermisoRH(); }
+    catch (e) { document.getElementById('tp_err').textContent = e.message; }
+  });
+}
+async function _tipoPermisoAgregar(btn) {
+  const nombre = document.getElementById('tp_nuevo').value.trim();
+  if (nombre.length < 3) { document.getElementById('tp_err').textContent = 'Escribe el nombre.'; return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try { await api('/api/rh/tipos-incidencia', { method: 'POST', body: JSON.stringify({ nombre }) }); await cargarMeta(); abrirTiposPermisoRH(); }
+    catch (e) { document.getElementById('tp_err').textContent = e.message; }
+  });
+}
+async function _sinGoceVer() {
+  const id = document.getElementById('sg_persona').value, caja = document.getElementById('sg_estado');
+  if (!id) return;
+  caja.innerHTML = '<p style="font-size:12px; color:var(--muted);">Consultando…</p>';
+  try { _sinGocePintar(await api(`/api/rh/sin-goce/${id}`)); } catch (e) { caja.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
+}
+function _sinGocePintar(r) {
+  const caja = document.getElementById('sg_estado'), id = document.getElementById('sg_persona').value;
+  if (!r.limite) { caja.innerHTML = '<p style="font-size:12px;">En esta empresa no hay límite de días sin goce.</p>'; return; }
+  caja.innerHTML = `<div class="card" style="font-size:13px;">
+    ${r.ultimo ? `Último día sin goce: <b>${_fDMY(r.ultimo)}</b>. ` : 'No ha usado día sin goce. '}
+    ${r.en_tramite ? '<br>Tiene uno <b>en trámite</b>.' : ''}
+    ${r.desbloqueo ? `<br>🔓 <b>Habilitado</b> por ${escapeHtml(r.desbloqueo.otorgado_por_nombre || '')} el ${_fDMY(r.desbloqueo.creado_en)}: ${escapeHtml(r.desbloqueo.motivo || '')}
+        <div><button class="secondary" style="margin-top:6px;" onclick="_sinGoceQuitar(${id}, this)">Quitar lo habilitado</button></div>`
+      : r.puede ? '<br>✅ Puede pedirlo.' : `<br>⛔ Puede pedir otro en <b>${r.faltan_dias} día(s)</b> (${_fDMY(r.disponible_desde)}).
+        <div class="field" style="margin:8px 0 4px;"><label>Motivo (solo lo ve RH)</label><input id="sg_motivo" placeholder="ej. Emergencia familiar" /></div>
+        <button class="primary" onclick="_sinGoceHabilitar(${id}, this)">🔓 Habilitarle un día sin goce</button>`}
+    <div id="sg_err" class="error-msg"></div></div>`;
+}
+async function _sinGoceHabilitar(id, btn) {
+  const motivo = (document.getElementById('sg_motivo') || {}).value || '';
+  if (motivo.trim().length < 3) { document.getElementById('sg_err').textContent = 'Escribe el motivo.'; return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try { _sinGocePintar(await api(`/api/rh/sin-goce/${id}/habilitar`, { method: 'POST', body: JSON.stringify({ motivo }) })); mostrarExito('Listo: ya puede pedir su día sin goce'); }
+    catch (e) { document.getElementById('sg_err').textContent = e.message; }
+  });
+}
+async function _sinGoceQuitar(id, btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try { _sinGocePintar(await api(`/api/rh/sin-goce/${id}/quitar`, { method: 'POST' })); } catch (e) { document.getElementById('sg_err').textContent = e.message; }
+  });
+}
+
+// ---- Encargada: vacaciones de su gente, se autorizan con su firma (se compara con sus firmas anteriores) ----
+async function _vacacionesPorFirmarHtml() {
+  let r;
+  try { r = await api('/api/rh/por-autorizar'); } catch (e) { return ''; }
+  if (r.vacaciones_modo !== 'firma') return '';
+  window._VAC_LIDER = r.vacaciones || [];
+  return `<h3 style="margin:22px 0 6px;">🏖️ Vacaciones por autorizar</h3>
+    <p style="font-size:12px; color:var(--muted); margin-bottom:8px;">Las autorizas con tu firma. Se compara con tus firmas anteriores: firma como siempre lo haces. Al autorizarlas quedan registradas en Microsip.</p>
+    <table class="users"><thead><tr><th>Persona</th><th>Desde</th><th>Días</th><th>Nota</th><th></th></tr></thead><tbody>
+    ${window._VAC_LIDER.map((v, i) => `<tr><td>${escapeHtml(v.usuario_nombre || '')}</td>
+      <td>${_fDMY(v.fecha_inicio)}${v.fecha_regreso ? `<div style="font-size:10px; color:var(--muted);">al ${_fDMY(v.fecha_fin)} · regresa ${_fDMY(v.fecha_regreso)}</div>` : ''}</td>
+      <td>${v.dias}</td><td style="max-width:220px;">${escapeHtml(v.descripcion || '—')}${v.error ? `<div style="font-size:11px; color:#B7791F;">${escapeHtml(v.error)}</div>` : ''}</td>
+      <td><button class="primary" style="padding:5px 10px; font-size:11px;" onclick="_abrirFirmaVacacion(${i})">Ver y firmar</button></td></tr>`).join('')
+      || '<tr><td colspan="5" class="empty-col">— no hay vacaciones esperando tu firma —</td></tr>'}
+    </tbody></table>`;
+}
+let _firmaVacVacia = true;
+function _abrirFirmaVacacion(i) {
+  const v = window._VAC_LIDER[i];
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🏖️ Autorizar vacaciones</h2>
+    <table class="users" style="margin-bottom:12px;">
+      <tr><td><b>Persona</b></td><td>${escapeHtml(v.usuario_nombre || '')}${v.usuario_puesto ? ' — ' + escapeHtml(v.usuario_puesto) : ''}</td></tr>
+      <tr><td><b>Días</b></td><td>${v.dias}: del ${_fDMY(v.fecha_inicio)} al ${_fDMY(v.fecha_fin)} · regresa el ${_fDMY(v.fecha_regreso)}</td></tr>
+      <tr><td><b>Nota</b></td><td>${escapeHtml(v.descripcion || '—')}</td></tr>
+    </table>
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase;">Tu firma (como siempre la haces)</label>
+    <canvas id="firma_vac_canvas" width="500" height="140" style="width:100%; height:140px; background:var(--substrate); border:1px solid rgba(155,157,159,0.3); touch-action:none; cursor:crosshair;"></canvas>
+    <div style="display:flex; gap:8px; margin: 8px 0 12px;"><button class="secondary" style="flex:1;" onclick="limpiarFirmaCanvas('firma_vac_canvas'); _firmaVacVacia = true;">Limpiar firma</button></div>
+    <div id="firmaVacMsg" class="error-msg"></div>
+    <button class="primary" style="width:100%;" onclick="_firmarVacacion(${v.id}, this)">Firmar y autorizar</button>
+    <div style="margin-top:14px; border-top:1px solid rgba(155,157,159,0.3); padding-top:12px;">
+      <div class="field"><label>Si no la autorizas, motivo</label><input id="firmaVacMotivo" placeholder="ej. Esas fechas hay inventario" /></div>
+      <button class="danger" style="width:100%;" onclick="_rechazarVacacionLider(${v.id}, this)">No autorizar</button>
+    </div>`;
+  abrirModal();
+  _firmaVacVacia = true;
+  inicializarFirmaCanvas('firma_vac_canvas', () => { _firmaVacVacia = false; });
+}
+async function _firmarVacacion(id, btn) {
+  const msg = document.getElementById('firmaVacMsg');
+  if (_firmaVacVacia) { msg.textContent = 'Falta tu firma.'; return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api(`/api/rh/vacaciones-microsip/${id}/firmar-lider`, { method: 'POST', body: JSON.stringify({ firma_base64: document.getElementById('firma_vac_canvas').toDataURL('image/png') }) });
+      cerrarModal(); mostrarExito('Vacaciones autorizadas y registradas en Microsip');
+      if (typeof renderIncidenciasPendientesEncargado === 'function') await renderIncidenciasPendientesEncargado();
+    } catch (e) {
+      msg.textContent = e.message;
+      limpiarFirmaCanvas('firma_vac_canvas'); _firmaVacVacia = true;
+    }
+  });
+}
+async function _rechazarVacacionLider(id, btn) {
+  const motivo = document.getElementById('firmaVacMotivo').value.trim();
+  if (motivo.length < 3) { document.getElementById('firmaVacMsg').textContent = 'Escribe el motivo.'; return; }
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      await api(`/api/rh/vacaciones-microsip/${id}/rechazar-lider`, { method: 'POST', body: JSON.stringify({ motivo }) });
+      cerrarModal(); mostrarExito('Listo: no se autorizaron');
+      if (typeof renderIncidenciasPendientesEncargado === 'function') await renderIncidenciasPendientesEncargado();
+    } catch (e) { document.getElementById('firmaVacMsg').textContent = e.message; }
+  });
+}
+
+// ---- Mis vacaciones (Mark Inc): datos del colaborador, por caducar, días extra, bloqueo, histórico con filtros ----
+let MV_HIST = { anio: '', mes: '', estado: '' };
+function _mvCabeceraHtml(d) {
+  if (!d.empleado) return '';
+  const e = d.empleado, a = e.antiguedad;
+  const caja = (t, v, sub, color) => `<div class="card" style="flex:1; min-width:150px; padding:10px 12px;${color ? ` border-left:3px solid ${color};` : ''}">
+      <div style="font-size:10px; color:var(--muted); text-transform:uppercase;">${t}</div><div style="font-weight:700; font-size:14px;">${v}</div>${sub ? `<div style="font-size:11px; color:var(--muted);">${sub}</div>` : ''}</div>`;
+  const cad = (d.por_caducar || []).map(c => `<div style="font-size:13px; color:${c.faltan <= 60 ? '#B7791F' : 'inherit'}; margin:2px 0;">
+      ⏳ <b>${c.dias}</b> día(s) ${c.tipo === 'anterior' ? 'del periodo anterior' : 'de tu periodo actual'} vencen el <b>${_fDMY(c.vence)}</b> (faltan ${c.faltan} días)${c.faltan <= 60 ? ' — pídelos pronto: si no los usas, se perderán.' : ''}</div>`).join('');
+  const extra = (d.dias_extra && d.dias_extra.detalle || []).filter(x => x.restan > 0).map(x => `<div style="font-size:13px; margin:2px 0;">🎁 <b>${x.restan}</b> día(s) extra (${escapeHtml(x.motivo || '')}) — úsalos antes del <b>${_fDMY(x.vence)}</b></div>`).join('');
+  const quien = d.autoriza && d.autoriza.tipo === 'lider' ? `Las autoriza tu encargada con su firma: <b>${escapeHtml(d.autoriza.lideres.map(l => l.nombre).join(', '))}</b>.` : 'Las autoriza Recursos Humanos.';
+  return `
+    <div style="display:flex; gap:10px; flex-wrap:wrap; margin:8px 0;">
+      ${caja('Colaborador', escapeHtml(e.nombre_completo || ''), [e.puesto, e.numero_empleado ? 'No. ' + e.numero_empleado : ''].filter(Boolean).map(escapeHtml).join(' · '))}
+      ${caja('Antigüedad', a ? escapeHtml(a.texto) : '—', a ? 'Ingreso: ' + _fDMY(a.fecha_ingreso) : '')}
+      ${d.renovacion ? caja('Se renuevan', _fDMY(d.renovacion.fecha), `en ${d.renovacion.faltan} días (tu aniversario)`) : ''}
+    </div>
+    ${cad || extra ? `<div class="card" style="margin:8px 0;">${cad}${extra}</div>` : ''}
+    ${d.bloqueado ? `<div class="card" style="margin:8px 0; background:rgba(216,25,47,0.08); font-size:13px;">🔒 ${escapeHtml(d.mensaje_bloqueo || '')}</div>` : ''}
+    <p style="font-size:12px; color:var(--muted); margin:6px 0;">${quien}</p>`;
+}
+function _mvHistoricoHtml(sols, filaHtml) {
+  if (!sols.length) return '';
+  const anios = [...new Set(sols.map(s => String(s.fecha_inicio).slice(0, 4)))].sort().reverse();
+  const meses = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+  const lista = sols.filter(s => (!MV_HIST.anio || String(s.fecha_inicio).slice(0, 4) === MV_HIST.anio)
+    && (!MV_HIST.mes || String(s.fecha_inicio).slice(5, 7) === MV_HIST.mes) && (!MV_HIST.estado || s.estado === MV_HIST.estado));
+  const grupos = {};
+  lista.forEach(s => { const k = String(s.fecha_inicio).slice(0, 7); (grupos[k] = grupos[k] || []).push(s); });
+  const sel = (id, val, opciones, todos) => `<select style="width:auto; margin:0;" onchange="MV_HIST.${id}=this.value; _mvRepintarHistorico();"><option value="">${todos}</option>${opciones.map(([v, t]) => `<option value="${v}" ${v === val ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  return `<div id="mv_hist">
+    <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:16px;">Mi histórico</label>
+    <div style="display:flex; gap:6px; flex-wrap:wrap; margin:6px 0;">
+      ${sel('anio', MV_HIST.anio, anios.map(a => [a, a]), 'Todos los años')}
+      ${sel('mes', MV_HIST.mes, meses.map((m, i) => [String(i + 1).padStart(2, '0'), m]), 'Todos los meses')}
+      ${sel('estado', MV_HIST.estado, [['aprobada', '✅ Aprobadas'], ['pendiente', '⏳ Pendientes'], ['rechazada', '❌ Rechazadas'], ['cancelada', 'Canceladas']], 'Todos los estados')}
+    </div>
+    ${Object.keys(grupos).sort().reverse().map(k => `
+      <div style="font-weight:700; margin:10px 0 4px;">${meses[+k.slice(5, 7) - 1]} ${k.slice(0, 4)} · ${grupos[k].filter(s => s.estado === 'aprobada').reduce((t, s) => t + (s.dias || 0), 0)} día(s) aprobados</div>
+      <table class="users"><thead><tr><th>Desde</th><th>Días</th><th>Nota</th><th>Estado</th><th></th></tr></thead><tbody>${grupos[k].map(filaHtml).join('')}</tbody></table>`).join('')
+      || '<p style="font-size:12px; color:var(--muted);">No hay nada con esos filtros.</p>'}
+  </div>`;
+}
+function _mvRepintarHistorico() {
+  const caja = document.getElementById('mv_hist');
+  if (caja && window._MV_DATOS) caja.outerHTML = _mvHistoricoHtml(window._MV_DATOS.solicitudes || [], window._MV_FILA);
+}
+
+// ---- RH → Vacaciones: ➖ Descontar a varios, 🎁 Días extra, ⏳ Por caducar ----
+let VAC_RH = { personas: [], areas: [], sucursales: [], descuentos: [], sel: new Set(), modo: 'sucursal', grupos: [] };
+async function _vacRhCargarPersonas() {
+  const r = await api('/api/rh/vacaciones/personas');
+  Object.assign(VAC_RH, { personas: r.personas, areas: r.areas, sucursales: r.sucursales, descuentos: r.descuentos });
+}
+function _vacRhTabs() {
+  return `<div class="admin-tabs" style="margin-bottom:12px;">
+    ${['pendiente', 'aprobada', 'rechazada', 'cancelada', 'todas'].map(k => `<button class="admin-tab" onclick="VACACIONES_AJUSTE_FILTRO='${k}'; renderVacacionesAjusteRH();">${{ pendiente: '⏳ Pendientes', aprobada: '✅ Aprobadas', rechazada: '❌ Rechazadas', cancelada: '🚫 Canceladas', todas: 'Todas' }[k]}</button>`).join('')}
+    ${_vacTabDias()}</div>`;
+}
+function _vacRhSelectorHtml(pref) {
+  const opc = (arr, f) => arr.map(f).join('');
+  return `
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:6px 0;">
+      ${['personas', 'area', 'sucursal', 'todos'].map(m => `<label style="font-size:13px; display:flex; gap:4px; align-items:center;"><input type="radio" name="${pref}_modo" value="${m}" ${VAC_RH.modo === m ? 'checked' : ''} onchange="VAC_RH.modo=this.value; _vacRhPintarSelector('${pref}');" style="width:auto;" />${{ personas: 'Personas', area: 'Área', sucursal: 'Sucursal', todos: 'Todos' }[m]}</label>`).join('')}
+    </div>
+    <div id="${pref}_sel"></div>`;
+}
+function _vacRhPintarSelector(pref) {
+  const caja = document.getElementById(pref + '_sel'); if (!caja) return;
+  if (VAC_RH.modo === 'area') caja.innerHTML = `<select id="${pref}_area">${VAC_RH.areas.map(a => `<option>${escapeHtml(a)}</option>`).join('')}</select>`;
+  else if (VAC_RH.modo === 'sucursal') caja.innerHTML = `<select id="${pref}_suc">${VAC_RH.sucursales.map(s => `<option value="${s.id}">${escapeHtml(s.nombre)}</option>`).join('')}</select>`;
+  else if (VAC_RH.modo === 'todos') caja.innerHTML = `<p style="font-size:12px; color:var(--muted);">Todo el personal activo (${VAC_RH.personas.length}).</p>`;
+  else caja.innerHTML = `<input placeholder="Buscar…" oninput="_vacRhFiltrarPersonas('${pref}', this.value)" style="margin:0 0 6px;" />
+    <div id="${pref}_lista" style="max-height:260px; overflow:auto; border:1px solid var(--border); border-radius:6px; padding:6px;">
+      ${VAC_RH.personas.map(p => `<label data-n="${escapeHtml((p.nombre_completo + ' ' + (p.numero_empleado || '') + ' ' + (p.sucursal_nombre || '') + ' ' + (p.departamento || '')).toLowerCase())}" style="display:flex; gap:6px; align-items:center; font-size:13px; padding:2px 0;">
+        <input type="checkbox" style="width:auto;" ${VAC_RH.sel.has(p.id) ? 'checked' : ''} onchange="this.checked ? VAC_RH.sel.add(${p.id}) : VAC_RH.sel.delete(${p.id})" />
+        ${escapeHtml(p.nombre_completo)} <span style="color:var(--muted); font-size:11px;">${escapeHtml([p.sucursal_nombre, p.departamento].filter(Boolean).join(' · '))} · ${p.para_pedir} día(s)</span></label>`).join('')}
+    </div>`;
+}
+function _vacRhFiltrarPersonas(pref, q) {
+  q = q.toLowerCase();
+  document.querySelectorAll(`#${pref}_lista label`).forEach(l => { l.style.display = !q || l.dataset.n.includes(q) ? 'flex' : 'none'; });
+}
+function _vacRhAlcance(pref) {
+  if (VAC_RH.modo === 'area') return { departamento: document.getElementById(pref + '_area').value };
+  if (VAC_RH.modo === 'sucursal') return { sucursal_id: Number(document.getElementById(pref + '_suc').value) };
+  if (VAC_RH.modo === 'todos') return { todos: true };
+  return { usuario_ids: [...VAC_RH.sel] };
+}
+async function renderVacDescontarRH() {
+  const cont = document.getElementById('rhContenido');
+  try { await _vacRhCargarPersonas(); } catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  cont.innerHTML = `${_vacRhTabs()}
+    <div class="card" style="max-width:760px;">
+      <h3 style="margin:0 0 6px;">➖ Tomar días de las vacaciones de varios</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Ej. la empresa acordó no trabajar el 26 de diciembre y se toma 1 día de las vacaciones de todos. Se registran como vacaciones aprobadas (y en Microsip). A quien no le alcanzan los días <b>no se le descuenta</b> y te sale en la lista.</p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <div class="field" style="margin:0;"><label>Día(s)</label><input id="vdd_fechas" placeholder="2026-12-26" value="" style="width:220px;" title="Uno o varios días separados por coma (AAAA-MM-DD)" /></div>
+        <div class="field" style="margin:0; flex:1; min-width:220px;"><label>Motivo</label><input id="vdd_motivo" placeholder="ej. Acuerdo de la empresa: no se labora el 26 de diciembre" /></div>
+      </div>
+      <p style="font-size:11px; color:var(--muted); margin:4px 0;">Varios días: sepáralos con coma. Domingos y festivos no cuentan.</p>
+      ${_vacRhSelectorHtml('vdd')}
+      <div style="display:flex; gap:8px; margin-top:10px;">
+        <button class="secondary" onclick="_vacDescontar(this, true)">👀 Ver a quién le toca</button>
+        <button class="primary" onclick="_vacDescontar(this, false)">➖ Descontar</button>
+      </div>
+      <div id="vdd_res" style="margin-top:10px;"></div>
+    </div>
+    ${VAC_RH.descuentos.length ? `<h3 style="margin:18px 0 6px;">Descuentos anteriores</h3><table class="users"><thead><tr><th>Cuándo</th><th>Días</th><th>Motivo</th><th>A quién</th><th>Resultado</th></tr></thead><tbody>
+      ${VAC_RH.descuentos.map(d => `<tr><td>${fmtFechaCorta(d.creado_en)}<div style="font-size:10px; color:var(--muted);">${escapeHtml(d.creado_por_nombre || '')}</div></td><td>${escapeHtml(d.fechas.split(',').map(_fDMY).join(', '))}</td><td>${escapeHtml(d.motivo || '')}</td><td>${escapeHtml(d.alcance || '')}</td>
+        <td style="font-size:12px;">✅ ${(d.resultado.hechos || []).length} · sin días ${(d.resultado.sin_dias || []).length}${(d.resultado.sin_dias || []).length ? `<div style="font-size:11px; color:#B7791F;">${escapeHtml(d.resultado.sin_dias.map(x => x.nombre).join(', '))}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : ''}`;
+  _vacRhPintarSelector('vdd');
+}
+async function _vacDescontar(btn, probar) {
+  const fechas = document.getElementById('vdd_fechas').value.split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
+  const motivo = document.getElementById('vdd_motivo').value.trim();
+  const res = document.getElementById('vdd_res');
+  if (!fechas.length || motivo.length < 3) { res.innerHTML = '<p class="error-msg">Escribe el día y el motivo.</p>'; return; }
+  const alcance = _vacRhAlcance('vdd');
+  if (alcance.usuario_ids && !alcance.usuario_ids.length) { res.innerHTML = '<p class="error-msg">Elige a las personas.</p>'; return; }
+  if (!probar && !confirm(`¿Descontar ${fechas.length} día(s) de vacaciones? Se registra en Microsip y se les avisa.`)) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api('/api/rh/vacaciones/descontar', { method: 'POST', body: JSON.stringify({ fechas, motivo, probar, ...alcance }) });
+      const lista = (t, arr, color) => arr.length ? `<div style="margin:6px 0;"><b style="color:${color};">${t} (${arr.length})</b><div style="font-size:12px;">${arr.map(x => `${escapeHtml(x.nombre)}${x.tiene !== undefined ? ` <span style="color:var(--muted);">(${x.tiene} día(s))</span>` : ''}${x.error ? ` — ${escapeHtml(x.error)}` : ''}`).join(' · ')}</div></div>` : '';
+      res.innerHTML = `<div class="card">
+        <p style="margin:0 0 6px;">${probar ? '👀 Así quedaría' : '✅ Listo'}: ${r.dias} día(s) (${r.fechas.map(_fDMY).join(', ')}) · ${escapeHtml(r.alcance)}</p>
+        ${lista(probar ? 'Se les descuenta' : 'Descontado', r.hechos, '#2E9E6B')}
+        ${lista('No les alcanzan los días (no se les descuenta)', r.sin_dias, '#B7791F')}
+        ${lista('Sin número de empleado', r.sin_numero, '#B7791F')}
+        ${lista('Microsip no lo aceptó', r.errores, '#D8192F')}</div>`;
+      if (!probar) { await _vacRhCargarPersonas(); }
+    } catch (e) { res.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
+  });
+}
+async function renderVacExtraRH() {
+  const cont = document.getElementById('rhContenido');
+  try { await _vacRhCargarPersonas(); VAC_RH.grupos = (await api('/api/rh/vacaciones/extra')).grupos; }
+  catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  VAC_RH.modo = 'personas';
+  const hoy = new Date(); const en3 = new Date(hoy.getFullYear(), hoy.getMonth() + 3, hoy.getDate());
+  cont.innerHTML = `${_vacRhTabs()}
+    <div class="card" style="max-width:760px;">
+      <h3 style="margin:0 0 6px;">🎁 Regalar días de vacaciones a un grupo</h3>
+      <p style="font-size:12px; color:var(--muted); margin:0 0 8px;">Ej. fueron a un evento y la empresa les da 1 día de descanso. Se suman a su saldo, se usan primero y vencen en la fecha que pongas. Se llevan solo en la app (no en Microsip).</p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <div class="field" style="margin:0; flex:1; min-width:200px;"><label>Nombre del grupo</label><input id="vde_nombre" placeholder="ej. Expo Dental Guadalajara" /></div>
+        <div class="field" style="margin:0; width:90px;"><label>Días</label><input id="vde_dias" type="number" min="1" max="10" value="1" /></div>
+        <div class="field" style="margin:0;"><label>Vigencia (vence)</label><input id="vde_vence" type="date" value="${en3.toISOString().slice(0, 10)}" /></div>
+      </div>
+      <div class="field" style="margin:6px 0;"><label>Motivo (opcional)</label><input id="vde_motivo" /></div>
+      ${_vacRhSelectorHtml('vde')}
+      <button class="primary" style="margin-top:10px;" onclick="_vacExtraCrear(this)">🎁 Dar los días</button>
+      <div id="vde_err" class="error-msg"></div>
+    </div>
+    <h3 style="margin:18px 0 6px;">Grupos</h3>
+    <table class="users"><thead><tr><th>Grupo</th><th>Días</th><th>Vence</th><th>Personas</th><th></th></tr></thead><tbody>
+      ${VAC_RH.grupos.map(g => `<tr style="${g.cancelado ? 'opacity:.5;' : ''}"><td><b>${escapeHtml(g.nombre)}</b>${g.motivo ? `<div style="font-size:11px; color:var(--muted);">${escapeHtml(g.motivo)}</div>` : ''}<div style="font-size:10px; color:var(--muted);">${fmtFechaCorta(g.creado_en)} · ${escapeHtml(g.creado_por_nombre || '')}</div></td>
+        <td>${g.dias}</td><td>${_fDMY(g.vence)}</td><td style="font-size:12px;">${g.gente.map(x => escapeHtml(x.nombre)).join(', ')}</td>
+        <td>${g.cancelado ? 'Cancelado' : `<button class="secondary" style="padding:4px 8px; font-size:11px;" onclick="_vacExtraCancelar(${g.id}, this)">Cancelar</button>`}</td></tr>`).join('') || '<tr><td colspan="5" class="empty-col">— todavía no hay —</td></tr>'}
+    </tbody></table>`;
+  _vacRhPintarSelector('vde');
+}
+async function _vacExtraCrear(btn) {
+  const alcance = _vacRhAlcance('vde');
+  let ids = alcance.usuario_ids;
+  if (!ids) ids = VAC_RH.personas.filter(p => alcance.todos || (alcance.departamento && p.departamento === alcance.departamento) || (alcance.sucursal_id && p.sucursal_id === alcance.sucursal_id)).map(p => p.id);
+  const cuerpo = { nombre: document.getElementById('vde_nombre').value.trim(), dias: Number(document.getElementById('vde_dias').value),
+    vence: document.getElementById('vde_vence').value, motivo: document.getElementById('vde_motivo').value.trim() || null, usuario_ids: ids };
+  if (cuerpo.nombre.length < 3 || !ids.length) { document.getElementById('vde_err').textContent = 'Escribe el nombre y elige a las personas.'; return; }
+  if (!confirm(`¿Dar ${cuerpo.dias} día(s) a ${ids.length} persona(s), con vigencia al ${_fDMY(cuerpo.vence)}?`)) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try { await api('/api/rh/vacaciones/extra', { method: 'POST', body: JSON.stringify(cuerpo) }); VAC_RH.sel.clear(); mostrarExito('Días extra asignados'); renderVacExtraRH(); }
+    catch (e) { document.getElementById('vde_err').textContent = e.message; }
+  });
+}
+async function _vacExtraCancelar(id, btn) {
+  if (!confirm('¿Cancelar los días extra de este grupo? Los que ya usaron no regresan.')) return;
+  await conBloqueoDeBoton(btn, async () => { try { await api(`/api/rh/vacaciones/extra/${id}`, { method: 'DELETE' }); renderVacExtraRH(); } catch (e) { alert(e.message); } });
+}
+async function renderVacCaducarRH() {
+  const cont = document.getElementById('rhContenido');
+  let r;
+  try { r = await api('/api/rh/vacaciones/por-caducar?dias=90'); } catch (e) { cont.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  cont.innerHTML = `${_vacRhTabs()}
+    <p style="font-size:12px; color:var(--muted);">Quién tiene días que vencen en los próximos 90 días. A cada persona le llega un aviso a su celular 2 meses y 1 mes antes; a ti, el resumen del día. En su aniversario sus días se renuevan solos (días por ley) y los del periodo anterior que no usó se quitan al vencer.</p>
+    <div style="margin:8px 0;"><button class="secondary" onclick="_vacRevisionAhora(this)">🔄 Revisar ahora</button></div>
+    <table class="users"><thead><tr><th>Persona</th><th>Sucursal / área</th><th>Días</th><th>De</th><th>Vencen</th><th>Faltan</th></tr></thead><tbody>
+      ${r.personas.map(p => `<tr><td>${escapeHtml(p.nombre)}</td><td style="font-size:12px;">${escapeHtml([p.sucursal, p.departamento].filter(Boolean).join(' · '))}</td><td><b>${p.dias}</b></td>
+        <td>${p.tipo === 'anterior' ? 'Periodo anterior' : 'Periodo actual'}</td><td>${_fDMY(p.vence)}</td><td style="color:${p.faltan <= 30 ? '#D8192F' : p.faltan <= 60 ? '#B7791F' : 'inherit'};">${p.faltan} días</td></tr>`).join('')
+        || '<tr><td colspan="6" class="empty-col">— nadie tiene días por caducar —</td></tr>'}
+    </tbody></table>`;
+}
+async function _vacRevisionAhora(btn) {
+  await conBloqueoDeBoton(btn, async () => {
+    try { const r = await api('/api/rh/vacaciones/revision', { method: 'POST' });
+      mostrarExito(`Avisos: ${r.avisos.length} · renovaciones: ${r.renovados.length} · caducados: ${r.caducados.length}`); renderVacCaducarRH(); }
+    catch (e) { alert(e.message); }
+  });
 }
 
 // ==================== Personal de la maquila (dic 2026) ====================
@@ -11803,6 +12186,7 @@ async function abrirRH() {
   document.getElementById('tabRHChecadorApp').style.display = (esAdmin || esRH) ? 'inline-block' : 'none';
   document.getElementById('tabRHEncargado').style.display = esEncargadoSucursal ? 'inline-block' : 'none';
   document.getElementById('btnReporteRHPDF').style.display = (esAdmin || esRH) ? 'inline-block' : 'none';
+  document.getElementById('btnTiposPermisoRH').style.display = (esAdmin || esRH) ? 'inline-block' : 'none';
   if (esAdmin || esRH || esEncargadoSucursal) USUARIOS_EMPRESA = await api('/api/usuarios/todos');
   // Quien ve los datos de RH entra directo al calendario (vacaciones, incidencias, faltas y retardos).
   await cambiarRHTab(esRH ? 'ausencias' : (esAdmin ? 'todas' : (esEncargadoSucursal ? 'encargado' : 'mias')));
@@ -13508,6 +13892,9 @@ async function renderVacacionesAjusteRH() {
   const cont = document.getElementById('rhContenido');
   cont.innerHTML = `<p style="color:var(--muted);">Cargando…</p>`;
   if (VACACIONES_AJUSTE_FILTRO === 'dias') return renderVacacionesDiasRH();
+  if (VACACIONES_AJUSTE_FILTRO === 'descontar') return renderVacDescontarRH();
+  if (VACACIONES_AJUSTE_FILTRO === 'extra') return renderVacExtraRH();
+  if (VACACIONES_AJUSTE_FILTRO === 'caducar') return renderVacCaducarRH();
   const query = VACACIONES_AJUSTE_FILTRO === 'todas' ? '' : `?estado=${VACACIONES_AJUSTE_FILTRO}`;
   const [lista, listaMs, listaPrueba] = await Promise.all([
     api(`/api/rh/vacaciones-ajuste${query}`),
@@ -13801,6 +14188,7 @@ async function renderIncidenciasPendientesEncargado() {
       </tbody>
     </table>
   `;
+  cont.insertAdjacentHTML('afterbegin', await _vacacionesPorFirmarHtml());
 }
 
 let firmaEncargadoVacia = true;
@@ -14093,6 +14481,7 @@ function abrirRegistrarIncidenciaDirectaUI() {
     <div id="rhdError" class="error-msg"></div>
   `;
   abrirModal();
+  try { tipoIncidenciaPorHoras('rhd'); } catch (e) {}
 }
 
 async function crearIncidenciaRHDirectaUI(boton) {
@@ -14164,6 +14553,7 @@ function tipoIncidenciaPorHoras(p) {
   if (esIncap) { caja.checked = false; document.getElementById(p + '_horas_wrap').style.display = 'none'; }
   const fl = document.getElementById(p + '_foto_label');
   if (fl) fl.textContent = esIncap ? 'Otra foto (opcional: la incapacidad que subiste arriba ya queda como evidencia)' : (p === 'rhd' ? 'Foto del comprobante (opcional, máx. 5MB)' : 'Foto de la receta o comprobante (opcional, máx. 5MB)');
+  _ocultarPorHoras(p);
 }
 
 function abrirCrearIncidenciaRH() {  document.getElementById('modalContent').innerHTML = `
@@ -14200,6 +14590,8 @@ function abrirCrearIncidenciaRH() {  document.getElementById('modalContent').inn
     <div id="rhError" class="error-msg"></div>
   `;
   abrirModal();
+  tipoIncidenciaPorHoras('rh');
+  _marcarSinGoce('rh');
 }
 
 async function crearIncidenciaRHUI(boton) {
@@ -28706,6 +29098,7 @@ function aplicarTerminosPersonalizados() {
 
 async function cargarMeta() {
   META = await api('/api/meta');
+  try { Object.assign(NOMBRES_TIPO_INCIDENCIA_RH, META.nombres_tipos_incidencia || {}); } catch (e) {}
   try { pintarAvisoMicrosipPruebas(); } catch (e) {}
   aplicarApariencia(META.apariencia);
   aplicarTerminosPersonalizados();
@@ -28748,7 +29141,9 @@ function mostrarAsistenteFlotante() {
 // Los días disponibles los pone RH a mano; ya no se consultan los periodos de Microsip. Lo que se apruebe
 // después se descuenta de ahí y se sigue registrando en Microsip.
 function _vacTabDias() {
-  return rhSinMicrosip() ? '' : `<button class="admin-tab ${VACACIONES_AJUSTE_FILTRO === 'dias' ? 'active' : ''}" onclick="VACACIONES_AJUSTE_FILTRO='dias'; renderVacacionesAjusteRH();">📋 Días por empleado</button>`;
+  if (rhSinMicrosip()) return '';
+  const tab = (k, t) => `<button class="admin-tab ${VACACIONES_AJUSTE_FILTRO === k ? 'active' : ''}" onclick="VACACIONES_AJUSTE_FILTRO='${k}'; renderVacacionesAjusteRH();">${t}</button>`;
+  return tab('dias', '📋 Días por empleado') + tab('descontar', '➖ Descontar a varios') + tab('extra', '🎁 Días extra') + tab('caducar', '⏳ Por caducar');
 }
 let VAC_DIAS = { lista: [], q: '', editando: null, abierto: null, importar: null };
 async function renderVacacionesDiasRH() {
@@ -29054,11 +29449,17 @@ async function abrirMisVacaciones(nuevaId) {
     const hoyMv = new Date().toLocaleDateString('sv-SE');
     const cancelarMio = r => (r.pedida_por_mi !== false && (r.estado === 'pendiente' || (r.estado === 'aprobada' && String(r.fecha_inicio).slice(0, 10) > hoyMv)))
       ? `<button class="secondary" style="padding:3px 8px; font-size:11px;" onclick="cancelarMiSolicitudVacacionesUI(${r.id}, this, '${r.estado}')">Cancelar</button>` : '';
+    const conLider = datos.autoriza && datos.autoriza.tipo === 'lider';
+    const filaMv = r => `<tr><td>${r.fecha_inicio}${r.fecha_regreso ? `<div style="font-size:10px; color:var(--muted);">al ${r.fecha_fin} · regresas ${r.fecha_regreso}</div>` : ''}</td><td>${r.dias}${r.dias_extra ? `<div style="font-size:10px; color:var(--muted);">${r.dias_extra} extra</div>` : ''}</td><td>${r.descripcion ? escapeHtml(r.descripcion) : '—'}${r.respuesta_admin ? `<div style="font-size:11px; color:var(--muted);">${escapeHtml(r.respuesta_admin)}</div>` : ''}${r.estado === 'aprobada' && datos.leyenda_prima ? `<div style="font-size:11px; color:#2E9E6B;">💰 ${escapeHtml(datos.leyenda_prima)}</div>` : ''}</td><td>${{pendiente:'⏳ Pendiente', aprobada:'✅ Aprobada', rechazada:'❌ Rechazada', cancelada:'Cancelada'}[r.estado] || escapeHtml(r.estado)}</td><td style="display:flex; gap:4px;">${cancelarMio(r)}${pdfMio(r)}</td></tr>`;
+    window._MV_DATOS = datos; window._MV_FILA = filaMv;
+    // Lo del periodo anterior que todavía le queda (ya restado lo que tomó), para no mostrar el dato viejo del Excel.
+    if (datos.control && datos.por_caducar) { const ant = datos.por_caducar.find(x => x.tipo === 'anterior'); datos.control.pendientes_anterior = ant ? ant.dias : 0; }
     document.getElementById('modalContent').innerHTML = `
       <button class="close-btn" onclick="cerrarModal()">cerrar</button>
       <h2>🏖️ Mis vacaciones</h2>
       ${nuevaId ? `<div class="card" style="background:rgba(26,127,55,0.1); margin:8px 0; font-size:13px;">
-        <b>✅ Solicitud enviada.</b> Cuando RH la apruebe podrás bajar el formato en PDF para compartirlo.</div>` : ''}
+        <b>✅ Solicitud enviada.</b> ${conLider ? 'Tu encargada la autoriza con su firma.' : 'Cuando RH la apruebe'} podrás bajar el formato en PDF para compartirlo.${datos.leyenda_prima ? `<div style="margin-top:6px;">💰 ${escapeHtml(datos.leyenda_prima)}</div>` : ''}</div>` : ''}
+      ${esManual ? _mvCabeceraHtml(datos) : ''}
       ${sa ? `<p style="font-size:11px; color:var(--muted);">${rhSinMicrosip() ? 'Calculadas por ley con tu fecha de ingreso.' : 'Tu antigüedad se corrigió en esta app — estos números ya son los correctos, no los de Microsip.'}</p>` : ''}
       <div style="display:flex; gap:16px; flex-wrap:wrap; margin:10px 0;">
         <div class="card" style="flex:1; min-width:120px; text-align:center;">
@@ -29114,9 +29515,10 @@ async function abrirMisVacaciones(nuevaId) {
         ${esPrueba && datos.dias_pendientes > 0 ? `<p style="font-size:12px; color:#b7791f;">⏳ ${datos.dias_pendientes} día(s) esperando aprobación de RH.</p>` : ''}
         ${datos.puede_solicitar ? `
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:14px;">Pedir vacaciones (te quedan ${datos.dias_para_pedir})</label>
-          <p style="font-size:11px; color:var(--muted); margin:4px 0 6px;">${esPrueba || esManual ? 'RH la revisa y la aprueba; hasta entonces no se descuenta. Solo cuentan días laborables: los domingos y los días festivos no se descuentan.' : 'RH la aprueba y en ese momento queda registrada en Microsip.'}</p>
+          <p style="font-size:11px; color:var(--muted); margin:4px 0 6px;">${conLider ? 'Tu encargada la autoriza con su firma; hasta entonces no se descuenta. Solo cuentan días laborables: los domingos y los días festivos no se descuentan.' : esPrueba || esManual ? 'RH la revisa y la aprueba; hasta entonces no se descuenta. Solo cuentan días laborables: los domingos y los días festivos no se descuentan.' : 'RH la aprueba y en ese momento queda registrada en Microsip.'}</p>
+          ${datos.leyenda_prima ? `<p style="font-size:11px; color:#2E9E6B; margin:0 0 6px;">💰 ${escapeHtml(datos.leyenda_prima)}</p>` : ''}
           ${_mvFormHtml(datos.dias_para_pedir)}` : ''}
-        ${(datos.solicitudes || []).length ? `
+        ${esManual && datos.empleado ? _mvHistoricoHtml(datos.solicitudes || [], filaMv) : (datos.solicitudes || []).length ? `
           <label style="font-family:'JetBrains Mono',monospace; font-size:11px; color:var(--muted); text-transform:uppercase; display:block; margin-top:16px;">Mis solicitudes</label>
           <table class="users">
             <thead><tr><th>Desde</th><th>Días</th><th>Nota</th><th>Estado</th><th></th></tr></thead>
