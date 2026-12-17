@@ -242,6 +242,32 @@ class ArticuloIn(BaseModel):
     es_unidad: Optional[bool] = None
     activo: Optional[bool] = None
     precios: Optional[Dict[str, Optional[float]]] = None
+    kit: Optional[List[Dict[str, int]]] = None
+
+
+def _validar_kit(eid, aid, kit):
+    """Kit = artículos que se incluyen de regalo. Un solo nivel: un regalo no puede ser a su vez un kit."""
+    arts = {a["id"]: a for a in pdb.listar_articulos(eid)}
+    out, vistos = [], set()
+    for k in kit or []:
+        cid, cant = int(k.get("componente_id") or 0), int(k.get("cantidad") or 1)
+        if cid not in arts:
+            raise HTTPException(status_code=400, detail="Un artículo del kit no existe.")
+        if aid and cid == aid:
+            raise HTTPException(status_code=400, detail="Un artículo no puede incluirse a sí mismo.")
+        if arts[cid]["kit"]:
+            raise HTTPException(status_code=400, detail=f"«{arts[cid]['nombre']}» ya es un kit: no se puede meter dentro de otro.")
+        if aid and any(c["componente_id"] == aid for a in arts.values() if a["id"] == cid for c in a["kit"]):
+            raise HTTPException(status_code=400, detail="Ese artículo ya incluye a este.")
+        if not 1 <= cant <= 99:
+            raise HTTPException(status_code=400, detail="Cantidad del kit no válida.")
+        if cid in vistos:
+            raise HTTPException(status_code=400, detail=f"«{arts[cid]['nombre']}» está repetido en el kit.")
+        vistos.add(cid)
+        out.append({"componente_id": cid, "cantidad": cant})
+    if out and aid and any(c["componente_id"] == aid for a in arts.values() for c in a["kit"]):
+        raise HTTPException(status_code=400, detail="Este artículo es regalo dentro de otro kit: no puede ser kit también.")
+    return out
 
 
 def _datos_articulo(payload, nuevo):
@@ -261,14 +287,20 @@ def _datos_articulo(payload, nuevo):
 
 @router.post("/api/pd/articulos")
 def api_crear_articulo(payload: ArticuloIn, u: dict = Depends(admin)):
-    return {"id": pdb.guardar_articulo(u["empresa_id"], _datos_articulo(payload, True))}
+    d = _datos_articulo(payload, True)
+    if "kit" in d:
+        d["kit"] = _validar_kit(u["empresa_id"], None, d["kit"])
+    return {"id": pdb.guardar_articulo(u["empresa_id"], d)}
 
 
 @router.put("/api/pd/articulos/{aid}")
 def api_editar_articulo(aid: int, payload: ArticuloIn, u: dict = Depends(admin)):
     if not pdb.obtener_articulo(u["empresa_id"], aid):
         raise HTTPException(status_code=404, detail="Artículo no encontrado.")
-    pdb.guardar_articulo(u["empresa_id"], _datos_articulo(payload, False), aid)
+    d = _datos_articulo(payload, False)
+    if "kit" in d:
+        d["kit"] = _validar_kit(u["empresa_id"], aid, d["kit"])
+    pdb.guardar_articulo(u["empresa_id"], d, aid)
     return {"ok": True}
 
 
@@ -355,13 +387,18 @@ class PartidaIn(BaseModel):
     descuento_pct: Optional[float] = Field(default=0, ge=0, le=100)
     es_unidad: Optional[bool] = None
     nota: Optional[str] = Field(default=None, max_length=300)
+    regalo: Optional[bool] = None
 
 
 def _partidas(eid, partidas, con_precio):
+    """Partidas del pedido. Las de regalo (de un kit) no se capturan: se ignoran las que vengan y se vuelven a
+    armar aquí, después de cada artículo que es kit, con precio $0 y la cantidad × la del kit."""
     arts = {a["id"]: a for a in pdb.listar_articulos(eid)}
     colores = {c["nombre"] for c in pdb.listar_catalogo(eid, "color")}
     out = []
     for x in partidas:
+        if x.regalo:
+            continue
         a = arts.get(x.articulo_id) if x.articulo_id else None
         if x.articulo_id and not a:
             raise HTTPException(status_code=400, detail="Un artículo del pedido ya no existe.")
@@ -375,6 +412,10 @@ def _partidas(eid, partidas, con_precio):
                     "precio_unit": x.precio_unit if con_precio else None, "descuento_pct": (x.descuento_pct or 0) if con_precio else 0,
                     "es_unidad": x.es_unidad if x.es_unidad is not None else (a["es_unidad"] if a else True),
                     "nota": _limpio(x.nota)})
+        for k in (a or {}).get("kit") or []:
+            out.append({"articulo_id": k["componente_id"], "descripcion": k["nombre"], "color": None,
+                        "cantidad": k["cantidad"] * x.cantidad, "precio_unit": 0, "descuento_pct": 0,
+                        "es_unidad": k["es_unidad"], "nota": f"Regalo incluido con {a['nombre']}", "regalo": True})
     if not out:
         raise HTTPException(status_code=400, detail="El pedido no tiene artículos.")
     return out
@@ -690,6 +731,7 @@ def _pedido_publico(p):
         "id": p["id"], "folio": pedidos_dist_pdf.folio_txt(p), "estado": p["estado"],
         "estado_nombre": pdb.NOMBRE_ESTADO.get(p["estado"]), "creado_en": p["creado_en"],
         "partidas": [{"descripcion": x["descripcion"], "color": x.get("color"), "cantidad": x["cantidad"], "nota": x.get("nota"),
+                      "regalo": x.get("regalo"),
                       **({"precio_unit": x.get("precio_unit"), "descuento_pct": x.get("descuento_pct"), "importe": x.get("importe")}
                          if mostrar_precios else {})} for x in p["partidas"]],
         **({"subtotal": p["subtotal"], "iva": p["iva"], "iva_pct": p.get("iva_pct"), "total": p["total"],
@@ -716,7 +758,8 @@ def api_publico(token: str, request: Request):
             "cliente": {"nombre": c["nombre"], "contacto": c.get("contacto"), "telefono": c.get("telefono"),
                         "direccion": c.get("direccion"), "tipo": c["tipo"]},
             "estados": [{"clave": k, "nombre": n} for k, n in pdb.ESTADOS],
-            "articulos": [{"id": a["id"], "nombre": a["nombre"], "descripcion": a.get("descripcion"), "es_unidad": a["es_unidad"]}
+            "articulos": [{"id": a["id"], "nombre": a["nombre"], "descripcion": a.get("descripcion"), "es_unidad": a["es_unidad"],
+                           "kit": [{"nombre": k["nombre"], "cantidad": k["cantidad"]} for k in a["kit"]]}
                           for a in pdb.listar_articulos(eid, solo_activos=True)],
             "colores": [x["nombre"] for x in pdb.listar_catalogo(eid, "color", solo_activos=True)],
             "pedidos": pedidos}

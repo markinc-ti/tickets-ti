@@ -178,7 +178,7 @@ async function abrirPedido(id) {
   $('main').innerHTML = '<div class="tarjeta">Cargando…</div>';
   try { M.pedido = await api(`/api/pd/pedidos/${id}`); }
   catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
-  M.edit = (M.pedido.partidas || []).map(x => ({ ...x }));
+  M.edit = (M.pedido.partidas || []).filter(x => !x.regalo).map(x => ({ ...x }));
   pintarPedido();
 }
 // En cuanto el pedido cambia de estatus, lo de la etapa anterior queda bloqueado (un admin puede regresar un paso).
@@ -233,7 +233,7 @@ function seccionPartidas(p) {
     return `<div class="tarjeta"><h2>${p.cotizacion_enviada_en ? 'Cotización' : 'Pedido'}</h2>
       <table><thead><tr><th>Cant.</th><th>Descripción</th><th>Color / tapicería</th>${conPrecio ? '<th style="text-align:right">P. unitario</th><th style="text-align:right">Desc.</th><th style="text-align:right">Importe</th>' : ''}</tr></thead>
       <tbody>${p.partidas.map(x => `<tr><td>${x.cantidad}</td><td>${esc(x.descripcion)}${x.nota ? `<div class="muted">${esc(x.nota)}</div>` : ''}</td><td>${esc(x.color || '')}</td>
-        ${conPrecio ? `<td style="text-align:right">${dinero(x.precio_unit)}</td><td style="text-align:right">${x.descuento_pct ? x.descuento_pct + '%' : ''}</td><td style="text-align:right">${dinero(x.importe)}</td>` : ''}</tr>`).join('')}</tbody></table>
+        ${conPrecio ? (x.regalo ? '<td></td><td></td><td style="text-align:right">🎁 Regalo</td>' : `<td style="text-align:right">${dinero(x.precio_unit)}</td><td style="text-align:right">${x.descuento_pct ? x.descuento_pct + '%' : ''}</td><td style="text-align:right">${dinero(x.importe)}</td>`) : ''}</tr>`).join('')}</tbody></table>
       ${conPrecio ? `<div style="text-align:right; margin-top:8px;">Subtotal ${dinero(p.subtotal)} · IVA ${dinero(p.iva)} · <b>Total ${dinero(p.total)}</b></div>
         <div class="muted">${esc([p.tiempo_entrega && 'Entrega: ' + p.tiempo_entrega, p.vigencia && 'Vigencia: ' + p.vigencia].filter(Boolean).join(' · '))}</div>
         ${p.notas_internas ? `<div class="muted">🔒 ${esc(p.notas_internas)}</div>` : ''}` : ''}
@@ -246,7 +246,7 @@ function seccionPartidas(p) {
   return `<div class="tarjeta"><h2>Revisar pedido y convertir en cotización</h2>
     <div style="overflow-x:auto;"><table><thead><tr><th style="width:70px">Cant.</th><th>Artículo / descripción</th><th style="width:150px">Color / tapicería</th><th style="width:120px">P. unitario</th><th style="width:70px">Desc. %</th><th style="width:110px; text-align:right">Importe</th><th></th></tr></thead>
     <tbody>${M.edit.map((x, i) => `<tr>
-      <td><input type="number" min="1" value="${x.cantidad}" oninput="M.edit[${i}].cantidad=Number(this.value)||1; recalcular()" /></td>
+      <td><input type="number" min="1" value="${x.cantidad}" oninput="M.edit[${i}].cantidad=Number(this.value)||1; recalcular()" onchange="pintarPedido()" /></td>
       <td><select onchange="elegirArticulo(${i}, this.value)"><option value="">— texto libre —</option>${arts.map(a => `<option value="${a.id}" ${a.id === x.articulo_id ? 'selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select>
         <input style="margin-top:4px" value="${esc(x.descripcion || '')}" placeholder="Descripción" oninput="M.edit[${i}].descripcion=this.value" />
         <input style="margin-top:4px" value="${esc(x.nota || '')}" placeholder="Nota (opcional)" oninput="M.edit[${i}].nota=this.value" /></td>
@@ -254,7 +254,9 @@ function seccionPartidas(p) {
       <td><input type="number" min="0" step="0.01" value="${x.precio_unit ?? ''}" oninput="M.edit[${i}].precio_unit=this.value===''?null:Number(this.value); recalcular()" /></td>
       <td><input type="number" min="0" max="100" step="0.5" value="${x.descuento_pct || 0}" oninput="M.edit[${i}].descuento_pct=Number(this.value)||0; recalcular()" /></td>
       <td style="text-align:right" id="imp${i}">—</td>
-      <td><button class="mini peligro" title="Quitar" onclick="M.edit.splice(${i},1); pintarPedido()">−</button></td></tr>`).join('')}</tbody></table></div>
+      <td><button class="mini peligro" title="Quitar" onclick="M.edit.splice(${i},1); pintarPedido()">−</button></td></tr>`).join('')}
+    ${regalosDeKits().map(r => `<tr style="background:#f3f8f3"><td>${r.cantidad}</td><td>🎁 <b>${esc(r.descripcion)}</b><div class="muted">Regalo incluido con ${esc(r.de)}</div></td><td></td><td></td><td></td><td style="text-align:right">Regalo</td><td></td></tr>`).join('')}</tbody></table></div>
+    ${regalosDeKits().length ? '<p class="muted" style="margin:4px 0 0">Los regalos salen solos de los kits (Catálogos) y se ajustan a la cantidad.</p>' : ''}
     <div class="fila" style="margin-top:8px;"><button class="mini" onclick="M.edit.push({cantidad:1, descripcion:'', descuento_pct:0, precio_unit:null}); pintarPedido()">+ Partida</button>
       <button class="mini" onclick="preciosDeLista()">💲 Poner precios de su lista</button></div>
     <div class="grid2" style="margin-top:8px;">
@@ -272,6 +274,13 @@ function seccionPartidas(p) {
       ${p.cotizacion_enviada_en ? '<button onclick="verPdf()">📄 PDF</button>' : ''}
       <button class="pri" onclick="enviarCotizacion()">📤 Enviar cotización</button>
     </div></div>`;
+}
+// Regalos de los kits de las partidas (así se ven al editar; el servidor los vuelve a armar al guardar).
+function regalosDeKits() {
+  const out = [];
+  M.edit.forEach(x => { const a = M.meta.articulos.find(y => y.id === x.articulo_id);
+    (a && a.kit || []).forEach(k => out.push({ descripcion: k.nombre, cantidad: k.cantidad * (x.cantidad || 1), de: a.nombre })); });
+  return out;
 }
 function elegirArticulo(i, v) {
   const a = M.meta.articulos.find(x => x.id === Number(v));
@@ -524,7 +533,8 @@ function pintarCatalogos() {
     <div class="tarjeta"><div class="fila" style="justify-content:space-between"><h2 style="margin:0">Artículos y precios</h2><button class="pri" onclick="editarArticulo()">+ Artículo</button></div>
       <p class="muted">Lo que el cliente puede pedir en su link. «Unidad» = lleva No. de serie y NIP. Los precios van por lista (ej. Distribuidor, Público).</p>
       <div style="overflow-x:auto"><table><thead><tr><th>Artículo</th><th>Clave</th><th>Unidad</th>${listas.map(l => `<th style="text-align:right">${esc(l.nombre)}</th>`).join('')}<th></th></tr></thead><tbody>
-      ${M.meta.articulos.map(a => `<tr style="${a.activo ? '' : 'opacity:.5'}"><td><b>${esc(a.nombre)}</b><div class="muted">${esc(a.descripcion || '')}</div></td><td>${esc(a.clave || '')}</td><td>${a.es_unidad ? '✔' : ''}</td>
+      ${M.meta.articulos.map(a => `<tr style="${a.activo ? '' : 'opacity:.5'}"><td><b>${esc(a.nombre)}</b><div class="muted">${esc(a.descripcion || '')}</div>
+        ${a.kit.length ? `<div style="font-size:12px; color:var(--ok); font-weight:600;">🎁 Kit, incluye: ${a.kit.map(k => `${k.cantidad} ${esc(k.nombre)}`).join(', ')}</div>` : ''}</td><td>${esc(a.clave || '')}</td><td>${a.es_unidad ? '✔' : ''}</td>
         ${listas.map(l => `<td style="text-align:right">${dinero(a.precios[String(l.id)])}</td>`).join('')}
         <td style="white-space:nowrap"><button class="mini" onclick="editarArticulo(${a.id})">✏️</button> <button class="mini peligro" title="Quitar" onclick="artBorrar(${a.id})">−</button></td></tr>`).join('') || `<tr><td colspan="${4 + listas.length}" class="muted">Sin artículos.</td></tr>`}
       </tbody></table></div></div>
@@ -552,12 +562,27 @@ function editarArticulo(id) {
     <label class="c">Descripción (la ve el cliente)</label><textarea id="ar_desc">${esc(a.descripcion || '')}</textarea>
     <label class="c">Precios por lista</label>
     ${cat('lista').map(l => `<div class="fila" style="margin-bottom:4px"><span style="flex:1">${esc(l.nombre)}</span><input type="number" min="0" step="0.01" style="width:160px" data-lista="${l.id}" value="${a.precios[String(l.id)] ?? ''}" /></div>`).join('') || '<div class="muted">Primero crea las listas de precios.</div>'}
+    <label class="c">🎁 Kit: artículos que incluye de regalo (opcional)</label>
+    <p class="muted" style="margin:0 0 6px">Al pedir este artículo se agregan solos con precio $0. Esos artículos se siguen vendiendo por separado.</p>
+    <div id="ar_kit"></div><button class="mini" onclick="filaKit()">+ Agregar al kit</button>
     ${id ? `<label style="display:flex; gap:6px; margin-top:8px"><input type="checkbox" id="ar_activo" style="width:auto" ${a.activo ? 'checked' : ''} /> Activo (sale en el link)</label>` : ''}
     <div class="err" id="ar_err"></div><div class="fila" style="margin-top:8px"><button class="pri" onclick="guardarArticulo(${id || 0})">Guardar</button><button onclick="cerrar()">Cancelar</button></div>`);
+  M.artEdit = id || 0;
+  (a.kit || []).forEach(k => filaKit(k.componente_id, k.cantidad));
+}
+function filaKit(cid, cant) {
+  const otros = M.meta.articulos.filter(x => x.id !== M.artEdit && !x.kit.length && (x.activo || x.id === cid));
+  const d = document.createElement('div'); d.className = 'fila kitfila'; d.style.marginBottom = '6px';
+  d.innerHTML = `<input type="number" min="1" max="99" value="${cant || 1}" style="width:70px" class="k_cant" />
+    <select class="k_art" style="flex:1">${otros.map(x => `<option value="${x.id}" ${x.id === cid ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
+    <button class="mini peligro" onclick="this.parentElement.remove()">−</button>`;
+  if (!otros.length) { alert('Primero da de alta los artículos que van de regalo.'); return; }
+  $('ar_kit').appendChild(d);
 }
 async function guardarArticulo(id) {
   const precios = {}; document.querySelectorAll('[data-lista]').forEach(i => precios[i.dataset.lista] = i.value === '' ? null : Number(i.value));
-  const b = { nombre: $('ar_nombre').value, clave: $('ar_clave').value, descripcion: $('ar_desc').value, es_unidad: $('ar_unidad').checked, precios };
+  const kit = [...document.querySelectorAll('.kitfila')].map(f => ({ componente_id: Number(f.querySelector('.k_art').value), cantidad: Number(f.querySelector('.k_cant').value) || 1 }));
+  const b = { nombre: $('ar_nombre').value, clave: $('ar_clave').value, descripcion: $('ar_desc').value, es_unidad: $('ar_unidad').checked, precios, kit };
   if (id) b.activo = $('ar_activo').checked;
   try { await api(id ? `/api/pd/articulos/${id}` : '/api/pd/articulos', { method: id ? 'PUT' : 'POST', body: JSON.stringify(b) }); cerrar(); await recargarMeta(); pintarCatalogos(); }
   catch (e) { $('ar_err').textContent = e.message; }

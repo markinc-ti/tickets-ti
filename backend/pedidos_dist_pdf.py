@@ -50,9 +50,9 @@ def cotizacion(p, empresa):
         desc = _e(x["descripcion"]) + (f"<br/><font size=8 color='#5B5D62'>Color / tapicería: {_e(x['color'])}</font>" if x.get("color") else "") \
             + (f"<br/><font size=8 color='#5B5D62'>{_e(x['nota'])}</font>" if x.get("nota") else "")
         filas.append([Paragraph(str(x["cantidad"]), st["celda"]), Paragraph(desc, st["celda"]),
-                      Paragraph(_m(x.get("precio_unit")), st["celda"]),
+                      Paragraph("—" if x.get("regalo") else _m(x.get("precio_unit")), st["celda"]),
                       Paragraph(f"{x.get('descuento_pct') or 0:g}%" if x.get("descuento_pct") else "", st["celda"]),
-                      Paragraph(_m(x.get("importe")), st["celda"])])
+                      Paragraph("Regalo" if x.get("regalo") else _m(x.get("importe")), st["celda"])])
     tp = Table(filas, colWidths=[1.4 * cm, ANCHO - 1.4 * cm - 3 * cm - 1.6 * cm - 3 * cm, 3 * cm, 1.6 * cm, 3 * cm], repeatRows=1)
     tp.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), acento), ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINEA),
                             ("VALIGN", (0, 0), (-1, -1), "TOP"), ("ALIGN", (2, 1), (-1, -1), "RIGHT")]))

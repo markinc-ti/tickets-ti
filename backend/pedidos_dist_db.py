@@ -161,6 +161,14 @@ def asegurar_tablas():
                 quien TEXT,
                 en TIMESTAMP DEFAULT NOW()
             );
+            -- Kits (dic 2026): un artículo puede incluir otros de regalo (que también se venden por separado).
+            CREATE TABLE IF NOT EXISTS pd_kit (
+                articulo_id INTEGER NOT NULL REFERENCES pd_articulos(id) ON DELETE CASCADE,
+                componente_id INTEGER NOT NULL REFERENCES pd_articulos(id) ON DELETE CASCADE,
+                cantidad INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (articulo_id, componente_id)
+            );
+            ALTER TABLE pd_partidas ADD COLUMN IF NOT EXISTS regalo BOOLEAN NOT NULL DEFAULT FALSE;
             CREATE INDEX IF NOT EXISTS ix_pd_pedidos_cliente ON pd_pedidos(cliente_id);
             CREATE INDEX IF NOT EXISTS ix_pd_pedidos_estado ON pd_pedidos(empresa_id, estado);
         """)
@@ -293,8 +301,16 @@ def listar_articulos(empresa_id, solo_activos=False):
     por = {}
     for p in precios:
         por.setdefault(p["articulo_id"], {})[str(p["lista_id"])] = float(p["precio"])
+    kits = _q("""SELECT k.articulo_id, k.componente_id, k.cantidad, c.nombre, c.es_unidad, c.activo
+                 FROM pd_kit k JOIN pd_articulos a ON a.id = k.articulo_id JOIN pd_articulos c ON c.id = k.componente_id
+                 WHERE a.empresa_id = %s ORDER BY c.nombre""", (empresa_id,), todos=True)
+    kit = {}
+    for k in kits:
+        kit.setdefault(k["articulo_id"], []).append({"componente_id": k["componente_id"], "cantidad": k["cantidad"],
+                                                     "nombre": k["nombre"], "es_unidad": k["es_unidad"]})
     for a in arts:
         a["precios"] = por.get(a["id"], {})
+        a["kit"] = kit.get(a["id"], [])
     return arts
 
 
@@ -314,6 +330,15 @@ def guardar_articulo(empresa_id, datos, aid=None):
                     VALUES (%s,%s,%s,%s,%s,TRUE,(SELECT COALESCE(MAX(orden),0)+1 FROM pd_articulos WHERE empresa_id=%s)) RETURNING id""",
                  (empresa_id, datos["nombre"], datos.get("clave"), datos.get("descripcion"), datos.get("es_unidad", True), empresa_id),
                  uno=True, commit=True)["id"]
+    if "kit" in datos:
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("DELETE FROM pd_kit WHERE articulo_id = %s", (aid,))
+        for k in datos["kit"] or []:
+            cur.execute("INSERT INTO pd_kit (articulo_id, componente_id, cantidad) VALUES (%s,%s,%s)",
+                        (aid, int(k["componente_id"]), int(k["cantidad"])))
+        conn.commit()
+        cur.close(); conn.close()
     if "precios" in datos:
         conn = get_connection()
         cur = conn.cursor()
@@ -411,9 +436,9 @@ def _poner_partidas(cur, pid, partidas):
     cur.execute("DELETE FROM pd_partidas WHERE pedido_id = %s", (pid,))
     for i, p in enumerate(partidas):
         cur.execute("""INSERT INTO pd_partidas (pedido_id, articulo_id, descripcion, color, cantidad, precio_unit, descuento_pct,
-                           es_unidad, nota, orden) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                           es_unidad, nota, orden, regalo) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                     (pid, p.get("articulo_id"), p["descripcion"], p.get("color"), int(p["cantidad"]), p.get("precio_unit"),
-                     p.get("descuento_pct") or 0, p.get("es_unidad", True), p.get("nota"), i))
+                     p.get("descuento_pct") or 0, p.get("es_unidad", True), p.get("nota"), i, bool(p.get("regalo"))))
 
 
 def reemplazar_partidas(pedido_id, partidas):

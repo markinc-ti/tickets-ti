@@ -106,8 +106,8 @@ function htmlPedido(p) {
   let h = `<div class="tarjeta"><button class="boton sec" style="padding:9px; font-size:14px; margin-bottom:10px" onclick="ABIERTO=null; pintar()">← Mis pedidos</button>
     <div style="display:flex; justify-content:space-between"><span class="folio" style="font-size:18px">${esc(p.folio)}</span><span class="muted">${fecha(p.creado_en)}</span></div>${barra(p)}</div>`;
   h += `<div class="tarjeta"><h2>${p.cotizacion ? 'Cotización' : 'Tu pedido'}</h2><table><thead><tr><th>Cant.</th><th>Artículo</th>${p.cotizacion ? '<th style="text-align:right">Importe</th>' : ''}</tr></thead><tbody>
-    ${p.partidas.map(x => `<tr><td>${x.cantidad}</td><td>${esc(x.descripcion)}${x.color ? `<div class="muted">${esc(x.color)}</div>` : ''}${x.nota ? `<div class="muted">${esc(x.nota)}</div>` : ''}
-      ${p.cotizacion ? `<div class="muted">${dinero(x.precio_unit)} c/u${x.descuento_pct ? ` · ${x.descuento_pct}% desc.` : ''}</div>` : ''}</td>${p.cotizacion ? `<td style="text-align:right">${dinero(x.importe)}</td>` : ''}</tr>`).join('')}</tbody></table>
+    ${p.partidas.map(x => `<tr><td>${x.cantidad}</td><td>${x.regalo ? '🎁 ' : ''}${esc(x.descripcion)}${x.color ? `<div class="muted">${esc(x.color)}</div>` : ''}${x.nota ? `<div class="muted">${esc(x.nota)}</div>` : ''}
+      ${p.cotizacion && !x.regalo ? `<div class="muted">${dinero(x.precio_unit)} c/u${x.descuento_pct ? ` · ${x.descuento_pct}% desc.` : ''}</div>` : ''}</td>${p.cotizacion ? `<td style="text-align:right">${x.regalo ? 'Regalo' : dinero(x.importe)}</td>` : ''}</tr>`).join('')}</tbody></table>
     ${p.cotizacion ? `<p style="text-align:right; margin:8px 0 0">Subtotal ${dinero(p.subtotal)}<br>IVA ${dinero(p.iva)}<br><b style="font-size:17px">Total ${dinero(p.total)}</b></p>
       ${p.tiempo_entrega ? `<p class="muted" style="margin:6px 0 0">Tiempo de entrega: ${esc(p.tiempo_entrega)}</p>` : ''}${p.vigencia ? `<p class="muted" style="margin:2px 0 0">Vigencia: ${esc(p.vigencia)}</p>` : ''}
       ${p.condiciones ? `<p class="muted" style="white-space:pre-line">${esc(p.condiciones)}</p>` : ''}
@@ -133,6 +133,7 @@ function htmlNuevo() {
   if (!D.articulos.length) return '<div class="tarjeta muted">Por ahora no hay artículos disponibles para pedir.</div>';
   return `<div class="tarjeta"><h2>¿Qué necesitas?</h2>
     ${D.articulos.map(a => { const ls = lineas(a.id); const total = ls.reduce((t, l) => t + l.n, 0); return `<div class="art"><div class="nom">${esc(a.nombre)}</div>${a.descripcion ? `<div class="desc">${esc(a.descripcion)}</div>` : ''}
+      ${a.kit && a.kit.length ? `<div class="desc" style="color:var(--ok); font-weight:700; margin-top:4px">🎁 Incluye de regalo: ${a.kit.map(k => `${k.cantidad} ${esc(k.nombre)}`).join(', ')}</div>` : ''}
       ${ls.map((c, k) => `<div class="cant"><button onclick="cambiar(${a.id},${k},-1)">−</button><span>${c.n}</span><button onclick="cambiar(${a.id},${k},1)">+</button>
         ${D.colores.length && (c.n || k) ? `<select style="flex:1" onchange="CARRITO[${a.id}][${k}].color=this.value"><option value="">Color / tapicería</option>${D.colores.map(x => `<option ${x === c.color ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div>`).join('')}
       ${D.colores.length && total ? `<button class="otro" onclick="otroColor(${a.id})">+ Otro color</button>` : ''}</div>`; }).join('')}
