@@ -68,9 +68,14 @@ def rol_de(usuario):
     eid = usuario.get("empresa_id")
     if not eid or usuario.get("rol") in ("superadmin", "master") or not pdb.modulo_activo(eid):
         return None
-    if usuario.get("rol") == "admin":
+    rol = pdb.rol_usuario(eid, usuario["id"])
+    if rol:
+        return rol
+    # Solo entran los de la lista de Accesos, aunque sean administradores de la empresa. Excepción: mientras
+    # nadie sea Admin del módulo, los administradores de la empresa entran como Admin para configurarlo.
+    if usuario.get("rol") == "admin" and not pdb.hay_admin_modulo(eid):
         return "admin"
-    return pdb.rol_usuario(eid, usuario["id"])
+    return None
 
 
 def _con_rol(*roles):
@@ -177,7 +182,8 @@ def api_meta(u: dict = Depends(cualquiera)):
 def api_accesos(u: dict = Depends(admin)):
     """En la lista solo salen los que el admin agregó; los demás usuarios con cuenta se pueden agregar."""
     todos = pdb.listar_accesos(u["empresa_id"])
-    return {"usuarios": [x for x in todos if x["rol"]], "disponibles": [x for x in todos if not x["rol"]]}
+    return {"usuarios": [x for x in todos if x["rol"]], "disponibles": [x for x in todos if not x["rol"]],
+            "hay_admin": any(x["rol"] == "admin" for x in todos), "yo": u["id"]}
 
 
 class AccesoIn(BaseModel):
@@ -188,8 +194,12 @@ class AccesoIn(BaseModel):
 def api_poner_acceso(usuario_id: int, payload: AccesoIn, u: dict = Depends(admin)):
     if payload.rol and payload.rol not in pdb.ROLES:
         raise HTTPException(status_code=400, detail="Permiso no válido.")
-    if not any(x["id"] == usuario_id for x in pdb.listar_accesos(u["empresa_id"])):
+    lista = pdb.listar_accesos(u["empresa_id"])
+    if not any(x["id"] == usuario_id for x in lista):
         raise HTTPException(status_code=404, detail="Usuario no encontrado.")
+    admins = [x["id"] for x in lista if x["rol"] == "admin"]
+    if payload.rol != "admin" and admins == [usuario_id]:
+        raise HTTPException(status_code=400, detail="Debe quedar al menos un Admin en la lista (si no, nadie podría administrar el módulo).")
     pdb.poner_acceso(u["empresa_id"], usuario_id, payload.rol)
     return {"ok": True}
 

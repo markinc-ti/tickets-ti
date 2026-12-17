@@ -232,11 +232,17 @@ def poner_acceso(empresa_id, usuario_id, rol):
         _q("DELETE FROM pd_usuarios WHERE empresa_id = %s AND usuario_id = %s", (empresa_id, usuario_id), commit=True)
 
 
+def hay_admin_modulo(empresa_id):
+    return bool(_q("SELECT 1 FROM pd_usuarios WHERE empresa_id = %s AND rol = 'admin' LIMIT 1", (empresa_id,), uno=True))
+
+
 def ids_con_rol(empresa_id, roles=ROLES):
-    """Usuarios con ese permiso en el módulo; con 'admin' también los administradores de la empresa."""
+    """Usuarios de la lista de Accesos con ese permiso. Mientras nadie sea Admin del módulo, los
+    administradores de la empresa cuentan como Admin (para poder configurarlo la primera vez)."""
     r = _q("""SELECT usuario_id FROM pd_usuarios WHERE empresa_id = %s AND rol = ANY(%s)
-              UNION SELECT id FROM users WHERE empresa_id = %s AND rol = 'admin' AND activo AND %s""",
-           (empresa_id, list(roles), empresa_id, "admin" in roles), todos=True)
+              UNION SELECT id FROM users WHERE empresa_id = %s AND rol = 'admin' AND activo AND %s
+                AND NOT EXISTS (SELECT 1 FROM pd_usuarios WHERE empresa_id = %s AND rol = 'admin')""",
+           (empresa_id, list(roles), empresa_id, "admin" in roles, empresa_id), todos=True)
     return sorted({x["usuario_id"] for x in r})
 
 

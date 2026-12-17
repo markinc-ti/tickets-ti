@@ -150,7 +150,9 @@ async function cargarPedidos() {
 function pintarPedidos() {
   const c = M.meta.contadores || {};
   const abiertos = Object.entries(c).filter(([k]) => !['entregado', 'cancelado'].includes(k)).reduce((a, [, n]) => a + n, 0);
-  const chips = [['abiertos', 'Abiertos', abiertos], ...M.meta.estados.map(e => [e.clave, e.nombre, c[e.clave] || 0]), ['cancelado', 'Cancelados', c.cancelado || 0], ['todos', 'Todos', null]];
+  // Solo se muestran los estatus que tienen pedidos (más Abiertos, Todos y el que esté elegido).
+  const chips = [['abiertos', 'Abiertos', abiertos], ...M.meta.estados.map(e => [e.clave, e.nombre, c[e.clave] || 0]), ['cancelado', 'Cancelados', c.cancelado || 0], ['todos', 'Todos', null]]
+    .filter(([k, , n]) => k === 'abiertos' || k === 'todos' || n > 0 || M.filtro === k);
   $('main').innerHTML = `
     <div class="tarjeta">
       <div class="fila" style="margin-bottom:10px;">
@@ -568,11 +570,14 @@ async function artBorrar(id) {
 // ---------- accesos (solo admin) ----------
 async function cargarAccesos() {
   let r; try { r = await api('/api/pd/accesos'); } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  M.yo = r.yo;
   const ROLES = [['ventas', 'Ventas'], ['produccion', 'Producción'], ['admin', 'Admin']];
   const opRoles = sel => ROLES.map(([k, n]) => `<option value="${k}" ${sel === k ? 'selected' : ''}>${n}</option>`).join('');
   $('main').innerHTML = `<div class="tarjeta"><h2>¿Quién entra a Pedidos de distribuidor?</h2>
     <p class="muted"><b>Ventas</b>: pedidos, cotizaciones, clientes, series/NIP y todos los estatus. <b>Producción</b>: ve los pedidos (sin precios) y mueve fabricación, embalaje y listo para embarcar.
-      <b>Admin</b>: todo, más catálogos y accesos.</p>
+      <b>Admin</b>: todo, más catálogos y accesos. <b>Solo entran los de esta lista</b>, aunque sean administradores de la empresa.</p>
+    ${r.hay_admin ? '' : `<p style="background:#fff4e0; color:#7a4a00; padding:10px; border-radius:10px; font-weight:600;">⚠️ Todavía no hay ningún Admin en la lista: mientras tanto, los administradores de la empresa entran como Admin.
+      Agrégate como <b>Admin</b> (y a quien más quieras); desde ese momento solo entrarán los de la lista.</p>`}
     <div class="fila" style="padding:10px; background:var(--fondo); border-radius:10px; margin-bottom:10px;">
       <b>+ Agregar usuario</b>
       <select id="acc_nuevo" style="flex:1; min-width:220px">${r.disponibles.length ? '<option value="">Elige un usuario de la app…</option>' + r.disponibles.map(u => `<option value="${u.id}">${esc(u.nombre_completo || u.username)} (${esc(u.username)})</option>`).join('') : '<option value="">Ya están todos agregados</option>'}</select>
@@ -581,20 +586,22 @@ async function cargarAccesos() {
     </div>
     <table><thead><tr><th>Usuario</th><th>Permiso</th><th></th></tr></thead><tbody>
     ${r.usuarios.map(u => `<tr><td>${esc(u.nombre_completo || u.username)} <span class="muted">${esc(u.username)}</span>
-        ${u.rol_app === 'admin' ? '<div class="muted">Administrador de la empresa: tiene acceso de Admin aunque lo quites de la lista.</div>' : ''}</td>
+        ${u.id === r.yo ? '<span class="muted">(tú)</span>' : ''}</td>
       <td><select style="width:180px" onchange="ponerAcceso(${u.id}, this.value)">${opRoles(u.rol)}</select></td>
       <td style="text-align:right"><button class="mini peligro" onclick="quitarAcceso(${u.id}, ${JSON.stringify(u.nombre_completo || u.username).replace(/"/g, '&quot;')})">Quitar</button></td></tr>`).join('')
       || '<tr><td colspan="3" class="muted">Nadie agregado todavía. Usa «+ Agregar usuario».</td></tr>'}
     </tbody></table></div>`;
 }
-async function ponerAcceso(id, rol) { try { await api(`/api/pd/accesos/${id}`, { method: 'PUT', body: JSON.stringify({ rol: rol || null }) }); toast('Guardado'); } catch (e) { alert(e.message); } }
+async function ponerAcceso(id, rol) { try { await api(`/api/pd/accesos/${id}`, { method: 'PUT', body: JSON.stringify({ rol: rol || null }) }); toast('Guardado'); } catch (e) { alert(e.message); } if (id === M.yo) location.reload(); else cargarAccesos(); }
 async function agregarAcceso() {
   const id = Number($('acc_nuevo').value); if (!id) { alert('Elige el usuario.'); return; }
   try { await api(`/api/pd/accesos/${id}`, { method: 'PUT', body: JSON.stringify({ rol: $('acc_rol').value }) }); toast('Agregado'); cargarAccesos(); } catch (e) { alert(e.message); }
 }
 async function quitarAcceso(id, nombre) {
   if (!confirm(`¿Quitar a ${nombre} de Pedidos de distribuidor?`)) return;
-  try { await api(`/api/pd/accesos/${id}`, { method: 'PUT', body: JSON.stringify({ rol: null }) }); toast('Quitado'); cargarAccesos(); } catch (e) { alert(e.message); }
+  try { await api(`/api/pd/accesos/${id}`, { method: 'PUT', body: JSON.stringify({ rol: null }) }); toast('Quitado'); }
+  catch (e) { alert(e.message); }
+  cargarAccesos();
 }
 
 iniciar();
