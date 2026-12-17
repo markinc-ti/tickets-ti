@@ -179,7 +179,8 @@ async function abrirPedido(id) {
   M.edit = (M.pedido.partidas || []).map(x => ({ ...x }));
   pintarPedido();
 }
-function editable() { const p = M.pedido; return esVentas() && ['recibido', 'cotizacion'].includes(p.estado) && !p.firmada; }
+// En cuanto el pedido cambia de estatus, lo de la etapa anterior queda bloqueado (un admin puede regresar un paso).
+function editable() { const p = M.pedido; return esVentas() && p.estado === 'recibido'; }
 function pintarPedido() {
   const p = M.pedido;
   const sig = siguienteEstado(p);
@@ -234,11 +235,13 @@ function seccionPartidas(p) {
       ${conPrecio ? `<div style="text-align:right; margin-top:8px;">Subtotal ${dinero(p.subtotal)} · IVA ${dinero(p.iva)} · <b>Total ${dinero(p.total)}</b></div>
         <div class="muted">${esc([p.tiempo_entrega && 'Entrega: ' + p.tiempo_entrega, p.vigencia && 'Vigencia: ' + p.vigencia].filter(Boolean).join(' · '))}</div>
         ${p.notas_internas ? `<div class="muted">🔒 ${esc(p.notas_internas)}</div>` : ''}` : ''}
-      ${esVentas() && p.cotizacion_enviada_en ? `<div class="fila" style="margin-top:10px;"><button onclick="verPdf()">📄 Cotización PDF</button></div>` : ''}
+      ${esVentas() && p.cotizacion_enviada_en ? `<div class="fila" style="margin-top:10px;"><button onclick="verPdf()">📄 Cotización PDF</button>
+        ${p.estado === 'cotizacion' ? `<button onclick="reenviarCotizacion()">📲 Volver a mandar el link</button>` : ''}</div>` : ''}
+      ${p.estado !== 'recibido' && p.estado !== 'cancelado' ? `<p class="muted" style="margin:8px 0 0">🔒 Bloqueada: el pedido ya cambió de estatus.${esAdmin() ? ' Para corregirla usa «Regresar un paso».' : ' Para corregirla, pídele a un administrador que la regrese un paso.'}</p>` : ''}
     </div>`;
   }
   const colores = cat('color').filter(c => c.activo);
-  return `<div class="tarjeta"><h2>${p.estado === 'recibido' ? 'Revisar pedido y convertir en cotización' : 'Cotización (enviada, sin firmar: aún se puede corregir)'}</h2>
+  return `<div class="tarjeta"><h2>Revisar pedido y convertir en cotización</h2>
     <div style="overflow-x:auto;"><table><thead><tr><th style="width:70px">Cant.</th><th>Artículo / descripción</th><th style="width:150px">Color / tapicería</th><th style="width:120px">P. unitario</th><th style="width:70px">Desc. %</th><th style="width:110px; text-align:right">Importe</th><th></th></tr></thead>
     <tbody>${M.edit.map((x, i) => `<tr>
       <td><input type="number" min="1" value="${x.cantidad}" oninput="M.edit[${i}].cantidad=Number(this.value)||1; recalcular()" /></td>
@@ -265,7 +268,7 @@ function seccionPartidas(p) {
     <div class="fila" style="margin-top:8px; justify-content:flex-end;">
       <button onclick="guardarCotizacion()">💾 Guardar</button>
       ${p.cotizacion_enviada_en ? '<button onclick="verPdf()">📄 PDF</button>' : ''}
-      <button class="pri" onclick="enviarCotizacion()">📤 ${p.estado === 'cotizacion' ? 'Volver a enviar' : 'Enviar cotización'}</button>
+      <button class="pri" onclick="enviarCotizacion()">📤 Enviar cotización</button>
     </div></div>`;
 }
 function elegirArticulo(i, v) {
@@ -305,6 +308,11 @@ async function enviarCotizacion() {
     await abrirPedido(M.pedido.id);
     ofrecerWhatsapp(r.whatsapp, 'Cotización enviada', r.link);
   } catch (e) { $('errCot').textContent = e.message; }
+}
+function reenviarCotizacion() {
+  const p = M.pedido, tel = (p.telefono || p.cliente_telefono || '').replace(/\D/g, '');
+  ofrecerWhatsapp({ telefono: tel.length === 10 ? '52' + tel : (tel || null),
+    texto: `Hola ${p.cliente}, te compartimos la cotización de tu pedido ${folio(p)}. Revísala y fírmala aquí para confirmarlo: ${p.link}` }, 'Cotización', p.link);
 }
 function ofrecerWhatsapp(w, titulo, link) {
   if (!w) return toast(titulo);
@@ -354,7 +362,7 @@ async function guardarFirma() {
 
 function seccionUnidades(p) {
   if (!p.unidades.length) return '';
-  const ed = esVentas() && !['cancelado', 'entregado'].includes(p.estado);
+  const ed = esVentas() && p.estado === 'confirmado';
   const faltan = p.unidades.filter(u => !u.serie || !u.nip).length;
   return `<div class="tarjeta"><h2>Unidades: No. de serie y NIP</h2>
     ${p.estado === 'confirmado' ? `<p class="muted" style="margin-top:0">Al completar serie y NIP de todas (${faltan} pendiente${faltan === 1 ? '' : 's'}), el pedido pasa solo a <b>Entró a producción</b>.</p>` : ''}
@@ -362,7 +370,8 @@ function seccionUnidades(p) {
     ${p.unidades.map(u => `<tr><td>${esc(u.descripcion)} <span class="muted">#${u.n}</span></td><td>${esc(u.color || '')}</td>
       <td>${ed ? `<input data-u="${u.id}" data-k="serie" value="${esc(u.serie || '')}" style="text-transform:uppercase" />` : esc(u.serie || '—')}</td>
       <td>${ed ? `<input data-u="${u.id}" data-k="nip" value="${esc(u.nip || '')}" />` : esc(u.nip || '—')}</td></tr>`).join('')}</tbody></table>
-    ${ed ? '<div class="err" id="errUni"></div><div class="fila" style="justify-content:flex-end"><button class="pri" onclick="guardarUnidades()">💾 Guardar series y NIP</button></div>' : ''}</div>`;
+    ${ed ? '<div class="err" id="errUni"></div><div class="fila" style="justify-content:flex-end"><button class="pri" onclick="guardarUnidades()">💾 Guardar series y NIP</button></div>'
+      : (p.estado !== 'cancelado' ? `<p class="muted" style="margin:8px 0 0">🔒 Bloqueadas: el pedido ya pasó a producción.${esAdmin() ? ' Para corregirlas usa «Regresar un paso».' : ''}</p>` : '')}</div>`;
 }
 async function guardarUnidades() {
   const por = {};

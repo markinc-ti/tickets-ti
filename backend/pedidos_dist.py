@@ -423,19 +423,18 @@ class CotizacionIn(BaseModel):
 
 @router.put("/api/pd/pedidos/{pid}/cotizacion")
 def api_guardar_cotizacion(pid: int, payload: CotizacionIn, u: dict = Depends(ventas)):
-    """Revisar el pedido y convertirlo en cotización. Se puede corregir mientras el cliente no la firme."""
+    """Revisar el pedido y convertirlo en cotización. Solo mientras está en «Pedido recibido»: en cuanto cambia
+    de estatus ya no se modifica (para corregir, un admin lo regresa un paso)."""
     eid = u["empresa_id"]
     p = _pedido_o_404(eid, pid)
-    if p["estado"] not in ("recibido", "cotizacion") or p["firmada"]:
-        raise HTTPException(status_code=400, detail="La cotización ya está firmada: ya no se puede cambiar.")
+    if p["estado"] != "recibido":
+        raise HTTPException(status_code=400, detail=_BLOQUEADO)
     pdb.reemplazar_partidas(pid, _partidas(eid, payload.partidas, True))
     cambios = payload.model_dump(exclude={"partidas"}, exclude_unset=True)
     for k in ("tiempo_entrega", "vigencia", "condiciones", "notas_internas", "contacto", "telefono", "direccion_entrega"):
         if k in cambios:
             cambios[k] = _limpio(cambios[k])
     pdb.actualizar_pedido(eid, pid, cambios)
-    if p["estado"] == "cotizacion":
-        pdb.historial(pid, None, "Se corrigió la cotización", u["id"], _quien(u))
     return {"ok": True}
 
 
@@ -443,13 +442,12 @@ def api_guardar_cotizacion(pid: int, payload: CotizacionIn, u: dict = Depends(ve
 def api_enviar_cotizacion(pid: int, request: Request, u: dict = Depends(ventas)):
     eid = u["empresa_id"]
     p = _pedido_o_404(eid, pid)
-    if p["estado"] not in ("recibido", "cotizacion") or p["firmada"]:
-        raise HTTPException(status_code=400, detail="Este pedido ya no está en cotización.")
+    if p["estado"] != "recibido":
+        raise HTTPException(status_code=400, detail=_BLOQUEADO)
     if not p["cotizada"]:
         raise HTTPException(status_code=400, detail="A todas las partidas les falta poner precio.")
     pdb.actualizar_pedido(eid, pid, {"cotizacion_enviada_en": db_ahora()})
-    if p["estado"] != "cotizacion":
-        pdb.cambiar_estado(eid, pid, "cotizacion", "Cotización enviada al cliente", u["id"], _quien(u))
+    pdb.cambiar_estado(eid, pid, "cotizacion", "Cotización enviada al cliente", u["id"], _quien(u))
     p = _pedido_o_404(eid, pid)
     return {"ok": True, "link": _link(request, p["cliente_token"]), "whatsapp": _texto_estado(p, request, "cotizacion")}
 
@@ -518,6 +516,8 @@ def api_unidades(pid: int, payload: UnidadesIn, request: Request, u: dict = Depe
     p = _pedido_o_404(eid, pid)
     if p["estado"] in ("recibido", "cotizacion", "cancelado"):
         raise HTTPException(status_code=400, detail="Las series se capturan cuando el cliente ya firmó la cotización.")
+    if p["estado"] != "confirmado":
+        raise HTTPException(status_code=400, detail=_BLOQUEADO)
     mias = {x["id"] for x in p["unidades"]}
     vistas = set()
     datos = []
@@ -564,6 +564,8 @@ class EstadoIn(BaseModel):
 
 
 _PRODUCCION = ("produccion", "fabricacion", "embalaje", "listo")
+_BLOQUEADO = ("El pedido ya cambió de estatus y ya no se puede modificar. "
+              "Si hay que corregir algo, un administrador lo regresa un paso («Regresar un paso», con el motivo).")
 
 
 @router.post("/api/pd/pedidos/{pid}/estado")
