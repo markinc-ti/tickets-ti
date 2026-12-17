@@ -27,6 +27,7 @@
   .cant { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
   .cant button { width: 42px; height: 42px; border-radius: 10px; border: 1px solid var(--linea); background: #fff; font-size: 22px; font-weight: 800; color: var(--acento); cursor: pointer; }
   .cant span { min-width: 34px; text-align: center; font-size: 18px; font-weight: 800; }
+  .otro { margin-top: 10px; border: 1px dashed var(--acento); background: #fff; color: var(--acento); border-radius: 10px; padding: 9px 12px; font-weight: 700; font-size: 14px; cursor: pointer; font-family: inherit; }
   .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
   .tabs button { flex: 1; padding: 11px; border-radius: 11px; border: 1px solid var(--linea); background: #fff; font-weight: 800; font-size: 15px; color: var(--gris); cursor: pointer; font-family: inherit; }
   .tabs button.on { background: var(--acento); color: #fff; border-color: var(--acento); }
@@ -131,9 +132,10 @@ function htmlPedido(p) {
 function htmlNuevo() {
   if (!D.articulos.length) return '<div class="tarjeta muted">Por ahora no hay artículos disponibles para pedir.</div>';
   return `<div class="tarjeta"><h2>¿Qué necesitas?</h2>
-    ${D.articulos.map(a => { const c = CARRITO[a.id] || { n: 0, color: '' }; return `<div class="art"><div class="nom">${esc(a.nombre)}</div>${a.descripcion ? `<div class="desc">${esc(a.descripcion)}</div>` : ''}
-      <div class="cant"><button onclick="cambiar(${a.id},-1)">−</button><span>${c.n}</span><button onclick="cambiar(${a.id},1)">+</button>
-      ${D.colores.length && c.n ? `<select style="flex:1" onchange="CARRITO[${a.id}].color=this.value"><option value="">Color / tapicería</option>${D.colores.map(x => `<option ${x === c.color ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div></div>`; }).join('')}
+    ${D.articulos.map(a => { const ls = lineas(a.id); const total = ls.reduce((t, l) => t + l.n, 0); return `<div class="art"><div class="nom">${esc(a.nombre)}</div>${a.descripcion ? `<div class="desc">${esc(a.descripcion)}</div>` : ''}
+      ${ls.map((c, k) => `<div class="cant"><button onclick="cambiar(${a.id},${k},-1)">−</button><span>${c.n}</span><button onclick="cambiar(${a.id},${k},1)">+</button>
+        ${D.colores.length && (c.n || k) ? `<select style="flex:1" onchange="CARRITO[${a.id}][${k}].color=this.value"><option value="">Color / tapicería</option>${D.colores.map(x => `<option ${x === c.color ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>` : ''}</div>`).join('')}
+      ${D.colores.length && total ? `<button class="otro" onclick="otroColor(${a.id})">+ Otro color</button>` : ''}</div>`; }).join('')}
   </div>
   <div class="tarjeta"><h2>Datos de entrega</h2>
     <label class="c">Contacto</label><input id="pContacto" value="${esc(D.cliente.contacto || '')}" />
@@ -142,10 +144,20 @@ function htmlNuevo() {
     <label class="c">Notas (opcional)</label><textarea id="pNotas" placeholder="Ej. 2 con tapicería azul y 1 gris"></textarea>
     <div class="error" id="pErr"></div><button class="boton pri" id="btnP" onclick="enviar()">Enviar pedido</button></div>`;
 }
-function cambiar(id, d) { const c = CARRITO[id] || (CARRITO[id] = { n: 0, color: '' }); c.n = Math.max(0, Math.min(99, c.n + d)); pintar(); }
+// Cada artículo puede llevar varias líneas: una por color / tapicería (ej. 2 en Azul rey y 1 en Gris).
+function lineas(id) { return CARRITO[id] || (CARRITO[id] = [{ n: 0, color: '' }]); }
+function cambiar(id, k, d) {
+  const ls = lineas(id), c = ls[k]; c.n = Math.max(0, Math.min(99, c.n + d));
+  if (c.n === 0 && ls.length > 1) ls.splice(k, 1);
+  pintar();
+}
+function otroColor(id) { lineas(id).push({ n: 1, color: '' }); pintar(); }
 async function enviar() {
-  const partidas = Object.entries(CARRITO).filter(([, c]) => c.n > 0).map(([id, c]) => ({ articulo_id: Number(id), cantidad: c.n, color: c.color || null }));
+  const partidas = [];
+  Object.entries(CARRITO).forEach(([id, ls]) => ls.filter(c => c.n > 0).forEach(c => partidas.push({ articulo_id: Number(id), cantidad: c.n, color: c.color || null })));
   if (!partidas.length) { $('pErr').textContent = 'Elige al menos un artículo con + .'; return; }
+  if (D.colores.length && partidas.some(x => !x.color && D.articulos.find(a => a.id === x.articulo_id).es_unidad)) {
+    $('pErr').textContent = 'Elige el color / tapicería de cada unidad.'; return; }
   $('btnP').disabled = true;
   try {
     const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ partidas, contacto: $('pContacto').value, telefono: $('pTel').value, direccion_entrega: $('pDir').value, notas: $('pNotas').value }) });
