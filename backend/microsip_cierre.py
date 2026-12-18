@@ -10,6 +10,8 @@ Reglas (las mismas que la Sugerencia de compras y la consulta por proveedor, con
   - Importe: PRECIO_TOTAL_NETO del renglón (sin IVA). El artículo ANTICIPO no es venta (es un cobro adelantado que
     luego se vuelve a vender con el producto): se quita de las ventas y se reporta aparte, igual que en el Dashboard.
   - Sucursal: DOCTOS_xx.SUCURSAL_ID (catálogo SUCURSALES).
+  - Ventas a clientes del grupo (nombre con PEYMAR): producto de importación que se da al costo. Se quitan de las
+    ventas y se reportan aparte en "ventas_grupo".
   - Compras: DOCTOS_CM 'R' y 'C' (sin la C que viene de una R), devolución 'D' resta.
   - Órdenes de compra: DOCTOS_CM 'O'. Estatus N (sin recibir), P (parcial), R (recibida), C (cancelada).
     Días para recibir = de la fecha de la OC a la primera recepción/compra ligada (DOCTOS_CM_LIGAS).
@@ -91,9 +93,27 @@ def _mediana(v):
 
 
 # ------------------------------------------------------------------------------------------------ ventas
+GRUPO_PALABRAS = ("PEYMAR",)    # clientes del grupo (Peymarmex): venta de importación al costo, se reporta aparte
+
+
+def _clientes_grupo(cur):
+    cur.execute("SELECT CLIENTE_ID, NOMBRE FROM CLIENTES")
+    return {i: _t(n) for i, n in cur.fetchall() if any(p in (_t(n) or "").upper() for p in GRUPO_PALABRAS)}
+
+
 def _ventas(cur, desde, hasta, diag):
-    """[(canal, sucursal_id, articulo_id, mes, unidades, importe)] + tickets por sucursal/mes + devoluciones."""
-    filas = []
+    """[(canal, sucursal_id, articulo_id, mes, unidades, importe)] + tickets por sucursal/mes + devoluciones.
+    Las ventas a clientes del grupo (Peymar) van en una lista aparte."""
+    filas, filas_grupo = [], []
+    try:
+        grupo = _clientes_grupo(cur)
+    except Exception as e:
+        grupo = {}
+        diag["clientes_grupo"] = str(e)[:200]
+
+    def repartir(canal, rows):
+        for r in rows:
+            (filas_grupo if r[3] in grupo else filas).append((canal, r[0], r[1], r[2], r[4], r[5]))
     tickets = defaultdict(int)          # (suc, mes) -> número de tickets
     docs_ve = defaultdict(int)
     devol = defaultdict(lambda: [0, 0.0])
@@ -105,13 +125,13 @@ def _ventas(cur, desde, hasta, diag):
         if "ESTATUS" in cols_pv:
             cancel += " AND COALESCE(p.ESTATUS, '') <> 'C'"
         imp = "d.PRECIO_TOTAL_NETO" if "PRECIO_TOTAL_NETO" in _cols(cur, "DOCTOS_PV_DET") else "0"
-        cur.execute(f"""SELECT {c_suc}, d.ARTICULO_ID, EXTRACT(MONTH FROM p.FECHA),
+        cur.execute(f"""SELECT {c_suc}, d.ARTICULO_ID, EXTRACT(MONTH FROM p.FECHA), p.CLIENTE_ID,
                                SUM(CASE WHEN p.TIPO_DOCTO = 'D' THEN -ABS(d.UNIDADES) ELSE d.UNIDADES END),
                                SUM(CASE WHEN p.TIPO_DOCTO = 'D' THEN -ABS({imp}) ELSE {imp} END)
                         FROM DOCTOS_PV p JOIN DOCTOS_PV_DET d ON d.DOCTO_PV_ID = p.DOCTO_PV_ID
                         WHERE p.TIPO_DOCTO IN ('V', 'D') AND p.FECHA >= ? AND p.FECHA < ?{cancel}
-                        GROUP BY 1, 2, 3""", (desde, hasta))
-        filas += [("Punto de venta",) + tuple(r) for r in cur.fetchall()]
+                        GROUP BY 1, 2, 3, 4""", (desde, hasta))
+        repartir("Punto de venta", cur.fetchall())
         cur.execute(f"""SELECT {c_suc}, EXTRACT(MONTH FROM p.FECHA), COUNT(*) FROM DOCTOS_PV p
                         WHERE p.TIPO_DOCTO = 'V' AND p.FECHA >= ? AND p.FECHA < ?{cancel} GROUP BY 1, 2""", (desde, hasta))
         for s, m, n in cur.fetchall():
@@ -144,17 +164,17 @@ def _ventas(cur, desde, hasta, diag):
             excluir = (" AND NOT (p.TIPO_DOCTO = 'F' AND EXISTS (SELECT 1 FROM DOCTOS_VE_LIGAS l JOIN DOCTOS_VE r"
                        " ON r.DOCTO_VE_ID = l.DOCTO_VE_FTE_ID WHERE l.DOCTO_VE_DEST_ID = p.DOCTO_VE_ID AND r.TIPO_DOCTO = 'R'))")
         imp = "d.PRECIO_TOTAL_NETO" if "PRECIO_TOTAL_NETO" in _cols(cur, "DOCTOS_VE_DET") else "0"
-        cur.execute(f"""SELECT {c_suc}, d.ARTICULO_ID, EXTRACT(MONTH FROM p.FECHA), SUM(d.UNIDADES), SUM({imp})
+        cur.execute(f"""SELECT {c_suc}, d.ARTICULO_ID, EXTRACT(MONTH FROM p.FECHA), p.CLIENTE_ID, SUM(d.UNIDADES), SUM({imp})
                         FROM DOCTOS_VE p JOIN DOCTOS_VE_DET d ON d.DOCTO_VE_ID = p.DOCTO_VE_ID
                         WHERE p.TIPO_DOCTO IN ('F', 'R') AND p.FECHA >= ? AND p.FECHA < ?{cancel}{excluir}
-                        GROUP BY 1, 2, 3""", (desde, hasta))
-        filas += [("Ventas (facturas/remisiones)",) + tuple(r) for r in cur.fetchall()]
+                        GROUP BY 1, 2, 3, 4""", (desde, hasta))
+        repartir("Ventas (facturas/remisiones)", cur.fetchall())
         cur.execute(f"""SELECT {c_suc}, EXTRACT(MONTH FROM p.FECHA), COUNT(*) FROM DOCTOS_VE p
                         WHERE p.TIPO_DOCTO IN ('F', 'R') AND p.FECHA >= ? AND p.FECHA < ?{cancel}{excluir} GROUP BY 1, 2""",
                     (desde, hasta))
         for s, m, n in cur.fetchall():
             docs_ve[(s, int(m))] += int(n or 0)
-    return filas, tickets, docs_ve, devol, cancelados
+    return filas, tickets, docs_ve, devol, cancelados, filas_grupo, grupo
 
 
 def _info_articulos(cur, ids):
@@ -330,7 +350,7 @@ def reporte(config, anio: int, hoy: date = None):
         seccion("traspasos", _traspasos, cur, desde, hasta)
         ids_art = set()
         if secciones["ventas"]:
-            ids_art = {f[2] for f in secciones["ventas"][0] if f[2]}
+            ids_art = {f[2] for f in secciones["ventas"][0] if f[2]} | {f[2] for f in secciones["ventas"][5] if f[2]}
         info = _info_articulos(cur, ids_art) if ids_art else {}
     finally:
         con.close()
@@ -346,7 +366,20 @@ def reporte(config, anio: int, hoy: date = None):
     # ---- Ventas
     v = secciones.get("ventas")
     if v:
-        filas, tickets, docs_ve, devol, cancel = v
+        filas, tickets, docs_ve, devol, cancel, filas_grupo, grupo = v
+        g_mes, g_art, g_suc = defaultdict(float), defaultdict(lambda: [0.0, 0.0]), defaultdict(float)
+        for canal, s, a, m, u, imp in filas_grupo:
+            if (info.get(a, {}).get("nombre") or "").upper().startswith("ANTICIPO"):
+                continue
+            u = float(u or 0); imp = float(imp or 0)
+            g_mes[int(m)] += imp; g_art[a][0] += u; g_art[a][1] += imp; g_suc[s] += imp
+        out["ventas_grupo"] = {
+            "clientes": sorted(grupo.values()), "total_importe": _r(sum(g_mes.values())),
+            "por_mes": [_r(g_mes.get(m, 0)) for m in meses],
+            "por_sucursal": sorted([{"sucursal": nsuc(s), "importe": _r(i)} for s, i in g_suc.items()], key=lambda z: -z["importe"]),
+            "articulos": sorted([{"clave": info.get(a, {}).get("clave", ""), "articulo": info.get(a, {}).get("nombre", str(a)),
+                                  "linea": info.get(a, {}).get("linea", ""), "marca": info.get(a, {}).get("marca", ""),
+                                  "piezas": _r(u), "importe": _r(i)} for a, (u, i) in g_art.items()], key=lambda z: -z["importe"])[:40]}
         mes_tot = defaultdict(lambda: [0.0, 0.0])
         canal_mes = defaultdict(lambda: defaultdict(float))
         suc = defaultdict(lambda: {"u": 0.0, "i": 0.0, "pv": 0.0, "mes": defaultdict(float), "art": defaultdict(lambda: [0.0, 0.0])})
