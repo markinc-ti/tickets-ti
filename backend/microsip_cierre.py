@@ -210,6 +210,54 @@ def _info_articulos(cur, ids):
     return info
 
 
+def _vendedores(cur, desde, hasta, diag):
+    """[(canal, sucursal_id, quien, importe, documentos, unidades_dentales)] sin ANTICIPO ni clientes del grupo.
+    Quién = VENDEDOR_ID del documento; si el documento no tiene vendedor, el usuario que lo capturó."""
+    try:
+        grupo = set(_clientes_grupo(cur))
+    except Exception:
+        grupo = set()
+    cur.execute("SELECT ARTICULO_ID FROM ARTICULOS WHERE UPPER(NOMBRE) STARTING WITH 'ANTICIPO'")
+    anticipo = {r[0] for r in cur.fetchall()}
+    out = []
+    usados = {}
+    for canal, doc, det, tipos, signo_d in (("Punto de venta", "DOCTOS_PV", "DOCTOS_PV_DET", "('V', 'D')", True),
+                                          ("Ventas (facturas/remisiones)", "DOCTOS_VE", "DOCTOS_VE_DET", "('F', 'R')", False)):
+        cols = _cols(cur, doc)
+        if not cols:
+            continue
+        idc = "DOCTO_PV_ID" if doc == "DOCTOS_PV" else "DOCTO_VE_ID"
+        c_suc = "p.SUCURSAL_ID" if "SUCURSAL_ID" in cols else "NULL"
+        c_ven = "p.VENDEDOR_ID" if "VENDEDOR_ID" in cols else "NULL"
+        c_usr = "p.USUARIO_CREADOR" if "USUARIO_CREADOR" in cols else "NULL"
+        usados[canal] = [c for c, ok in (("VENDEDOR_ID", "VENDEDOR_ID" in cols), ("USUARIO_CREADOR", "USUARIO_CREADOR" in cols)) if ok]
+        cancel = " AND p.FECHA_HORA_CANCELACION IS NULL" if "FECHA_HORA_CANCELACION" in cols else ""
+        if "ESTATUS" in cols:
+            cancel += " AND COALESCE(p.ESTATUS, '') <> 'C'"
+        excluir = ""
+        if doc == "DOCTOS_VE" and _cols(cur, "DOCTOS_VE_LIGAS") >= {"DOCTO_VE_FTE_ID", "DOCTO_VE_DEST_ID"}:
+            excluir = (" AND NOT (p.TIPO_DOCTO = 'F' AND EXISTS (SELECT 1 FROM DOCTOS_VE_LIGAS l JOIN DOCTOS_VE r"
+                       " ON r.DOCTO_VE_ID = l.DOCTO_VE_FTE_ID WHERE l.DOCTO_VE_DEST_ID = p.DOCTO_VE_ID AND r.TIPO_DOCTO = 'R'))")
+        imp = "d.PRECIO_TOTAL_NETO" if "PRECIO_TOTAL_NETO" in _cols(cur, det) else "0"
+        s_imp = f"CASE WHEN p.TIPO_DOCTO = 'D' THEN -ABS({imp}) ELSE {imp} END" if signo_d else imp
+        s_u = "CASE WHEN p.TIPO_DOCTO = 'D' THEN -ABS(d.UNIDADES) ELSE d.UNIDADES END" if signo_d else "d.UNIDADES"
+        filtro = ""
+        if grupo:
+            filtro += f" AND COALESCE(p.CLIENTE_ID, 0) NOT IN ({','.join(str(int(x)) for x in grupo)})"
+        if anticipo:
+            filtro += f" AND d.ARTICULO_ID NOT IN ({','.join(str(int(x)) for x in anticipo)})"
+        cur.execute(f"""SELECT {c_suc}, {c_ven}, {c_usr},
+                               CAST(SUM({s_imp}) AS DOUBLE PRECISION), COUNT(DISTINCT p.{idc}),
+                               SUM(CASE WHEN UPPER(a.NOMBRE) STARTING WITH 'UNIDAD DENTAL' THEN {s_u} ELSE 0 END)
+                        FROM {doc} p JOIN {det} d ON d.{idc} = p.{idc} JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
+                        WHERE p.TIPO_DOCTO IN {tipos} AND p.FECHA >= ? AND p.FECHA < ?{cancel}{excluir}{filtro}
+                        GROUP BY 1, 2, 3""", (desde, hasta))
+        for suc, ven, usr, i, n, ud in cur.fetchall():
+            out.append((canal, suc, ven, _t(usr) or "", float(i or 0), int(n or 0), float(ud or 0)))
+    diag["vendedores_campos"] = usados
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ compras / OC
 def _compras(cur, desde, hasta, diag):
     cols = _cols(cur, "DOCTOS_CM")
@@ -348,6 +396,7 @@ def reporte(config, anio: int, hoy: date = None):
         seccion("oc", _ordenes_compra, cur, desde, hasta, hoy, diag)
         seccion("pedidos", _pedidos, cur, desde, hasta)
         seccion("traspasos", _traspasos, cur, desde, hasta)
+        seccion("vendedores", _vendedores, cur, desde, hasta, diag)
         ids_art = set()
         if secciones["ventas"]:
             ids_art = {f[2] for f in secciones["ventas"][0] if f[2]} | {f[2] for f in secciones["ventas"][5] if f[2]}
@@ -457,6 +506,32 @@ def reporte(config, anio: int, hoy: date = None):
                                   "participacion": round(i / total_i * 100, 1) if total_i else 0}
                                  for k, (i, u, n) in g.items()], key=lambda z: -z["importe"])[:30]
         out["por_linea"], out["por_proveedor"], out["por_marca"] = agg["linea"], agg["proveedor"], agg["marca"]
+
+    # ---- Vendedores: top 10 por sucursal (importe sin IVA, sin anticipos ni venta a Peymar)
+    vd = secciones.get("vendedores")
+    if vd:
+        agg = defaultdict(lambda: {"importe": 0.0, "docs": 0, "ud": 0.0, "canales": defaultdict(float)})
+        for canal, suc, ven, usr, i, n, ud in vd:
+            quien = _t(vendedores.get(ven)) if ven else ""
+            quien = quien or (f"{usr} (usuario)" if usr else "Sin vendedor")
+            x = agg[(nsuc(suc), quien)]
+            x["importe"] += i; x["docs"] += n; x["ud"] += ud; x["canales"][canal] += i
+        por_suc = defaultdict(list)
+        for (sucn, quien), x in agg.items():
+            por_suc[sucn].append({"vendedor": quien, "importe": _r(x["importe"]), "documentos": x["docs"],
+                                  "unidades_dentales": _r(x["ud"]),
+                                  "ticket_promedio": _r(x["importe"] / x["docs"]) if x["docs"] else None,
+                                  "mostrador": _r(x["canales"].get("Punto de venta", 0)),
+                                  "facturas_remisiones": _r(x["canales"].get("Ventas (facturas/remisiones)", 0))})
+        tot_suc = {k: sum(z["importe"] for z in v) for k, v in por_suc.items()}
+        out["vendedores_por_sucursal"] = [
+            {"sucursal": k, "vendedores": len([z for z in v if z["importe"] > 0]),
+             "top": [{**z, "lugar": n, "participacion": round(z["importe"] / tot_suc[k] * 100, 1) if tot_suc[k] else 0}
+                     for n, z in enumerate(sorted(v, key=lambda z: -z["importe"])[:10], 1)]}
+            for k, v in sorted(por_suc.items(), key=lambda kv: -tot_suc[kv[0]])]
+        out["vendedores_top_empresa"] = sorted([{"vendedor": q, "sucursal": s_, "importe": _r(x["importe"]),
+                                                  "unidades_dentales": _r(x["ud"])} for (s_, q), x in agg.items()],
+                                                key=lambda z: -z["importe"])[:15]
 
     # ---- Compras
     c = secciones.get("compras")
