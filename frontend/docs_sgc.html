@@ -55,18 +55,19 @@
   ol li { margin: 6px 0; }
   .vacio { color: var(--gris); padding: 18px 4px; }
   .fila { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .vistas { display: inline-flex; border: 1px solid var(--linea); border-radius: 10px; overflow: hidden; }
-  .vistas button { border: 0; border-radius: 0; }
-  .vistas button.on { background: var(--acento); color: #fff; }
-  #vistaCal { display: none; height: calc(100vh - 70px); }
-  #vistaCal iframe { width: 100%; height: 100%; border: 0; display: block; background: #1a1b1d; }
+  .pestanas { display: none; gap: 10px; padding: 12px 20px 0; border-bottom: 2px solid var(--linea); background: #fff; flex-wrap: wrap; }
+  .pestanas button { border: 1px solid var(--linea); border-bottom: 0; border-radius: 12px 12px 0 0; padding: 10px 22px; font-size: 15px; font-weight: 700;
+    background: #f2f4f8; color: var(--gris); margin-bottom: -2px; }
+  .pestanas button.on { background: #fff; color: var(--acento); border-color: var(--linea); border-bottom: 2px solid #fff; box-shadow: inset 0 3px 0 var(--acento); }
+  .pestanas button:disabled { opacity: .45; cursor: default; }
+  #vistaCal { display: none; }
+  #vistaCal iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
   @media (max-width: 820px) { .cuerpo { grid-template-columns: 1fr; } .arbol { position: static; max-height: none; } .buscar { width: 100%; } }
 </style>
 </head>
 <body>
 <header>
   <div><h1>🗂️ Documentos SGC</h1><div class="sub" id="subt">Cargando…</div></div>
-  <span class="vistas" id="vistas" style="display:none"><button class="on" id="vDocs" onclick="vista('docs')">🗂️ Documentos</button><button id="vCal" onclick="vista('cal')">📅 Calendario SGC</button></span>
   <div class="esp"></div>
   <input class="buscar solo-docs" id="q" placeholder="Buscar documento…" oninput="buscar()" />
   <button class="solo-docs" onclick="verWindows()" title="Abrir estas carpetas desde el Explorador de Windows">🪟 Conectar desde Windows</button>
@@ -77,6 +78,7 @@
   </span>
   <button onclick="location.href='/'">← Regresar</button>
 </header>
+<nav class="pestanas" id="vistas"><button class="on" id="vDocs" onclick="vista('docs')">🗂️ Documentos</button><button id="vCal" onclick="vista('cal')">📅 Calendario SGC</button></nav>
 <div id="vistaCal"></div>
 <div class="cuerpo" id="vistaDocs">
   <div class="panel arbol"><div class="fila" style="justify-content:space-between;margin-bottom:6px"><b>Carpetas</b>
@@ -124,8 +126,15 @@ function vista(v) {
   document.querySelectorAll('.solo-docs').forEach(x => x.style.display = cal ? 'none' : '');
   if (S.meta && !S.meta.solo_calendario) $('botonesAdmin').style.display = (!cal && admin()) ? 'inline-flex' : 'none';
   if (cal && !$('vistaCal').firstChild) $('vistaCal').innerHTML = '<iframe src="/?vista=calendario-sgc&embed=1" title="Calendario SGC"></iframe>';
+  altoCal();
   const u = new URL(location.href); cal ? u.searchParams.set('vista', 'calendario') : u.searchParams.delete('vista'); history.replaceState(null, '', u);
 }
+
+function altoCal() {   // el calendario ocupa todo lo que queda de pantalla debajo de las pestañas
+  const c = $('vistaCal'); if (c.style.display === 'none') return;
+  c.style.height = Math.max(420, window.innerHeight - c.getBoundingClientRect().top) + 'px';
+}
+window.addEventListener('resize', altoCal);
 
 async function iniciar() {
   try { S.meta = await api('/api/docs/meta'); }
@@ -134,13 +143,14 @@ async function iniciar() {
   if (S.meta.solo_calendario) {
     $('subt').textContent = u.nombre || u.username || '';
     document.querySelectorAll('.solo-docs, #botonesAdmin').forEach(x => x.style.display = 'none');
-    $('vistas').style.display = 'none';
+    $('vistas').style.display = 'flex';
+    $('vDocs').disabled = true; $('vDocs').title = 'Todavía no tienes carpetas asignadas';
     vista('cal'); return;
   }
-  $('subt').textContent = `${u.nombre || u.username}${u.departamento ? ' · ' + u.departamento : ''}${admin() ? ' · Mejora Continua (administrador)' : ''}`;
+  $('subt').textContent = `${u.nombre || u.username}${u.departamento ? ' · ' + u.departamento : ''}${admin() ? (S.meta.admin_fijo ? ' · Administrador (Sistemas)' : ' · Mejora Continua (administrador)') : ''}`;
   $('botonesAdmin').style.display = admin() ? 'inline-flex' : 'none';
   $('btnRaiz').style.display = admin() ? 'inline-block' : 'none';
-  $('vistas').style.display = S.meta.calendario_sgc ? 'inline-flex' : 'none';
+  $('vistas').style.display = S.meta.calendario_sgc ? 'flex' : 'none';
   await cargarArbol();
   if (S.meta.calendario_sgc && new URLSearchParams(location.search).get('vista') === 'calendario') vista('cal');
   const desde = new URLSearchParams(location.search).get('carpeta');
@@ -407,6 +417,7 @@ async function verAdmins() {
   S.cat = null; const cat = await catalogos();
   modal(`<h2>👥 Administradores de Documentos SGC</h2>
     <p class="muted">Son Mejora Continua: crean carpetas, dan permisos, ven el historial de versiones, la bitácora y la papelera. Mientras no haya ninguno, los administradores de la empresa entran como administradores; quien agregue al primero se queda también como administrador.</p>
+    ${(cat.fijos || []).length ? `<p class="muted">Siempre administrador (Sistemas, no se puede quitar): <b>${cat.fijos.map(f => esc(f.nombre_completo)).join(', ')}</b></p>` : ''}
     <ul>${cat.admins.map(a => `<li>${esc(a.nombre_completo)} <button class="mini peligro" onclick="ponerAdmin(${a.id}, false)">Quitar</button></li>`).join('') || '<li class="muted">Todavía nadie.</li>'}</ul>
     <div class="fila"><select id="adUsuario"><option value="">Agregar persona…</option>${cat.usuarios.filter(u => !cat.admins.some(a => a.id === u.id)).map(u => `<option value="${u.id}">${esc(u.nombre_completo)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
     <button class="pri" onclick="$('adUsuario').value && ponerAdmin(+$('adUsuario').value, true)">Agregar</button></div>

@@ -166,9 +166,19 @@ class Contexto:
 ver_calendario = None   # app.py pone aquí quién puede ver el Calendario SGC (acceso a Proyectos)
 
 
+# Administradores fijos del módulo (además de los que agregue Mejora Continua): no se pueden quitar.
+# Por default sysdba (Sistemas). Se cambia con DOCS_SGC_ADMINS_FIJOS="usuario1,usuario2".
+def admins_fijos():
+    return {x.strip().lower() for x in (os.getenv("DOCS_SGC_ADMINS_FIJOS") or "sysdba").split(",") if x.strip()}
+
+
+def es_admin_fijo(u):
+    return u.get("rol") == "admin" and (u.get("username") or "").strip().lower() in admins_fijos()
+
+
 def es_admin(u):
     eid = u["empresa_id"]
-    if ddb.es_admin_modulo(eid, u["id"]):
+    if es_admin_fijo(u) or ddb.es_admin_modulo(eid, u["id"]):
         return True
     return u.get("rol") == "admin" and not ddb.hay_admin_modulo(eid)
 
@@ -298,7 +308,8 @@ def api_meta(request: Request, usuario: dict = Depends(auth.get_current_user)):
                                             "departamento": ctx.u.get("departamento")},
            "dav_url": _base(request) + DAV, "clave": ddb.limpia(clave and {"creada_en": clave["creada_en"], "ultimo_uso": clave["ultimo_uso"]}),
            "almacen": "r2" if r2_ok else "base", "max_mb": 100 if r2_ok else 25,
-           "bootstrap": ctx.admin and not ddb.hay_admin_modulo(ctx.eid),
+           "bootstrap": ctx.admin and not es_admin_fijo(ctx.u) and not ddb.hay_admin_modulo(ctx.eid),
+           "admin_fijo": es_admin_fijo(ctx.u),
            "calendario_sgc": _puede_calendario(ctx.u)}
     if ctx.admin:
         out["uso"] = ddb.uso(ctx.eid)
@@ -685,7 +696,14 @@ def api_bitacora_excel(desde: Optional[str] = None, hasta: Optional[str] = None,
 @router.get("/api/docs/catalogos")
 def api_catalogos(ctx: Contexto = Depends(_ctx_admin)):
     return {"departamentos": ddb.listar_departamentos(ctx.eid), "usuarios": ddb.listar_usuarios(ctx.eid),
-            "admins": ddb.listar_admins(ctx.eid)}
+            "admins": ddb.listar_admins(ctx.eid), "fijos": _fijos(ctx.eid)}
+
+
+def _fijos(eid):
+    fijos = admins_fijos()
+    return [{"id": u["id"], "nombre_completo": u["nombre_completo"], "username": u.get("username")}
+            for u in ddb.listar_usuarios(eid)
+            if (u.get("username") or "").strip().lower() in fijos and u.get("rol") == "admin"]
 
 
 class AdminIn(BaseModel):

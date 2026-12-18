@@ -731,6 +731,7 @@
           <button class="menu-boton" id="btnSoporte" onclick="abrirSoporte()" style="display:none;"><span class="menu-icono">🛠️</span>Soporte técnico</button>
           <button class="menu-boton" id="btnPedidosDist" onclick="location.href='/pedidos-distribuidor'" style="display:none;"><span class="menu-icono">🧾</span>Pedidos de distribuidor</button>
           <button class="menu-boton" id="btnDocsSgc" onclick="location.href='/documentos-sgc'" style="display:none;" title="Documentos del sistema de gestión (ISO) por departamento, también como unidad de red en Windows"><span class="menu-icono">🗂️</span>Documentos SGC</button>
+          <button class="menu-boton" id="btnCalSgc" onclick="location.href='/documentos-sgc?vista=calendario'" style="display:none;" title="Calendario de difusión y capacitación del SGC"><span class="menu-icono">📅</span>Calendario SGC</button>
           <button class="menu-boton" id="btnMaquila" onclick="abrirMaquila('menu')" style="display:none;" title="Checadas de entrada y salida del personal de la maquila"><span class="menu-icono">🧪</span>Personal de la maquila</button>
           <button class="menu-boton" id="btnMiPedido" onclick="descargarMiPedido(this)" style="display:none;" title="Excel con el pedido de tu sucursal: ventas del último mes, surtir 1 semana, CEDIS y traspasos entre sucursales"><span class="menu-icono">📦</span>Mi pedido (Excel)</button>
           <button class="menu-boton" id="btnFirmasDireccion" onclick="abrirFirmasDireccion()" style="display:none;"><span class="menu-icono">✍️</span>Firmas de Dirección <span id="badgeFirmasDireccion" style="margin-left:6px; background:#D8192F; color:#fff; border-radius:10px; padding:0 7px; font-size:12px; display:none;"></span></button>
@@ -867,7 +868,7 @@
 /* Calendario del SGC (ahora dentro de Documentos SGC → 📅 Calendario SGC) */
 body.cal-sgc-embebido #proyectosScreen > header, body.cal-sgc-embebido #asistenteBoton, body.cal-sgc-embebido #asistentePanel,
 body.cal-sgc-embebido #misVacacionesBoton, body.cal-sgc-embebido #menuScreen, body.cal-sgc-embebido #navLateral,
-body.cal-sgc-embebido #campanitaWrap, body.cal-sgc-embebido .nav-hamburguesa { display:none !important; }
+body.cal-sgc-embebido #campanitaWrap, body.cal-sgc-embebido .nav-hamburguesa, body.cal-sgc-embebido #avisoMicrosipPruebas { display:none !important; }
 body.cal-sgc-embebido, body.cal-sgc-embebido.con-lateral { padding-left:0 !important; }
 body.cal-sgc-embebido #proyectosScreen main { padding-top:12px; }
 .proy-tabs { display:flex; gap:8px; margin-bottom:12px; }
@@ -2353,6 +2354,7 @@ async function iniciarApp() {
   document.getElementById('btnSoporte').style.display = (META.mis_permisos.acceso_soporte && !_soporteEnLogistica()) ? 'flex' : 'none';
   document.getElementById('btnPedidosDist').style.display = META.mis_permisos.rol_pedidos_dist ? 'flex' : 'none';
   document.getElementById('btnDocsSgc').style.display = META.mis_permisos.acceso_docs_sgc ? 'flex' : 'none';
+  document.getElementById('btnCalSgc').style.display = (META.mis_permisos.modulo_docs_sgc && META.mis_permisos.acceso_proyectos !== false) ? 'flex' : 'none';
   // Personal de la maquila: la encargada del laboratorio (permiso «Asistencia maquila»). RH lo ve dentro de Asistencia.
   document.getElementById('btnMaquila').style.display = META.mis_permisos.acceso_asistencia_maquila ? 'flex' : 'none';
   // Dirección: firma los pendientes de Soporte (el número rojo es cuántos tiene).

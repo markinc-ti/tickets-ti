@@ -208,7 +208,7 @@ def usuario_por_username(username):
 
 
 def listar_usuarios(empresa_id):
-    return _q("""SELECT u.id, u.nombre_completo, u.username,
+    return _q("""SELECT u.id, u.nombre_completo, u.username, u.rol,
                         COALESCE(NULLIF(TRIM(u.departamento), ''), s.departamento) AS departamento
                  FROM users u LEFT JOIN sucursales_reparacion s ON s.id = u.sucursal_id
                  WHERE u.empresa_id = %s AND u.activo AND COALESCE(TRIM(u.username), '') <> ''
