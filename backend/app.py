@@ -1758,6 +1758,26 @@ def api_proveedor_excel(valor_id: int, desde: Optional[str] = None, hasta: Optio
                     headers={"Content-Disposition": f'attachment; filename="proveedor_{nombre}.xlsx"'})
 
 
+# ---- Cierre del año (reporte del CEO): ventas, productos top, compras y documentos a tiempo ----
+import microsip_cierre
+
+
+@app.get("/api/microsip/cierre-anual")
+def api_microsip_cierre_anual(anio: Optional[int] = None, usuario: dict = Depends(requiere_dashboard)):
+    """Resumen del año de Microsip (solo lectura): ventas por mes y sucursal, productos top, compras,
+    órdenes de compra, pedidos abiertos y traspasos con su recepción. Ver microsip_cierre.py."""
+    from datetime import date as _date
+    config = _config_microsip_o_error(usuario)
+    anio = anio or _date.today().year
+    if anio < 2015 or anio > _date.today().year:
+        raise HTTPException(status_code=400, detail="Año inválido")
+    try:
+        r = microsip_cierre.reporte(config, anio)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip (cierre del año): {e}")
+    return Response(content=json.dumps(r, default=str, ensure_ascii=False), media_type="application/json")
+
+
 # ---- Sugerencia de compras y traspasos (surtido por sucursal) ----
 def _ids_csv(v):
     return [int(x) for x in (v or "").split(",") if x.strip().lstrip("-").isdigit()]
