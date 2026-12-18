@@ -7,7 +7,8 @@ compra y traspasos con su recepción).
 Reglas (las mismas que la Sugerencia de compras y la consulta por proveedor, confirmadas con la base real):
   - Venta de Punto de venta: DOCTOS_PV tipo 'V' (tickets); la devolución 'D' resta. Sin cancelados.
   - Venta del módulo de Ventas: DOCTOS_VE tipo F/R; no se cuenta la factura que viene de una remisión. Sin cancelados.
-  - Importe: PRECIO_TOTAL_NETO del renglón (sin IVA).
+  - Importe: PRECIO_TOTAL_NETO del renglón (sin IVA). El artículo ANTICIPO no es venta (es un cobro adelantado que
+    luego se vuelve a vender con el producto): se quita de las ventas y se reporta aparte, igual que en el Dashboard.
   - Sucursal: DOCTOS_xx.SUCURSAL_ID (catálogo SUCURSALES).
   - Compras: DOCTOS_CM 'R' y 'C' (sin la C que viene de una R), devolución 'D' resta.
   - Órdenes de compra: DOCTOS_CM 'O'. Estatus N (sin recibir), P (parcial), R (recibida), C (cancelada).
@@ -201,8 +202,10 @@ def _compras(cur, desde, hasta, diag):
     c_tc = "c.TIPO_CAMBIO" if "TIPO_CAMBIO" in cols else "1"
     c_dsc = "d.PCTJE_DSCTO" if "PCTJE_DSCTO" in _cols(cur, "DOCTOS_CM_DET") else "0"
     cur.execute(f"""SELECT EXTRACT(MONTH FROM c.FECHA), c.PROVEEDOR_ID, c.TIPO_DOCTO,
-                           SUM(d.UNIDADES * d.PRECIO_UNITARIO * (1 - COALESCE({c_dsc}, 0) / 100.0) * COALESCE({c_tc}, 1)),
-                           SUM(d.UNIDADES), COUNT(DISTINCT c.DOCTO_CM_ID)
+                           SUM(CAST(d.UNIDADES AS DOUBLE PRECISION) * CAST(d.PRECIO_UNITARIO AS DOUBLE PRECISION)
+                               * (1 - CAST(COALESCE({c_dsc}, 0) AS DOUBLE PRECISION) / 100.0)
+                               * CAST(COALESCE({c_tc}, 1) AS DOUBLE PRECISION)),
+                           SUM(CAST(d.UNIDADES AS DOUBLE PRECISION)), COUNT(DISTINCT c.DOCTO_CM_ID)
                     FROM DOCTOS_CM c JOIN DOCTOS_CM_DET d ON d.DOCTO_CM_ID = c.DOCTO_CM_ID
                     WHERE c.TIPO_DOCTO IN ('R', 'C', 'D') AND COALESCE(c.ESTATUS, '') <> 'C' AND c.FECHA >= ? AND c.FECHA < ?{excluir}
                     GROUP BY 1, 2, 3""", (desde, hasta))
@@ -348,8 +351,13 @@ def reporte(config, anio: int, hoy: date = None):
         canal_mes = defaultdict(lambda: defaultdict(float))
         suc = defaultdict(lambda: {"u": 0.0, "i": 0.0, "pv": 0.0, "mes": defaultdict(float), "art": defaultdict(lambda: [0.0, 0.0])})
         art = defaultdict(lambda: {"u": 0.0, "i": 0.0, "mes": defaultdict(float), "suc": defaultdict(float)})
+        anticipos = defaultdict(float)      # el ANTICIPO es un cobro adelantado, no venta: se reporta aparte
+        anticipos_mes = defaultdict(float)
         for canal, s, a, m, u, imp in filas:
             m = int(m); u = float(u or 0); imp = float(imp or 0)
+            if (info.get(a, {}).get("nombre") or "").upper().startswith("ANTICIPO"):
+                anticipos[s] += imp; anticipos_mes[m] += imp
+                continue
             mes_tot[m][0] += u; mes_tot[m][1] += imp
             canal_mes[canal][m] += imp
             x = suc[s]
@@ -362,6 +370,7 @@ def reporte(config, anio: int, hoy: date = None):
         out["ventas"] = {
             "total_importe": _r(total_i), "total_piezas": _r(sum(x[0] for x in mes_tot.values())),
             "tickets_pv": total_t, "documentos_ventas": sum(docs_ve.values()),
+            "anticipos_excluidos": _r(sum(anticipos.values())), "anticipos_por_mes": [_r(anticipos_mes.get(m, 0)) for m in meses],
             "por_mes": [{"mes": MESES[m - 1], "importe": _r(mes_tot[m][1]), "piezas": _r(mes_tot[m][0]),
                          "tickets": sum(n for (s, mm), n in tickets.items() if mm == m)} for m in meses],
             "por_canal": [{"canal": c, "importe": _r(sum(d.values())), "por_mes": [_r(d.get(m, 0)) for m in meses]}
@@ -378,7 +387,7 @@ def reporte(config, anio: int, hoy: date = None):
                 "documentos_ventas": sum(n for (ss, m), n in docs_ve.items() if ss == s),
                 "por_mes": [_r(x["mes"].get(m, 0)) for m in meses],
                 "devoluciones": devol.get(s, [0, 0])[0], "importe_devuelto": _r(devol.get(s, [0, 0])[1]),
-                "tickets_cancelados": cancel.get(s, 0),
+                "tickets_cancelados": cancel.get(s, 0), "anticipos_excluidos": _r(anticipos.get(s, 0)),
                 "top": [{"clave": info.get(a, {}).get("clave", ""), "articulo": info.get(a, {}).get("nombre", str(a)),
                          "piezas": _r(u), "importe": _r(i)} for a, (u, i) in top],
             })
@@ -433,8 +442,11 @@ def reporte(config, anio: int, hoy: date = None):
         nombres = {"N": "Sin recibir", "P": "Recibida parcial", "R": "Recibida", "C": "Cancelada"}
         est = defaultdict(lambda: [0, 0.0])
         dias, por_alm, por_usr, abiertas = [], defaultdict(list), defaultdict(list), []
+        ligadas = defaultdict(int)
         for o in oc:
             est[o["estatus"]][0] += 1; est[o["estatus"]][1] += o["importe"]
+            if o["primera"]:
+                ligadas[o["estatus"]] += 1
             if o["estatus"] == "C":
                 continue
             clave_alm = almacenes.get(o["almacen_id"]) or "Sin almacén"
@@ -453,8 +465,8 @@ def reporte(config, anio: int, hoy: date = None):
                             "a_tiempo_15d": round(sum(1 for d in v if d <= 15) / len(v) * 100, 1)} for k, v in g.items()],
                           key=lambda z: -z["ordenes"])
         out["ordenes_compra"] = {
-            "total": len(oc), "por_estatus": [{"estatus": nombres.get(k, k or "?"), "ordenes": n, "importe": _r(i)}
-                                              for k, (n, i) in est.items()],
+            "total": len(oc), "por_estatus": [{"estatus": nombres.get(k, k or "?"), "clave": k, "ordenes": n, "importe": _r(i),
+                                               "con_recepcion": ligadas.get(k, 0)} for k, (n, i) in est.items()],
             "dias_promedio_recepcion": _prom(dias), "mediana_recepcion": _mediana(dias),
             "recibidas_en_15_dias": round(sum(1 for d in dias if d <= 15) / len(dias) * 100, 1) if dias else None,
             "por_almacen": grupo(por_alm), "por_usuario": grupo(por_usr),
@@ -470,8 +482,11 @@ def reporte(config, anio: int, hoy: date = None):
                                        "cancelados": 0})
         por_usr = defaultdict(lambda: {"total": 0, "pendientes": 0, "dias": []})
         abiertos, dias_all = [], []
+        ligados = defaultdict(int)
         for p in pe:
             est[p["estatus"]][0] += 1; est[p["estatus"]][1] += p["importe"]
+            if p["cierre"]:
+                ligados[p["estatus"]] += 1
             s = por_suc[nsuc(p["sucursal_id"])]
             quien = _t(vendedores.get(p["vendedor_id"])) or p["usuario"] or "?"
             u = por_usr[quien]
@@ -494,8 +509,8 @@ def reporte(config, anio: int, hoy: date = None):
                 s["cerrados"] += 1
         abiertos.sort(key=lambda z: -z["dias_abierto"])
         out["pedidos"] = {
-            "total": len(pe), "por_estatus": [{"estatus": nombres.get(k, k or "?"), "pedidos": n, "importe": _r(i)}
-                                              for k, (n, i) in est.items()],
+            "total": len(pe), "por_estatus": [{"estatus": nombres.get(k, k or "?"), "clave": k, "pedidos": n, "importe": _r(i),
+                                               "con_documento": ligados.get(k, 0)} for k, (n, i) in est.items()],
             "dias_promedio_cierre": _prom(dias_all), "mediana_cierre": _mediana(dias_all),
             "cerrados_en_7_dias": round(sum(1 for d in dias_all if d <= 7) / len(dias_all) * 100, 1) if dias_all else None,
             "por_sucursal": sorted([{"sucursal": k, "pedidos": v["total"], "cerrados": v["cerrados"], "pendientes": v["pendientes"],
