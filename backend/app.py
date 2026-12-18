@@ -422,6 +422,20 @@ def requiere_gestor_proyectos(usuario: dict = Depends(requiere_ver_proyectos)) -
     return usuario
 
 
+def _es_gestor_sgc(usuario: dict) -> bool:
+    """Quién organiza el Calendario SGC. Si la empresa tiene Documentos SGC, solo sus administradores
+    (sysdba y Mejora Continua). Si no, los mismos que administran Proyectos."""
+    if docs_sgc.modulo_activo(usuario.get("empresa_id")):
+        return docs_sgc.es_admin_de(usuario)
+    return _es_gestor_proyectos(usuario)
+
+
+def requiere_gestor_sgc(usuario: dict = Depends(requiere_ver_proyectos)) -> dict:
+    if not _es_gestor_sgc(usuario):
+        raise HTTPException(status_code=403, detail="Solo los administradores del Calendario SGC (Sistemas y Mejora Continua)")
+    return usuario
+
+
 def requiere_ver_laboratorio(usuario: dict = Depends(requiere_empresa)) -> dict:
     """Igual que requiere_ver_tickets/reparaciones, pero para Laboratorio."""
     usuario = _con_permisos(usuario)
@@ -1150,6 +1164,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "rol_pedidos_dist": _rol_pedidos_dist(usuario),
             "acceso_docs_sgc": _acceso_docs_sgc(usuario),
             "modulo_docs_sgc": docs_sgc.modulo_activo(usuario.get("empresa_id")),
+            "calendario_sgc": docs_sgc.puede_calendario(usuario),
             "admin_soporte": bool(usuario.get("admin_soporte", False) or usuario["rol"] == "admin"),
             "acceso_sistemas": bool(usuario.get("acceso_sistemas", False)),
             "acceso_asistencia_maquila": bool(usuario.get("acceso_asistencia_maquila", False)),
@@ -4883,7 +4898,7 @@ def _sgc_actividad_o_404(usuario, actividad_id):
     a = sgc.obtener(usuario["empresa_id"], actividad_id)
     if not a:
         raise HTTPException(status_code=404, detail="La actividad no existe")
-    if not _es_gestor_proyectos(usuario) and usuario["id"] != a.get("creado_por_id") \
+    if not _es_gestor_sgc(usuario) and usuario["id"] != a.get("creado_por_id") \
             and not any(p["usuario_id"] == usuario["id"] for p in a["personas"]):
         raise HTTPException(status_code=403, detail="No estás convocado a esta actividad")
     return a
@@ -4911,7 +4926,7 @@ def _sgc_logo(empresa_id):
 
 @app.get("/api/sgc/catalogo")
 def api_sgc_catalogo(usuario: dict = Depends(requiere_ver_proyectos)):
-    return {**sgc.catalogo(usuario["empresa_id"]), "gestor": _es_gestor_proyectos(usuario)}
+    return {**sgc.catalogo(usuario["empresa_id"]), "gestor": _es_gestor_sgc(usuario)}
 
 
 @app.get("/api/sgc/logo")
@@ -4923,7 +4938,7 @@ def api_sgc_logo(usuario: dict = Depends(requiere_ver_proyectos)):
 
 
 @app.get("/api/sgc/personal")
-def api_sgc_personal(usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_personal(usuario: dict = Depends(requiere_gestor_sgc)):
     return sgc.personal(usuario["empresa_id"])
 
 
@@ -4933,7 +4948,7 @@ class SgcPersonaIn(BaseModel):
 
 
 @app.patch("/api/sgc/personal/{usuario_id}")
-def api_sgc_persona(usuario_id: int, payload: SgcPersonaIn, usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_persona(usuario_id: int, payload: SgcPersonaIn, usuario: dict = Depends(requiere_gestor_sgc)):
     """Área y puesto de una persona (los mismos de Administrar → Usuarios)."""
     if usuario.get("rol") != "admin":
         raise HTTPException(status_code=403, detail="Solo el administrador cambia el área o el puesto")
@@ -4944,7 +4959,7 @@ def api_sgc_persona(usuario_id: int, payload: SgcPersonaIn, usuario: dict = Depe
 
 @app.get("/api/sgc/actividades")
 def api_sgc_listar(usuario: dict = Depends(requiere_ver_proyectos)):
-    return sgc.listar(usuario["empresa_id"], None if _es_gestor_proyectos(usuario) else usuario["id"])
+    return sgc.listar(usuario["empresa_id"], None if _es_gestor_sgc(usuario) else usuario["id"])
 
 
 @app.get("/api/sgc/actividades/{actividad_id}")
@@ -4958,7 +4973,7 @@ def _sgc_avisar_convocados(usuario, a, ids, titulo, cuerpo):
 
 
 @app.post("/api/sgc/actividades")
-async def api_sgc_crear(request: Request, usuario: dict = Depends(requiere_gestor_proyectos)):
+async def api_sgc_crear(request: Request, usuario: dict = Depends(requiere_gestor_sgc)):
     datos = await request.json()
     try:
         aid, nuevos, _ = sgc.guardar(usuario["empresa_id"], usuario["id"], None, datos)
@@ -4973,7 +4988,7 @@ async def api_sgc_crear(request: Request, usuario: dict = Depends(requiere_gesto
 
 
 @app.put("/api/sgc/actividades/{actividad_id}")
-async def api_sgc_editar(actividad_id: int, request: Request, usuario: dict = Depends(requiere_gestor_proyectos)):
+async def api_sgc_editar(actividad_id: int, request: Request, usuario: dict = Depends(requiere_gestor_sgc)):
     datos = await request.json()
     antes = sgc.obtener(usuario["empresa_id"], actividad_id)
     if not antes:
@@ -5000,19 +5015,19 @@ async def api_sgc_editar(actividad_id: int, request: Request, usuario: dict = De
 
 
 @app.delete("/api/sgc/actividades/{actividad_id}")
-def api_sgc_eliminar(actividad_id: int, usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_eliminar(actividad_id: int, usuario: dict = Depends(requiere_gestor_sgc)):
     if not sgc.eliminar(usuario["empresa_id"], actividad_id):
         raise HTTPException(status_code=404, detail="La actividad no existe")
     return {"ok": True}
 
 
 @app.post("/api/sgc/importar")
-def api_sgc_importar(usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_importar(usuario: dict = Depends(requiere_gestor_sgc)):
     return sgc.importar(usuario["empresa_id"], usuario["id"])
 
 
 @app.post("/api/sgc/acuerdos/{tarea_id}/cerrar")
-def api_sgc_cerrar_acuerdo(tarea_id: int, usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_cerrar_acuerdo(tarea_id: int, usuario: dict = Depends(requiere_gestor_sgc)):
     if not sgc.cerrar_acuerdo(usuario["empresa_id"], tarea_id):
         raise HTTPException(status_code=404, detail="El acuerdo no existe")
     return {"ok": True}
@@ -5027,7 +5042,7 @@ class SgcEvidenciaIn(BaseModel):
 
 
 @app.post("/api/sgc/actividades/{actividad_id}/evidencias")
-def api_sgc_evidencia(actividad_id: int, payload: SgcEvidenciaIn, usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_evidencia(actividad_id: int, payload: SgcEvidenciaIn, usuario: dict = Depends(requiere_gestor_sgc)):
     _sgc_actividad_o_404(usuario, actividad_id)
     try:
         sgc.agregar_evidencia(actividad_id, usuario["id"], payload.clave, payload.nombre, payload.archivo_base64, payload.tipo, payload.link)
@@ -5037,7 +5052,7 @@ def api_sgc_evidencia(actividad_id: int, payload: SgcEvidenciaIn, usuario: dict 
 
 
 @app.delete("/api/sgc/actividades/{actividad_id}/evidencias/{evidencia_id}")
-def api_sgc_quitar_evidencia(actividad_id: int, evidencia_id: int, usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_quitar_evidencia(actividad_id: int, evidencia_id: int, usuario: dict = Depends(requiere_gestor_sgc)):
     _sgc_actividad_o_404(usuario, actividad_id)
     sgc.quitar_evidencia(actividad_id, evidencia_id)
     return sgc.obtener(usuario["empresa_id"], actividad_id)
@@ -5065,7 +5080,7 @@ def api_sgc_firmar(actividad_id: int, payload: SgcFirmaIn, usuario: dict = Depen
     a = _sgc_actividad_o_404(usuario, actividad_id)
     uid = usuario["id"]
     if payload.usuario_id and payload.usuario_id != usuario["id"]:
-        if not _es_gestor_proyectos(usuario):
+        if not _es_gestor_sgc(usuario):
             raise HTTPException(status_code=403, detail="Solo quien organiza puede tomar la firma de otra persona")
         uid = payload.usuario_id
     if a["estatus"] == "Cancelada":
@@ -5101,7 +5116,7 @@ class SgcMinutaIaIn(BaseModel):
 
 
 @app.post("/api/sgc/actividades/{actividad_id}/minuta-ia")
-def api_sgc_minuta_ia(actividad_id: int, payload: SgcMinutaIaIn, usuario: dict = Depends(requiere_gestor_proyectos)):
+def api_sgc_minuta_ia(actividad_id: int, payload: SgcMinutaIaIn, usuario: dict = Depends(requiere_gestor_sgc)):
     a = _sgc_actividad_o_404(usuario, actividad_id)
     try:
         return sgc.minuta_ia(usuario["empresa_id"], a, payload.desarrollo)

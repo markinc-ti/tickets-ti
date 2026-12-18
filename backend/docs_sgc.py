@@ -316,11 +316,27 @@ def api_meta(request: Request, usuario: dict = Depends(auth.get_current_user)):
     return out
 
 
-def _puede_calendario(u):
+def es_admin_de(token_user):
+    """¿Es administrador de Documentos SGC (sysdba o Mejora Continua)? Solo si la empresa tiene el módulo."""
     try:
-        return bool(ver_calendario(u)) if ver_calendario else False
+        eid = token_user.get("empresa_id")
+        if not eid or token_user.get("rol") in ("superadmin", "master") or not ddb.modulo_activo(eid):
+            return False
+        return es_admin(_datos_usuario(token_user))
     except Exception:
         return False
+
+
+def _puede_calendario(u):
+    """El Calendario SGC es solo para los administradores del módulo (y necesitan acceso a Proyectos)."""
+    try:
+        return es_admin_de(u) and (bool(ver_calendario(u)) if ver_calendario else True)
+    except Exception:
+        return False
+
+
+def puede_calendario(u):
+    return _puede_calendario(u)
 
 
 @router.get("/api/docs/arbol")

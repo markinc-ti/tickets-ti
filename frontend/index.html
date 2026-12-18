@@ -2354,7 +2354,7 @@ async function iniciarApp() {
   document.getElementById('btnSoporte').style.display = (META.mis_permisos.acceso_soporte && !_soporteEnLogistica()) ? 'flex' : 'none';
   document.getElementById('btnPedidosDist').style.display = META.mis_permisos.rol_pedidos_dist ? 'flex' : 'none';
   document.getElementById('btnDocsSgc').style.display = META.mis_permisos.acceso_docs_sgc ? 'flex' : 'none';
-  document.getElementById('btnCalSgc').style.display = (META.mis_permisos.modulo_docs_sgc && META.mis_permisos.acceso_proyectos !== false) ? 'flex' : 'none';
+  document.getElementById('btnCalSgc').style.display = (META.mis_permisos.modulo_docs_sgc && META.mis_permisos.calendario_sgc) ? 'flex' : 'none';
   // Personal de la maquila: la encargada del laboratorio (permiso «Asistencia maquila»). RH lo ve dentro de Asistencia.
   document.getElementById('btnMaquila').style.display = META.mis_permisos.acceso_asistencia_maquila ? 'flex' : 'none';
   // Dirección: firma los pendientes de Soporte (el número rojo es cuántos tiene).
@@ -34430,7 +34430,7 @@ document.addEventListener('input', (e) => {
       SESION = JSON.parse(guardada);
       await iniciarApp();
       const _vista = new URLSearchParams(location.search);
-      if (_vista.get('vista') === 'calendario-sgc') await abrirCalendarioSgcSolo(_vista.get('embed') === '1');
+      if (_vista.get('vista') === 'calendario-sgc' && META.mis_permisos && META.mis_permisos.calendario_sgc) await abrirCalendarioSgcSolo(_vista.get('embed') === '1');
     } catch (e) {
       cerrarSesion();
     }
