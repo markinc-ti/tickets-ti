@@ -9,7 +9,8 @@ Reglas (las mismas que la Sugerencia de compras y la consulta por proveedor, con
   - Venta del módulo de Ventas: DOCTOS_VE tipo F/R; no se cuenta la factura que viene de una remisión. Sin cancelados.
   - Importe: PRECIO_TOTAL_NETO del renglón (sin IVA). El artículo ANTICIPO no es venta (es un cobro adelantado que
     luego se vuelve a vender con el producto): se quita de las ventas y se reporta aparte, igual que en el Dashboard.
-  - Sucursal: DOCTOS_xx.SUCURSAL_ID (catálogo SUCURSALES).
+  - Sucursal: DOCTOS_xx.SUCURSAL_ID (catálogo SUCURSALES). Lo que capturó el usuario SHOPIFY (tienda en línea) cuenta
+    como la sucursal "SHOPIFY", aunque el documento esté en otra sucursal.
   - Ventas a clientes del grupo (nombre con PEYMAR): producto de importación que se da al costo. Se quitan de las
     ventas y se reportan aparte en "ventas_grupo".
   - Compras: DOCTOS_CM 'R' y 'C' (sin la C que viene de una R), devolución 'D' resta.
@@ -27,6 +28,14 @@ from datetime import date, datetime, timedelta
 import microsip
 
 ALMACEN_TRANSITO_ID = 645
+SHOPIFY_ID = -1     # la venta capturada por el usuario SHOPIFY se reporta como su propia sucursal
+
+
+def _con_shopify(expr, cols):
+    """Sucursal del documento, salvo que lo haya capturado el usuario SHOPIFY (tienda en línea)."""
+    if "USUARIO_CREADOR" not in cols or expr == "NULL":
+        return expr
+    return f"CASE WHEN COALESCE(p.USUARIO_CREADOR, '') CONTAINING 'SHOPIFY' THEN {SHOPIFY_ID} ELSE {expr} END"
 MESES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
 
 
@@ -120,7 +129,7 @@ def _ventas(cur, desde, hasta, diag):
     cancelados = defaultdict(int)
     cols_pv = _cols(cur, "DOCTOS_PV")
     if cols_pv:
-        c_suc = "p.SUCURSAL_ID" if "SUCURSAL_ID" in cols_pv else "p.ALMACEN_ID"
+        c_suc = _con_shopify("p.SUCURSAL_ID" if "SUCURSAL_ID" in cols_pv else "p.ALMACEN_ID", cols_pv)
         cancel = " AND p.FECHA_HORA_CANCELACION IS NULL" if "FECHA_HORA_CANCELACION" in cols_pv else ""
         if "ESTATUS" in cols_pv:
             cancel += " AND COALESCE(p.ESTATUS, '') <> 'C'"
@@ -156,7 +165,7 @@ def _ventas(cur, desde, hasta, diag):
                 cancelados[s] += int(n or 0)
     cols_ve = _cols(cur, "DOCTOS_VE")
     if cols_ve:
-        c_suc = "p.SUCURSAL_ID" if "SUCURSAL_ID" in cols_ve else ("p.ALMACEN_ID" if "ALMACEN_ID" in cols_ve else "NULL")
+        c_suc = _con_shopify("p.SUCURSAL_ID" if "SUCURSAL_ID" in cols_ve else ("p.ALMACEN_ID" if "ALMACEN_ID" in cols_ve else "NULL"), cols_ve)
         cancel = " AND p.FECHA_HORA_CANCELACION IS NULL" if "FECHA_HORA_CANCELACION" in cols_ve else ""
         cancel += " AND COALESCE(p.ESTATUS, '') <> 'C'"
         excluir = ""
@@ -227,7 +236,7 @@ def _vendedores(cur, desde, hasta, diag):
         if not cols:
             continue
         idc = "DOCTO_PV_ID" if doc == "DOCTOS_PV" else "DOCTO_VE_ID"
-        c_suc = "p.SUCURSAL_ID" if "SUCURSAL_ID" in cols else "NULL"
+        c_suc = _con_shopify("p.SUCURSAL_ID" if "SUCURSAL_ID" in cols else "NULL", cols)
         c_ven = "p.VENDEDOR_ID" if "VENDEDOR_ID" in cols else "NULL"
         c_usr = "p.USUARIO_CREADOR" if "USUARIO_CREADOR" in cols else "NULL"
         usados[canal] = [c for c, ok in (("VENDEDOR_ID", "VENDEDOR_ID" in cols), ("USUARIO_CREADOR", "USUARIO_CREADOR" in cols)) if ok]
@@ -313,7 +322,7 @@ def _ordenes_compra(cur, desde, hasta, hoy, diag):
 # ------------------------------------------------------------------------------------------------ pedidos
 def _pedidos(cur, desde, hasta):
     cols = _cols(cur, "DOCTOS_VE")
-    c_suc = "p.SUCURSAL_ID" if "SUCURSAL_ID" in cols else "NULL"
+    c_suc = _con_shopify("p.SUCURSAL_ID" if "SUCURSAL_ID" in cols else "NULL", cols)
     c_usr = "p.USUARIO_CREADOR" if "USUARIO_CREADOR" in cols else "NULL"
     c_ven = "p.VENDEDOR_ID" if "VENDEDOR_ID" in cols else "NULL"
     c_imp = "p.IMPORTE_NETO" if "IMPORTE_NETO" in cols else "0"
@@ -379,6 +388,7 @@ def reporte(config, anio: int, hoy: date = None):
     try:
         cur = con.cursor()
         sucursales = _catalogo(cur, "SUCURSALES", "SUCURSAL_ID")
+        sucursales[SHOPIFY_ID] = "SHOPIFY"
         almacenes = {k: nombre_almacen(v) for k, v in _catalogo(cur, "ALMACENES", "ALMACEN_ID").items()}
         proveedores = _catalogo(cur, "PROVEEDORES", "PROVEEDOR_ID")
         vendedores = _catalogo(cur, "VENDEDORES", "VENDEDOR_ID")
