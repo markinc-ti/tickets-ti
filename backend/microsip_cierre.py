@@ -524,14 +524,36 @@ def reporte(config, anio: int, hoy: date = None):
                                   "mostrador": _r(x["canales"].get("Punto de venta", 0)),
                                   "facturas_remisiones": _r(x["canales"].get("Ventas (facturas/remisiones)", 0))})
         tot_suc = {k: sum(z["importe"] for z in v) for k, v in por_suc.items()}
+        tot_mos = {k: sum(z["mostrador"] for z in v) for k, v in por_suc.items()}
+        tot_ud = {k: sum(z["unidades_dentales"] for z in v) for k, v in por_suc.items()}
+
+        def ranking(v, clave, tot):
+            filas = [z for z in v if z[clave] > 0]
+            return [{**z, "lugar": n, "participacion": round(z[clave] / tot * 100, 1) if tot else 0}
+                    for n, z in enumerate(sorted(filas, key=lambda z: (-z[clave], -z["importe"]))[:10], 1)]
         out["vendedores_por_sucursal"] = [
             {"sucursal": k, "vendedores": len([z for z in v if z["importe"] > 0]),
-             "top": [{**z, "lugar": n, "participacion": round(z["importe"] / tot_suc[k] * 100, 1) if tot_suc[k] else 0}
-                     for n, z in enumerate(sorted(v, key=lambda z: -z["importe"])[:10], 1)]}
+             "top": ranking(v, "importe", tot_suc[k]),
+             "top_mostrador": ranking(v, "mostrador", tot_mos[k]),
+             "top_unidades": ranking(v, "unidades_dentales", tot_ud[k]),
+             "total_mostrador": _r(tot_mos[k]), "total_unidades": _r(tot_ud[k])}
             for k, v in sorted(por_suc.items(), key=lambda kv: -tot_suc[kv[0]])]
+        persona = defaultdict(lambda: {"importe": 0.0, "mostrador": 0.0, "ud": 0.0, "sucursales": defaultdict(float)})
+        for (s_, q), x in agg.items():
+            pp = persona[q]
+            pp["importe"] += x["importe"]; pp["mostrador"] += x["canales"].get("Punto de venta", 0); pp["ud"] += x["ud"]
+            pp["sucursales"][s_] += x["importe"]
+        lista = [{"vendedor": q, "importe": _r(x["importe"]), "mostrador": _r(x["mostrador"]), "unidades_dentales": _r(x["ud"]),
+                  "sucursales": [k for k, _ in sorted(x["sucursales"].items(), key=lambda kv: -kv[1]) if _ > 0]}
+                 for q, x in persona.items()]
         out["vendedores_top_empresa"] = sorted([{"vendedor": q, "sucursal": s_, "importe": _r(x["importe"]),
                                                   "unidades_dentales": _r(x["ud"])} for (s_, q), x in agg.items()],
                                                 key=lambda z: -z["importe"])[:15]
+        out["vendedores_empresa"] = {
+            "por_importe": sorted(lista, key=lambda z: -z["importe"])[:15],
+            "por_mostrador": sorted([z for z in lista if z["mostrador"] > 0], key=lambda z: -z["mostrador"])[:15],
+            "por_unidades": sorted([z for z in lista if z["unidades_dentales"] > 0],
+                                   key=lambda z: (-z["unidades_dentales"], -z["importe"]))[:15]}
 
     # ---- Compras
     c = secciones.get("compras")
