@@ -1149,6 +1149,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "acceso_soporte": usuario.get("acceso_soporte", False),
             "rol_pedidos_dist": _rol_pedidos_dist(usuario),
             "acceso_docs_sgc": _acceso_docs_sgc(usuario),
+            "modulo_docs_sgc": docs_sgc.modulo_activo(usuario.get("empresa_id")),
             "admin_soporte": bool(usuario.get("admin_soporte", False) or usuario["rol"] == "admin"),
             "acceso_sistemas": bool(usuario.get("acceso_sistemas", False)),
             "acceso_asistencia_maquila": bool(usuario.get("acceso_asistencia_maquila", False)),
@@ -20733,6 +20734,17 @@ FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
 app.include_router(manuales_rutas.router)
 app.include_router(pedidos_dist.router)
 app.include_router(docs_sgc.router)
+
+
+def _docs_ver_calendario(u):
+    try:
+        requiere_ver_proyectos(u)
+        return True
+    except HTTPException:
+        return False
+
+
+docs_sgc.ver_calendario = _docs_ver_calendario
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 

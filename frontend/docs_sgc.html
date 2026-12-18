@@ -55,23 +55,30 @@
   ol li { margin: 6px 0; }
   .vacio { color: var(--gris); padding: 18px 4px; }
   .fila { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .vistas { display: inline-flex; border: 1px solid var(--linea); border-radius: 10px; overflow: hidden; }
+  .vistas button { border: 0; border-radius: 0; }
+  .vistas button.on { background: var(--acento); color: #fff; }
+  #vistaCal { display: none; height: calc(100vh - 70px); }
+  #vistaCal iframe { width: 100%; height: 100%; border: 0; display: block; background: #1a1b1d; }
   @media (max-width: 820px) { .cuerpo { grid-template-columns: 1fr; } .arbol { position: static; max-height: none; } .buscar { width: 100%; } }
 </style>
 </head>
 <body>
 <header>
   <div><h1>🗂️ Documentos SGC</h1><div class="sub" id="subt">Cargando…</div></div>
+  <span class="vistas" id="vistas" style="display:none"><button class="on" id="vDocs" onclick="vista('docs')">🗂️ Documentos</button><button id="vCal" onclick="vista('cal')">📅 Calendario SGC</button></span>
   <div class="esp"></div>
-  <input class="buscar" id="q" placeholder="Buscar documento…" oninput="buscar()" />
-  <button onclick="verWindows()" title="Abrir estas carpetas desde el Explorador de Windows">🪟 Conectar desde Windows</button>
-  <span id="botonesAdmin" style="display:none" class="fila">
+  <input class="buscar solo-docs" id="q" placeholder="Buscar documento…" oninput="buscar()" />
+  <button class="solo-docs" onclick="verWindows()" title="Abrir estas carpetas desde el Explorador de Windows">🪟 Conectar desde Windows</button>
+  <span id="botonesAdmin" style="display:none" class="fila solo-docs-admin">
     <button onclick="verBitacora()">📋 Bitácora</button>
     <button onclick="verPapelera()">🗑️ Papelera</button>
     <button onclick="verAdmins()">👥 Administradores</button>
   </span>
   <button onclick="location.href='/'">← Regresar</button>
 </header>
-<div class="cuerpo">
+<div id="vistaCal"></div>
+<div class="cuerpo" id="vistaDocs">
   <div class="panel arbol"><div class="fila" style="justify-content:space-between;margin-bottom:6px"><b>Carpetas</b>
     <button class="mini pri" id="btnRaiz" style="display:none" onclick="nuevaCarpeta(null)">+ Carpeta</button></div>
     <div id="arbol"></div></div>
@@ -110,14 +117,32 @@ function cerrar() { $('modal').innerHTML = ''; }
 const admin = () => S.meta && S.meta.admin;
 const etiquetaNivel = n => n >= 2 ? '<span class="nivel e">Escritura</span>' : n === 1 ? '<span class="nivel l">Solo lectura</span>' : '<span class="nivel p">De paso</span>';
 
+function vista(v) {
+  const cal = v === 'cal';
+  $('vCal').className = cal ? 'on' : ''; $('vDocs').className = cal ? '' : 'on';
+  $('vistaDocs').style.display = cal ? 'none' : ''; $('vistaCal').style.display = cal ? 'block' : 'none';
+  document.querySelectorAll('.solo-docs').forEach(x => x.style.display = cal ? 'none' : '');
+  if (S.meta && !S.meta.solo_calendario) $('botonesAdmin').style.display = (!cal && admin()) ? 'inline-flex' : 'none';
+  if (cal && !$('vistaCal').firstChild) $('vistaCal').innerHTML = '<iframe src="/?vista=calendario-sgc&embed=1" title="Calendario SGC"></iframe>';
+  const u = new URL(location.href); cal ? u.searchParams.set('vista', 'calendario') : u.searchParams.delete('vista'); history.replaceState(null, '', u);
+}
+
 async function iniciar() {
   try { S.meta = await api('/api/docs/meta'); }
   catch (e) { $('contenido').innerHTML = `<div class="err">${esc(e.message)}</div>`; $('subt').textContent = ''; return; }
   const u = S.meta.usuario;
+  if (S.meta.solo_calendario) {
+    $('subt').textContent = u.nombre || u.username || '';
+    document.querySelectorAll('.solo-docs, #botonesAdmin').forEach(x => x.style.display = 'none');
+    $('vistas').style.display = 'none';
+    vista('cal'); return;
+  }
   $('subt').textContent = `${u.nombre || u.username}${u.departamento ? ' · ' + u.departamento : ''}${admin() ? ' · Mejora Continua (administrador)' : ''}`;
   $('botonesAdmin').style.display = admin() ? 'inline-flex' : 'none';
   $('btnRaiz').style.display = admin() ? 'inline-block' : 'none';
+  $('vistas').style.display = S.meta.calendario_sgc ? 'inline-flex' : 'none';
   await cargarArbol();
+  if (S.meta.calendario_sgc && new URLSearchParams(location.search).get('vista') === 'calendario') vista('cal');
   const desde = new URLSearchParams(location.search).get('carpeta');
   if (desde) abrirCarpeta(+desde);
   else if (S.arbol.length) abrirCarpeta(S.arbol[0].id);
@@ -141,7 +166,7 @@ function alternar(id) { S.abiertos.has(id) ? S.abiertos.delete(id) : S.abiertos.
 async function abrirCarpeta(id) {
   try { S.carpeta = await api('/api/docs/carpetas/' + id); } catch (e) { return toast(e.message); }
   S.carpeta.camino.forEach(c => S.abiertos.add(c.id));
-  history.replaceState(null, '', '?carpeta=' + id);
+  const u = new URL(location.href); u.searchParams.set('carpeta', id); history.replaceState(null, '', u);
   pintarArbol(); pintarCarpeta();
 }
 
@@ -381,7 +406,7 @@ async function sacar(tipo, id) {
 async function verAdmins() {
   S.cat = null; const cat = await catalogos();
   modal(`<h2>👥 Administradores de Documentos SGC</h2>
-    <p class="muted">Son Mejora Continua: crean carpetas, dan permisos, ven el historial de versiones, la bitácora y la papelera. Mientras no haya ninguno, los administradores de la empresa entran como administradores.</p>
+    <p class="muted">Son Mejora Continua: crean carpetas, dan permisos, ven el historial de versiones, la bitácora y la papelera. Mientras no haya ninguno, los administradores de la empresa entran como administradores; quien agregue al primero se queda también como administrador.</p>
     <ul>${cat.admins.map(a => `<li>${esc(a.nombre_completo)} <button class="mini peligro" onclick="ponerAdmin(${a.id}, false)">Quitar</button></li>`).join('') || '<li class="muted">Todavía nadie.</li>'}</ul>
     <div class="fila"><select id="adUsuario"><option value="">Agregar persona…</option>${cat.usuarios.filter(u => !cat.admins.some(a => a.id === u.id)).map(u => `<option value="${u.id}">${esc(u.nombre_completo)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
     <button class="pri" onclick="$('adUsuario').value && ponerAdmin(+$('adUsuario').value, true)">Agregar</button></div>

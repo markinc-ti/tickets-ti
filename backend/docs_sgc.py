@@ -163,6 +163,9 @@ class Contexto:
         return self.admin or bool(self.propio)
 
 
+ver_calendario = None   # app.py pone aquí quién puede ver el Calendario SGC (acceso a Proyectos)
+
+
 def es_admin(u):
     eid = u["empresa_id"]
     if ddb.es_admin_modulo(eid, u["id"]):
@@ -185,8 +188,20 @@ def contexto_de(token_user):
 
 
 def tiene_acceso(token_user):
+    """Ve el botón Documentos SGC: tiene carpetas, o al menos puede ver el Calendario SGC (que vive ahí)."""
     try:
-        return bool(contexto_de(token_user))
+        if contexto_de(token_user):
+            return True
+        eid = token_user.get("empresa_id")
+        return bool(eid and token_user.get("rol") not in ("superadmin", "master") and ddb.modulo_activo(eid)
+                    and _puede_calendario(token_user))
+    except Exception:
+        return False
+
+
+def modulo_activo(empresa_id):
+    try:
+        return bool(empresa_id and ddb.modulo_activo(empresa_id))
     except Exception:
         return False
 
@@ -268,17 +283,33 @@ def _base(request):
 
 
 @router.get("/api/docs/meta")
-def api_meta(request: Request, ctx: Contexto = Depends(_ctx)):
+def api_meta(request: Request, usuario: dict = Depends(auth.get_current_user)):
+    ctx = contexto_de(usuario)
+    if not ctx:
+        if tiene_acceso(usuario):      # sin carpetas, pero sí el Calendario SGC
+            u = _datos_usuario(usuario)
+            return {"solo_calendario": True, "calendario_sgc": True, "admin": False,
+                    "usuario": {"id": u["id"], "nombre": u.get("nombre_completo"), "username": u.get("username"),
+                                "departamento": u.get("departamento")}}
+        raise HTTPException(status_code=403, detail="No tienes acceso a Documentos SGC.")
     clave = ddb.clave_de(ctx.u["id"])
     r2_ok = bool(_r2())
     out = {"admin": ctx.admin, "usuario": {"id": ctx.u["id"], "nombre": ctx.u.get("nombre_completo"), "username": ctx.u.get("username"),
                                             "departamento": ctx.u.get("departamento")},
            "dav_url": _base(request) + DAV, "clave": ddb.limpia(clave and {"creada_en": clave["creada_en"], "ultimo_uso": clave["ultimo_uso"]}),
            "almacen": "r2" if r2_ok else "base", "max_mb": 100 if r2_ok else 25,
-           "bootstrap": ctx.admin and not ddb.hay_admin_modulo(ctx.eid)}
+           "bootstrap": ctx.admin and not ddb.hay_admin_modulo(ctx.eid),
+           "calendario_sgc": _puede_calendario(ctx.u)}
     if ctx.admin:
         out["uso"] = ddb.uso(ctx.eid)
     return out
+
+
+def _puede_calendario(u):
+    try:
+        return bool(ver_calendario(u)) if ver_calendario else False
+    except Exception:
+        return False
 
 
 @router.get("/api/docs/arbol")
@@ -668,6 +699,10 @@ def api_admins(payload: AdminIn, request: Request, ctx: Contexto = Depends(_ctx_
     if payload.usuario_id not in usuarios:
         raise HTTPException(status_code=400, detail="Ese usuario no es de la empresa.")
     actuales = ddb.listar_admins(ctx.eid)
+    if payload.admin and not actuales and payload.usuario_id != ctx.u["id"]:
+        # El primer administrador lo pone un administrador de la empresa (que entraba "de paso"):
+        # se queda también como administrador del módulo, para no perder el control.
+        ddb.poner_admin(ctx.eid, ctx.u["id"], True)
     if not payload.admin and len(actuales) == 1 and actuales[0]["id"] == payload.usuario_id:
         raise HTTPException(status_code=400, detail="Tiene que quedar al menos un administrador.")
     ddb.poner_admin(ctx.eid, payload.usuario_id, payload.admin)

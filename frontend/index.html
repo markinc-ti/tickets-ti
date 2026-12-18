@@ -864,7 +864,12 @@
     </div>
   </header>
 <style>
-/* Calendario del SGC (Proyectos → 📅 Calendario SGC) */
+/* Calendario del SGC (ahora dentro de Documentos SGC → 📅 Calendario SGC) */
+body.cal-sgc-embebido #proyectosScreen > header, body.cal-sgc-embebido #asistenteBoton, body.cal-sgc-embebido #asistentePanel,
+body.cal-sgc-embebido #misVacacionesBoton, body.cal-sgc-embebido #menuScreen, body.cal-sgc-embebido #navLateral,
+body.cal-sgc-embebido #campanitaWrap, body.cal-sgc-embebido .nav-hamburguesa { display:none !important; }
+body.cal-sgc-embebido, body.cal-sgc-embebido.con-lateral { padding-left:0 !important; }
+body.cal-sgc-embebido #proyectosScreen main { padding-top:12px; }
 .proy-tabs { display:flex; gap:8px; margin-bottom:12px; }
 .sgc { font-size:14px; }
 .sgc h3 { font-size:15px; margin:0 0 8px; border-bottom:1px solid rgba(155,157,159,0.3); padding-bottom:5px; }
@@ -966,7 +971,7 @@ button.sgc-kpi { cursor:pointer; box-shadow:none; } button.sgc-kpi:hover { borde
   .sgc-mrow.o, .sgc-mrow.a, .sgc-mcap { grid-template-columns:28px minmax(0,1fr) 40px; } .sgc-mcap { display:none; } }
 </style>
   <main>
-    <div class="proy-tabs">
+    <div class="proy-tabs" style="display:none;"><!-- El Calendario SGC se mudó a Documentos SGC (dic 2026) -->
       <button id="proyTabProyectos" onclick="cambiarVistaProyectos('proyectos')">📋 Proyectos</button>
       <button id="proyTabSgc" class="secondary" onclick="cambiarVistaProyectos('sgc')">📅 Calendario SGC</button>
     </div>
@@ -7043,7 +7048,25 @@ async function abrirProyectos() {
   // Al volver a entrar se recargan catálogo y personal (pudo cambiar de empresa o de usuario).
   SGC.cat = null; SGC.personal = { personas: [], areas: [] };
   if (document.getElementById('proyVistaSgc')) document.getElementById('proyVistaSgc').innerHTML = '';
-  if (PROY_VISTA === 'sgc') sgcAbrir(true);
+  // Con Documentos SGC prendido, el calendario vive allá; si no, sigue como pestaña de Proyectos.
+  const _calEnDocs = !!(META.mis_permisos && META.mis_permisos.modulo_docs_sgc);
+  const _tabs = document.querySelector('#proyectosScreen .proy-tabs');
+  if (_tabs) _tabs.style.display = (_calEnDocs || CAL_SGC_SOLO) ? 'none' : '';
+  if (CAL_SGC_SOLO) { cambiarVistaProyectos('sgc'); } else if (_calEnDocs && PROY_VISTA === 'sgc') { cambiarVistaProyectos('proyectos'); }
+  else if (PROY_VISTA === 'sgc') sgcAbrir(true);
+}
+
+// ---------- Calendario SGC suelto (vive dentro de Documentos SGC: /?vista=calendario-sgc&embed=1) ----------
+let CAL_SGC_SOLO = false;
+async function abrirCalendarioSgcSolo(embebido) {
+  CAL_SGC_SOLO = true;
+  PROY_VISTA = 'sgc';
+  if (embebido) document.body.classList.add('cal-sgc-embebido');
+  await abrirProyectos();
+  const pantalla = document.getElementById('proyectosScreen');
+  const h1 = pantalla.querySelector('header h1'), sub = pantalla.querySelector('header .subtitle');
+  if (h1) h1.textContent = 'Calendario SGC';
+  if (sub) sub.textContent = 'difusiones, capacitaciones y reuniones del SGC';
 }
 
 async function cargarBoardProyectos() {
@@ -34404,6 +34427,8 @@ document.addEventListener('input', (e) => {
     try {
       SESION = JSON.parse(guardada);
       await iniciarApp();
+      const _vista = new URLSearchParams(location.search);
+      if (_vista.get('vista') === 'calendario-sgc') await abrirCalendarioSgcSolo(_vista.get('embed') === '1');
     } catch (e) {
       cerrarSesion();
     }
