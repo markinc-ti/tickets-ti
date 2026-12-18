@@ -1700,6 +1700,64 @@ def api_unidades_vendidas_archivo(formato: str, desde: Optional[str] = None, has
                     headers={"Content-Disposition": 'attachment; filename="unidades_dentales_vendidas.pdf"'})
 
 
+# ---- Consulta por proveedor (etiqueta PROVEEDOR de los artículos) ----
+import microsip_proveedor
+
+
+def _prov_fechas(desde, hasta):
+    hoy = date.today()
+    try:
+        ini = date.fromisoformat(desde) if desde else date(hoy.year - 1, 1, 1)
+        fin = date.fromisoformat(hasta) if hasta else hoy
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fechas inválidas (AAAA-MM-DD).")
+    if fin < ini:
+        raise HTTPException(status_code=400, detail="La fecha final es antes de la inicial.")
+    if (fin - ini).days > 366 * 6:
+        raise HTTPException(status_code=400, detail="El periodo máximo es de 6 años.")
+    return ini, fin + timedelta(days=1)
+
+
+@app.get("/api/microsip/proveedor/opciones")
+def api_proveedor_opciones(usuario: dict = Depends(requiere_dashboard)):
+    """Valores de la etiqueta (clasificador) PROVEEDOR de los artículos, con cuántos artículos tiene cada uno."""
+    config = _config_microsip_o_error(usuario)
+    try:
+        return microsip_proveedor.opciones(config)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+
+
+def _prov_reporte(usuario, valor_id, desde, hasta):
+    config = _config_microsip_o_error(usuario)
+    ini, fin = _prov_fechas(desde, hasta)
+    try:
+        return microsip_proveedor.reporte(config, valor_id, ini, fin)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
+
+
+@app.get("/api/microsip/proveedor/{valor_id}")
+def api_proveedor_reporte(valor_id: int, desde: Optional[str] = None, hasta: Optional[str] = None,
+                          usuario: dict = Depends(requiere_dashboard)):
+    """Productos de un proveedor (etiqueta PROVEEDOR): lo más vendido y comprado, venta por sucursal por mes y por año.
+    desde/hasta AAAA-MM-DD (por defecto, del 1 de enero del año pasado a hoy)."""
+    return _prov_reporte(usuario, valor_id, desde, hasta)
+
+
+@app.get("/api/microsip/proveedor/{valor_id}/excel")
+def api_proveedor_excel(valor_id: int, desde: Optional[str] = None, hasta: Optional[str] = None,
+                        usuario: dict = Depends(requiere_dashboard)):
+    r = _prov_reporte(usuario, valor_id, desde, hasta)
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
+    nombre = re.sub(r"[^A-Za-z0-9]+", "_", r["proveedor"] or "proveedor").strip("_") or "proveedor"
+    return Response(content=microsip_proveedor.excel(r, empresa),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="proveedor_{nombre}.xlsx"'})
+
+
 # ---- Sugerencia de compras y traspasos (surtido por sucursal) ----
 def _ids_csv(v):
     return [int(x) for x in (v or "").split(",") if x.strip().lstrip("-").isdigit()]

@@ -2658,6 +2658,16 @@ async function abrirDashboard() {
               </div>
               <div class="dash-tarjeta">
                 <div class="dash-tarjeta-header">
+                  <span class="dash-icono">🏷️</span>
+                  <div>
+                    <div class="dash-titulo">Ventas y compras por proveedor</div>
+                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Por la etiqueta PROVEEDOR: lo más vendido y comprado, por sucursal, mes y año, con gráfica</div>
+                  </div>
+                </div>
+                <button class="secondary" style="width:100%; margin-top:14px; font-size:11px; padding:7px;" onclick="abrirConsultaProveedor()">🔎 Consultar</button>
+              </div>
+              <div class="dash-tarjeta">
+                <div class="dash-tarjeta-header">
                   <span class="dash-icono">🛒</span>
                   <div>
                     <div class="dash-titulo">Sugerencia de compras y traspasos</div>
@@ -3754,6 +3764,123 @@ function _uvQuery() {
   if (UV.almacen) p.set('almacenes', UV.almacen);
   if (UV.estatus) p.set('estatus', UV.estatus);
   return p.toString();
+}
+
+// ---- 🏷️ Ventas y compras por proveedor (etiqueta PROVEEDOR de Microsip) ----
+let PRV = { op: null, r: null, id: '', desde: '', hasta: '', medida: 'u', vista: 'resumen', graficas: [] };
+async function abrirConsultaProveedor() {
+  const hoy = new Date();
+  if (!PRV.desde) { PRV.desde = `${hoy.getFullYear() - 1}-01-01`; PRV.hasta = hoy.toISOString().slice(0, 10); }
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🏷️ Ventas y compras por proveedor</h2>
+    <p style="font-size:12px; color:var(--muted);">Elige el proveedor de la etiqueta <b>PROVEEDOR</b> de los artículos en Microsip. Muestra sus productos:
+      lo más vendido y comprado, lo vendido en cada sucursal por mes y por año, y la gráfica de ventas por mes. Importes sin IVA.</p>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">
+      <div class="field" style="margin:0; flex:1; min-width:240px;"><label>Proveedor</label>
+        <input id="prv_buscar" list="prv_lista" placeholder="Cargando proveedores…" autocomplete="off" /><datalist id="prv_lista"></datalist></div>
+      <div class="field" style="margin:0;"><label>Desde</label><input type="date" id="prv_desde" value="${PRV.desde}" /></div>
+      <div class="field" style="margin:0;"><label>Hasta</label><input type="date" id="prv_hasta" value="${PRV.hasta}" /></div>
+      <button onclick="conBloqueoDeBoton(this, consultarProveedor)">🔎 Consultar</button>
+      <button class="secondary" onclick="conBloqueoDeBoton(this, descargarProveedorExcel)">⬇️ Excel</button>
+    </div>
+    <div id="prv_cuerpo" style="margin-top:14px;"></div>`;
+  abrirModal('admin');
+  try {
+    PRV.op = await api('/api/microsip/proveedor/opciones');
+    const inp = document.getElementById('prv_buscar');
+    document.getElementById('prv_lista').innerHTML = (PRV.op.proveedores || []).map(p => `<option value="${escapeHtml(p.nombre)}">${p.articulos} artículos</option>`).join('');
+    inp.placeholder = PRV.op.aviso || 'Escribe para buscar, ej. VILLA DE CORTES';
+    const act = (PRV.op.proveedores || []).find(p => String(p.id) === String(PRV.id));
+    if (act) inp.value = act.nombre;
+  } catch (e) { document.getElementById('prv_cuerpo').innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
+}
+function _prvLeer() {
+  const nom = document.getElementById('prv_buscar').value.trim().toUpperCase();
+  const lista = (PRV.op && PRV.op.proveedores) || [];
+  const parecidos = nom ? lista.filter(x => x.nombre.toUpperCase().includes(nom)) : [];
+  const p = lista.find(x => x.nombre.toUpperCase() === nom) || (parecidos.length === 1 ? parecidos[0] : null);
+  if (!p) throw new Error(nom ? 'No encontré ese proveedor: elígelo de la lista.' : 'Elige el proveedor.');
+  document.getElementById('prv_buscar').value = p.nombre;
+  PRV.id = p.id; PRV.desde = document.getElementById('prv_desde').value; PRV.hasta = document.getElementById('prv_hasta').value;
+  return `desde=${PRV.desde}&hasta=${PRV.hasta}`;
+}
+async function consultarProveedor() {
+  const cuerpo = document.getElementById('prv_cuerpo');
+  let q; try { q = _prvLeer(); } catch (e) { cuerpo.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; return; }
+  cuerpo.innerHTML = '<p style="font-size:12px; color:var(--muted);">Consultando Microsip… (varios años puede tardar un poco)</p>';
+  try { PRV.r = await api(`/api/microsip/proveedor/${PRV.id}?${q}`); PRV.vista = 'resumen'; pintarProveedor(); }
+  catch (e) { cuerpo.innerHTML = `<p class="error-msg">${escapeHtml(e.message)}</p>`; }
+}
+async function descargarProveedorExcel() {
+  let q; try { q = _prvLeer(); } catch (e) { alert(e.message); return; }
+  const r = await fetch(`${API}/api/microsip/proveedor/${PRV.id}/excel?${q}`, { headers: { 'Authorization': `Bearer ${SESION.token}` } });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); alert(e.detail || `Error (${r.status})`); return; }
+  const url = URL.createObjectURL(await r.blob());
+  const a = document.createElement('a');
+  a.href = url; a.download = `proveedor_${(document.getElementById('prv_buscar').value || 'proveedor').replace(/[^A-Za-z0-9]+/g, '_')}.xlsx`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function _prvTabla(cols, filas, max) {
+  const l = max ? filas.slice(0, max) : filas;
+  return `<div style="overflow-x:auto;"><table class="users" style="font-size:12px;"><thead><tr>${cols.map(c => `<th${c[2] ? ' style="text-align:right"' : ''}>${c[0]}</th>`).join('')}</tr></thead><tbody>
+    ${l.map(f => `<tr>${cols.map(([_, k, t]) => `<td${t ? ' style="text-align:right"' : ''}>${t === 'd' ? _uvDinero(f[k]) : t === 'n' ? _uvNum(f[k]) : escapeHtml(f[k] == null ? '' : String(f[k]))}</td>`).join('')}</tr>`).join('')
+    || `<tr><td colspan="${cols.length}" style="color:var(--muted);">Sin datos en el periodo.</td></tr>`}</tbody></table></div>`;
+}
+function pintarProveedor() {
+  const r = PRV.r, res = r.resumen, c = document.getElementById('prv_cuerpo');
+  PRV.graficas.forEach(g => g.destroy()); PRV.graficas = [];
+  const kpi = (t, v) => `<div style="background:var(--surface,rgba(255,255,255,.04)); border:1px solid var(--border); border-radius:10px; padding:10px 12px; min-width:140px;">
+    <div style="font-size:11px; color:var(--muted);">${t}</div><div style="font-size:18px; font-weight:800;">${v}</div></div>`;
+  const tabs = [['resumen', '📈 Resumen'], ['vendidos', '🔥 Más vendidos'], ['comprados', '📦 Más comprados'], ['sucursal', '🏬 Por sucursal'], ['articulos', '📋 Todos'], ['compras', '🧾 Compras']];
+  let html = `<h3 style="margin:0 0 8px;">${escapeHtml(r.proveedor)} <span style="font-size:12px; color:var(--muted); font-weight:400;">${r.desde} a ${r.hasta}</span></h3>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+      ${kpi('Artículos', `${res.articulos} <span style="font-size:11px; color:var(--muted);">(${res.articulos_con_venta} con venta)</span>`)}
+      ${kpi('Piezas vendidas', _uvNum(res.vendidas))}${kpi('Venta sin IVA', _uvDinero(res.importe_venta))}
+      ${kpi('Piezas compradas', _uvNum(res.compradas))}${kpi('Compras sin IVA', _uvDinero(res.importe_compra))}
+      ${kpi('Mes con más venta', res.mejor_mes ? escapeHtml(res.mejor_mes.etiqueta) : '—')}${kpi('Sucursal que más vende', escapeHtml(res.sucursal_top || '—'))}
+    </div>
+    <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">${tabs.map(([k, n]) => `<button class="${PRV.vista === k ? '' : 'secondary'}" style="font-size:12px; padding:6px 10px;" onclick="PRV.vista='${k}'; pintarProveedor()">${n}</button>`).join('')}</div>`;
+  if (PRV.vista === 'resumen') {
+    html += `<div style="display:flex; gap:8px; align-items:center; margin-bottom:6px; font-size:12px;">Ver en:
+        <button class="${PRV.medida === 'u' ? '' : 'secondary'}" style="font-size:11px; padding:4px 9px;" onclick="PRV.medida='u'; pintarProveedor()">Piezas</button>
+        <button class="${PRV.medida === 'd' ? '' : 'secondary'}" style="font-size:11px; padding:4px 9px;" onclick="PRV.medida='d'; pintarProveedor()">$ sin IVA</button></div>
+      <div style="height:300px;"><canvas id="prv_g_mes"></canvas></div>
+      <h4 style="margin:16px 0 6px;">Ventas por sucursal y mes</h4><div style="height:300px;"><canvas id="prv_g_suc"></canvas></div>
+      <h4 style="margin:16px 0 6px;">Por año</h4>${_prvTabla([['Año', 'anio'], ['Piezas vendidas', 'ventas_u', 'n'], ['Venta', 'ventas_importe', 'd'], ['Piezas compradas', 'compras_u', 'n'], ['Compras', 'compras_importe', 'd']], r.por_anio)}
+      <h4 style="margin:16px 0 6px;">Por mes</h4>${_prvTabla([['Mes', 'etiqueta'], ['Piezas vendidas', 'ventas_u', 'n'], ['Venta', 'ventas_importe', 'd'], ['Piezas compradas', 'compras_u', 'n'], ['Compras', 'compras_importe', 'd']], r.por_mes)}`;
+  } else if (PRV.vista === 'vendidos') {
+    html += _prvTabla([['Clave', 'clave'], ['Artículo', 'articulo'], ['Piezas vendidas', 'vendidas', 'n'], ['Venta', 'importe_venta', 'd'], ['Piezas compradas', 'compradas', 'n']], r.mas_vendidos);
+  } else if (PRV.vista === 'comprados') {
+    html += _prvTabla([['Clave', 'clave'], ['Artículo', 'articulo'], ['Piezas compradas', 'compradas', 'n'], ['Compras', 'importe_compra', 'd'], ['Última compra', 'ultima_compra'], ['Último proveedor', 'ultimo_proveedor'], ['Piezas vendidas', 'vendidas', 'n']], r.mas_comprados);
+  } else if (PRV.vista === 'sucursal') {
+    const anios = r.por_anio.map(y => y.anio);
+    const filas = r.por_sucursal.map(s => ({ ...s, ...Object.fromEntries(anios.map(y => ['a' + y, s.por_anio[y] || 0])) }));
+    html += _prvTabla([['Sucursal', 'sucursal'], ...anios.map(y => [y, 'a' + y, 'n']), ['Total piezas', 'unidades', 'n'], ['Venta', 'importe', 'd']], filas)
+      + `<h4 style="margin:16px 0 6px;">Los 10 más vendidos de cada sucursal</h4>` + _prvTabla([['Sucursal', 'sucursal'], ['#', 'lugar'], ['Clave', 'clave'], ['Artículo', 'articulo'], ['Piezas', 'unidades', 'n']], r.top_por_sucursal);
+  } else if (PRV.vista === 'articulos') {
+    html += _prvTabla([['Clave', 'clave'], ['Artículo', 'articulo'], ['Línea', 'linea'], ['Vendidas', 'vendidas', 'n'], ['Venta', 'importe_venta', 'd'], ['Compradas', 'compradas', 'n'], ['Última compra', 'ultima_compra'], ['Estatus', 'estatus']], r.articulos);
+  } else {
+    html += _prvTabla([['Proveedor', 'proveedor'], ['Documentos', 'documentos', 'n'], ['Piezas', 'unidades', 'n'], ['Importe', 'importe', 'd']], r.compras_por_proveedor)
+      + '<h4 style="margin:16px 0 6px;">Detalle (últimas 300)</h4>' + _prvTabla([['Fecha', 'fecha'], ['Folio', 'folio'], ['Proveedor', 'proveedor'], ['Almacén', 'almacen'], ['Artículo', 'articulo'], ['Piezas', 'unidades', 'n'], ['Importe', 'importe', 'd']], r.detalle_compras, 300);
+  }
+  c.innerHTML = html;
+  if (PRV.vista === 'resumen' && window.Chart) {
+    const d = PRV.medida === 'd', etq = r.por_mes.map(m => m.etiqueta);
+    const fmt = v => d ? _uvDinero(v) : _uvNum(v);
+    const tx = getComputedStyle(document.documentElement).getPropertyValue('--muted').trim() || '#999';
+    const opc = { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { labels: { color: tx } }, tooltip: { callbacks: { label: x => `${x.dataset.label}: ${fmt(x.parsed.y)}` } } },
+      scales: { x: { ticks: { color: tx } }, y: { beginAtZero: true, ticks: { color: tx, callback: v => fmt(v) } } } };
+    PRV.graficas.push(new Chart(document.getElementById('prv_g_mes'), { type: 'line', options: opc, data: { labels: etq, datasets: [
+      { label: d ? 'Venta' : 'Piezas vendidas', data: r.por_mes.map(m => d ? m.ventas_importe : m.ventas_u), borderColor: '#D8192F', backgroundColor: '#D8192F', tension: .25 },
+      { label: d ? 'Compras' : 'Piezas compradas', data: r.por_mes.map(m => d ? m.compras_importe : m.compras_u), borderColor: '#2E6FB7', backgroundColor: '#2E6FB7', borderDash: [6, 4], tension: .25 }] } }));
+    const colores = ['#D8192F', '#2E6FB7', '#1F8A5B', '#B26A00', '#7B4FB7', '#0E8C99', '#C2185B', '#5D6B2F', '#8C5A3C', '#555'];
+    PRV.graficas.push(new Chart(document.getElementById('prv_g_suc'), { type: 'line', options: opc, data: { labels: etq,
+      datasets: r.por_sucursal.slice(0, 10).map((s, i) => ({ label: s.sucursal, data: r.meses.map(k => (d ? s.por_mes_importe : s.por_mes)[k] || 0),
+        borderColor: colores[i], backgroundColor: colores[i], tension: .25 })) } }));
+  }
 }
 
 async function abrirUnidadesVendidas() {
