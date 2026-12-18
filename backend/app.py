@@ -50,6 +50,7 @@ import dscore
 import kommo_import
 import manuales_rutas
 import pedidos_dist
+import docs_sgc
 import microsip_unidades
 import microsip_surtido
 import microsip_imagenes
@@ -312,6 +313,13 @@ def requiere_acceso_soporte(usuario: dict = Depends(requiere_empresa)) -> dict:
     if not usuario.get("acceso_soporte", False):
         raise HTTPException(status_code=403, detail="No tienes acceso al módulo de Soporte técnico")
     return usuario
+
+
+def _acceso_docs_sgc(usuario):
+    try:
+        return docs_sgc.tiene_acceso(usuario)
+    except Exception:
+        return False
 
 
 def _rol_pedidos_dist(usuario):
@@ -1140,6 +1148,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "acceso_turnos": usuario.get("acceso_turnos", True),
             "acceso_soporte": usuario.get("acceso_soporte", False),
             "rol_pedidos_dist": _rol_pedidos_dist(usuario),
+            "acceso_docs_sgc": _acceso_docs_sgc(usuario),
             "admin_soporte": bool(usuario.get("admin_soporte", False) or usuario["rol"] == "admin"),
             "acceso_sistemas": bool(usuario.get("acceso_sistemas", False)),
             "acceso_asistencia_maquila": bool(usuario.get("acceso_asistencia_maquila", False)),
@@ -20723,6 +20732,7 @@ FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
 # Portal de bienvenida para clientes (/bienvenida) + su administración en Logística.
 app.include_router(manuales_rutas.router)
 app.include_router(pedidos_dist.router)
+app.include_router(docs_sgc.router)
 app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 
 

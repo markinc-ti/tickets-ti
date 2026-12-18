@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Documentos SGC</title>
+<style>
+  :root { --acento: #D8192F; --tinta: #16181d; --gris: #5b5d62; --linea: #e3e6ec; --fondo: #f4f6fa; --ok: #1f8a5b; --rojo: #c62828; --azul: #0E4C92; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--fondo); color: var(--tinta); font-size: 14px; }
+  header { background: #fff; border-bottom: 3px solid var(--acento); padding: 10px 18px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { font-size: 12px; color: var(--gris); }
+  header .esp { flex: 1; }
+  .buscar { width: 260px; }
+  button { font-family: inherit; font-size: 13px; border-radius: 9px; padding: 7px 12px; cursor: pointer; border: 1px solid var(--linea); background: #fff; color: var(--tinta); font-weight: 600; }
+  button.pri { background: var(--acento); color: #fff; border-color: var(--acento); }
+  button.azul { background: var(--azul); color: #fff; border-color: var(--azul); }
+  button.mini { padding: 3px 8px; font-size: 12px; }
+  button.peligro { color: var(--rojo); border-color: #f0c4c4; }
+  button:disabled { opacity: .55; cursor: default; }
+  input, select, textarea { font-family: inherit; font-size: 13px; padding: 7px 9px; border: 1px solid #cfd4dc; border-radius: 8px; background: #fff; }
+  label.c { display: block; font-size: 11px; color: var(--gris); text-transform: uppercase; margin: 8px 0 3px; font-weight: 700; }
+  .cuerpo { display: grid; grid-template-columns: 290px 1fr; gap: 14px; max-width: 1400px; margin: 0 auto; padding: 14px; }
+  .panel { background: #fff; border-radius: 12px; padding: 12px 14px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .arbol { max-height: calc(100vh - 120px); overflow: auto; position: sticky; top: 78px; }
+  .nodo { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 7px; cursor: pointer; white-space: nowrap; }
+  .nodo:hover { background: #f2f4f8; }
+  .nodo.on { background: rgba(216,25,47,.1); color: var(--acento); font-weight: 700; }
+  .nodo .tog { width: 14px; color: var(--gris); font-size: 11px; text-align: center; }
+  .nodo .cand { font-size: 11px; color: var(--gris); margin-left: auto; }
+  .camino { font-size: 13px; color: var(--gris); margin-bottom: 6px; }
+  .camino a { color: var(--azul); cursor: pointer; text-decoration: none; }
+  h2 { font-size: 18px; margin: 2px 0 4px; }
+  .acciones { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  th { font-size: 11px; color: var(--gris); text-transform: uppercase; text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--linea); }
+  td { padding: 7px 6px; border-bottom: 1px solid var(--linea); vertical-align: middle; }
+  tr.carp td:first-child { cursor: pointer; }
+  .muted { color: var(--gris); font-size: 12px; }
+  .nivel { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 7px; padding: 2px 8px; }
+  .nivel.e { background: #e6f5ec; color: var(--ok); }
+  .nivel.l { background: #eaf1fb; color: var(--azul); }
+  .nivel.p { background: #f2f2f2; color: var(--gris); }
+  .zona { border: 2px dashed #c6ccd6; border-radius: 12px; padding: 16px; text-align: center; color: var(--gris); margin-top: 10px; }
+  .zona.sobre { border-color: var(--acento); background: rgba(216,25,47,.04); }
+  .err { color: var(--rojo); font-weight: 600; min-height: 16px; font-size: 13px; margin-top: 6px; }
+  .modal-fondo { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: flex-start; justify-content: center; padding: 30px 12px; overflow: auto; z-index: 20; }
+  .modal { background: #fff; border-radius: 14px; padding: 18px; width: 100%; max-width: 640px; }
+  .modal.ancho { max-width: 1050px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #16181d; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 30; font-weight: 600; }
+  .clave { font-family: Consolas, monospace; font-size: 22px; letter-spacing: 2px; background: #fff7e0; border: 1px solid #f1d58a; border-radius: 10px; padding: 10px 14px; display: inline-block; }
+  code, .cmd { font-family: Consolas, monospace; font-size: 12px; background: #f2f4f8; border-radius: 6px; padding: 2px 6px; }
+  .cmd { display: block; padding: 8px 10px; white-space: pre-wrap; word-break: break-all; }
+  ol li { margin: 6px 0; }
+  .vacio { color: var(--gris); padding: 18px 4px; }
+  .fila { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  @media (max-width: 820px) { .cuerpo { grid-template-columns: 1fr; } .arbol { position: static; max-height: none; } .buscar { width: 100%; } }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>🗂️ Documentos SGC</h1><div class="sub" id="subt">Cargando…</div></div>
+  <div class="esp"></div>
+  <input class="buscar" id="q" placeholder="Buscar documento…" oninput="buscar()" />
+  <button onclick="verWindows()" title="Abrir estas carpetas desde el Explorador de Windows">🪟 Conectar desde Windows</button>
+  <span id="botonesAdmin" style="display:none" class="fila">
+    <button onclick="verBitacora()">📋 Bitácora</button>
+    <button onclick="verPapelera()">🗑️ Papelera</button>
+    <button onclick="verAdmins()">👥 Administradores</button>
+  </span>
+  <button onclick="location.href='/'">← Regresar</button>
+</header>
+<div class="cuerpo">
+  <div class="panel arbol"><div class="fila" style="justify-content:space-between;margin-bottom:6px"><b>Carpetas</b>
+    <button class="mini pri" id="btnRaiz" style="display:none" onclick="nuevaCarpeta(null)">+ Carpeta</button></div>
+    <div id="arbol"></div></div>
+  <div class="panel" id="contenido"><div class="vacio">Elige una carpeta.</div></div>
+</div>
+<div id="modal"></div>
+<input type="file" id="archivoInput" multiple style="display:none" onchange="subirArchivos(this.files); this.value=''" />
+<input type="file" id="versionInput" style="display:none" onchange="subirVersion(this.files[0]); this.value=''" />
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fechaHora = iso => { if (!iso) return ''; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('es-MX', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }); };
+const tam = b => { b = +b || 0; return b < 1024 ? b + ' B' : b < 1048576 ? (b / 1024).toFixed(0) + ' KB' : (b / 1048576).toFixed(1) + ' MB'; };
+const icono = n => { const e = (n.split('.').pop() || '').toLowerCase(); return ({ pdf: '📕', doc: '📘', docx: '📘', xls: '📗', xlsx: '📗', xlsm: '📗', csv: '📗', ppt: '📙', pptx: '📙', png: '🖼️', jpg: '🖼️', jpeg: '🖼️', zip: '🗜️' })[e] || '📄'; };
+let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
+if (!SES || !SES.token) location.href = '/';
+const S = { meta: null, arbol: [], abiertos: new Set(), carpeta: null, cat: null, versionDe: null };
+
+async function api(ruta, opts = {}) {
+  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body && !(opts.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 401) { location.href = '/'; throw new Error('Sesión expirada'); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === 'string' ? e.detail : (Array.isArray(e.detail) ? e.detail.map(x => x.msg).join('; ') : 'No se pudo completar.')); }
+  return r.json();
+}
+async function bajar(ruta, nombre, abrir) {
+  const r = await fetch(ruta, { headers: { 'Authorization': 'Bearer ' + SES.token } });
+  if (!r.ok) { const e = await r.json().catch(() => ({})); return toast(e.detail || 'No se pudo descargar.'); }
+  const url = URL.createObjectURL(await r.blob());
+  if (abrir) { window.open(url, '_blank'); setTimeout(() => URL.revokeObjectURL(url), 60000); return; }
+  const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2800); }
+function modal(html, ancho) { $('modal').innerHTML = `<div class="modal-fondo" onclick="if(event.target===this)cerrar()"><div class="modal ${ancho ? 'ancho' : ''}">${html}</div></div>`; }
+function cerrar() { $('modal').innerHTML = ''; }
+const admin = () => S.meta && S.meta.admin;
+const etiquetaNivel = n => n >= 2 ? '<span class="nivel e">Escritura</span>' : n === 1 ? '<span class="nivel l">Solo lectura</span>' : '<span class="nivel p">De paso</span>';
+
+async function iniciar() {
+  try { S.meta = await api('/api/docs/meta'); }
+  catch (e) { $('contenido').innerHTML = `<div class="err">${esc(e.message)}</div>`; $('subt').textContent = ''; return; }
+  const u = S.meta.usuario;
+  $('subt').textContent = `${u.nombre || u.username}${u.departamento ? ' · ' + u.departamento : ''}${admin() ? ' · Mejora Continua (administrador)' : ''}`;
+  $('botonesAdmin').style.display = admin() ? 'inline-flex' : 'none';
+  $('btnRaiz').style.display = admin() ? 'inline-block' : 'none';
+  await cargarArbol();
+  const desde = new URLSearchParams(location.search).get('carpeta');
+  if (desde) abrirCarpeta(+desde);
+  else if (S.arbol.length) abrirCarpeta(S.arbol[0].id);
+  else $('contenido').innerHTML = admin()
+    ? `<h2>Empieza creando las carpetas</h2><p class="muted">Por ejemplo una por departamento (Almacén, Compras, Ventas…) o por proceso del SGC. Después dale a cada carpeta su permiso de lectura o escritura.</p>${S.meta.bootstrap ? '<p class="muted">Entraste como administrador porque eres administrador de la empresa y todavía nadie es administrador del módulo. Ve a 👥 Administradores y agrega a Mejora Continua.</p>' : ''}<button class="pri" onclick="nuevaCarpeta(null)">+ Nueva carpeta</button>`
+    : '<div class="vacio">Todavía no tienes carpetas asignadas. Pídele a Mejora Continua que te dé acceso.</div>';
+}
+
+async function cargarArbol() { S.arbol = (await api('/api/docs/arbol')).carpetas; pintarArbol(); }
+function pintarArbol() {
+  const f = (nodos, nivel) => nodos.map(n => {
+    const tiene = n.hijos.length, abierto = S.abiertos.has(n.id);
+    return `<div class="nodo ${S.carpeta && S.carpeta.id === n.id ? 'on' : ''}" style="padding-left:${6 + nivel * 14}px" onclick="abrirCarpeta(${n.id})">
+      <span class="tog" onclick="event.stopPropagation(); alternar(${n.id})">${tiene ? (abierto ? '▾' : '▸') : ''}</span>📁 ${esc(n.nombre)}
+      <span class="cand">${n.nivel >= 2 ? '' : n.nivel === 1 ? '👁' : ''}</span></div>${tiene && abierto ? f(n.hijos, nivel + 1) : ''}`;
+  }).join('');
+  $('arbol').innerHTML = S.arbol.length ? f(S.arbol, 0) : '<div class="muted">Sin carpetas.</div>';
+}
+function alternar(id) { S.abiertos.has(id) ? S.abiertos.delete(id) : S.abiertos.add(id); pintarArbol(); }
+
+async function abrirCarpeta(id) {
+  try { S.carpeta = await api('/api/docs/carpetas/' + id); } catch (e) { return toast(e.message); }
+  S.carpeta.camino.forEach(c => S.abiertos.add(c.id));
+  history.replaceState(null, '', '?carpeta=' + id);
+  pintarArbol(); pintarCarpeta();
+}
+
+function pintarCarpeta() {
+  const c = S.carpeta, puedeEscribir = c.nivel >= 2;
+  const camino = c.camino.map((x, i) => i === c.camino.length - 1 ? esc(x.nombre) : `<a onclick="abrirCarpeta(${x.id})">${esc(x.nombre)}</a>`).join(' / ');
+  const subs = c.subcarpetas.map(s => `<tr class="carp"><td onclick="abrirCarpeta(${s.id})">📁 <b>${esc(s.nombre)}</b></td><td colspan="3">${etiquetaNivel(s.nivel)}</td>
+    <td style="text-align:right">${admin() ? `<button class="mini" onclick="editarCarpeta(${s.id}, '${esc(s.nombre).replace(/'/g, '&#39;')}')">Renombrar o mover</button>` : ''}</td></tr>`).join('');
+  const arch = c.archivos.map(a => {
+    const verOk = /\.(pdf|png|jpe?g|gif|txt)$/i.test(a.nombre);
+    return `<tr><td>${icono(a.nombre)} ${esc(a.nombre)}</td><td>v${a.version || 1}</td><td>${tam(a.tamano)}</td>
+      <td><span class="muted">${fechaHora(a.actualizado_en)}${a.actualizado_por ? ' · ' + esc(a.actualizado_por) : ''}</span></td>
+      <td style="text-align:right; white-space:nowrap">
+        ${verOk ? `<button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido?ver=1', '', true)">Ver</button>` : ''}
+        <button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido', ${JSON.stringify(a.nombre).replace(/"/g, '&quot;')})">Descargar</button>
+        ${puedeEscribir ? `<button class="mini" onclick="pedirVersion(${a.id})" title="Sube el documento corregido; la versión anterior se guarda">Subir versión</button>` : ''}
+        ${admin() ? `<button class="mini" onclick="verVersiones(${a.id})">Historial</button>
+          <button class="mini" onclick="editarArchivo(${a.id})">Renombrar o mover</button>
+          <button class="mini peligro" onclick="borrarArchivo(${a.id})">Papelera</button>` : ''}</td></tr>`;
+  }).join('');
+  const perm = admin() ? `<div class="muted" style="margin-top:4px">Acceso: ${(c.permisos || []).length ? c.permisos.map(p => esc(p.tipo === 'depto' ? p.depto : p.usuario_nombre) + (p.nivel === 'escribir' ? ' (escritura)' : ' (lectura)')).join(' · ') : 'solo administradores'}${(c.heredados || []).length ? ' · más lo que hereda de arriba' : ''}</div>` : '';
+  $('contenido').innerHTML = `<div class="camino">${camino}</div>
+    <div class="fila" style="justify-content:space-between"><h2>📁 ${esc(c.nombre)}</h2>${etiquetaNivel(c.nivel)}</div>
+    ${c.descripcion ? `<div class="muted">${esc(c.descripcion)}</div>` : ''}${perm}
+    <div class="acciones">
+      ${puedeEscribir ? `<button class="pri" onclick="$('archivoInput').click()">⬆️ Subir documentos</button>` : ''}
+      ${admin() ? `<button onclick="nuevaCarpeta(${c.id})">+ Subcarpeta</button><button class="azul" onclick="editarPermisos()">🔐 Permisos</button>
+        <button onclick="editarCarpeta(${c.id}, ${JSON.stringify(c.nombre).replace(/"/g, '&quot;')}, ${JSON.stringify(c.descripcion || '').replace(/"/g, '&quot;')})">Renombrar o mover</button>
+        <button class="peligro" onclick="borrarCarpeta(${c.id})">Mandar a la papelera</button>` : ''}
+    </div>
+    ${c.nivel ? `<table><thead><tr><th>Nombre</th><th>Versión</th><th>Tamaño</th><th>Última versión</th><th></th></tr></thead>
+      <tbody>${subs}${arch || (subs ? '' : '<tr><td colspan="5" class="vacio">Esta carpeta está vacía.</td></tr>')}</tbody></table>`
+      : `<table><tbody>${subs}</tbody></table><p class="muted">No tienes permiso en esta carpeta; solo ves las subcarpetas que sí tienes.</p>`}
+    ${puedeEscribir ? `<div class="zona" id="zona">Arrastra aquí tus PDF, Word o Excel (máximo ${S.meta.max_mb} MB cada uno). Si ya existe uno con el mismo nombre, se guarda como versión nueva.</div>` : ''}`;
+  const z = $('zona');
+  if (z) {
+    z.ondragover = e => { e.preventDefault(); z.classList.add('sobre'); };
+    z.ondragleave = () => z.classList.remove('sobre');
+    z.ondrop = e => { e.preventDefault(); z.classList.remove('sobre'); subirArchivos(e.dataTransfer.files); };
+  }
+}
+
+async function subirArchivos(files) {
+  const lista = [...(files || [])];
+  if (!lista.length) return;
+  const nombres = new Set(S.carpeta.archivos.map(a => a.nombre.toLowerCase()));
+  let comentario = '';
+  if (lista.some(f => nombres.has(f.name.toLowerCase()))) {
+    comentario = prompt('Algunos ya existen y se guardarán como versión nueva. ¿Qué cambió? (opcional)') || '';
+  }
+  for (const f of lista) {
+    if (f.size > S.meta.max_mb * 1048576) { toast(`${f.name}: pasa de ${S.meta.max_mb} MB`); continue; }
+    const fd = new FormData(); fd.append('carpeta_id', S.carpeta.id); fd.append('archivo', f); if (comentario) fd.append('comentario', comentario);
+    toast('Subiendo ' + f.name + '…');
+    try { const r = await api('/api/docs/archivos', { method: 'POST', body: fd }); toast(`${f.name}: ${r.nuevo ? 'subido' : 'versión ' + r.version}`); }
+    catch (e) { toast(f.name + ': ' + e.message); }
+  }
+  abrirCarpeta(S.carpeta.id);
+}
+function pedirVersion(id) { S.versionDe = id; $('versionInput').click(); }
+async function subirVersion(f) {
+  if (!f || !S.versionDe) return;
+  const comentario = prompt('¿Qué cambió en esta versión? (opcional)') || '';
+  const fd = new FormData(); fd.append('archivo', f); if (comentario) fd.append('comentario', comentario);
+  try { const r = await api(`/api/docs/archivos/${S.versionDe}/version`, { method: 'POST', body: fd }); toast('Guardado como versión ' + r.version); }
+  catch (e) { toast(e.message); }
+  abrirCarpeta(S.carpeta.id);
+}
+
+let _busq = null;
+function buscar() {
+  clearTimeout(_busq);
+  _busq = setTimeout(async () => {
+    const q = $('q').value.trim();
+    if (q.length < 2) { if (S.carpeta) pintarCarpeta(); return; }
+    const r = await api('/api/docs/buscar?q=' + encodeURIComponent(q));
+    $('contenido').innerHTML = `<h2>Resultados para “${esc(q)}”</h2><table><thead><tr><th>Documento</th><th>Versión</th><th>Actualizado</th><th></th></tr></thead><tbody>
+      ${r.archivos.map(a => `<tr><td>${icono(a.nombre)} ${esc(a.nombre)}<div class="muted">${esc(a.ruta)}</div></td><td>v${a.version}</td><td class="muted">${fechaHora(a.actualizado_en)}</td>
+        <td style="text-align:right"><button class="mini" onclick="abrirCarpeta(${a.carpeta_id})">Abrir carpeta</button>
+        <button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido', ${JSON.stringify(a.nombre).replace(/"/g, '&quot;')})">Descargar</button></td></tr>`).join('') || '<tr><td colspan="4" class="vacio">Nada encontrado.</td></tr>'}</tbody></table>`;
+  }, 300);
+}
+
+// ---------- carpetas (administradores) ----------
+function opcionesCarpetas(excepto) {
+  const out = ['<option value="">(Inicio)</option>'];
+  const f = (nodos, n) => nodos.forEach(x => { if (x.id === excepto) return; out.push(`<option value="${x.id}">${'— '.repeat(n)}${esc(x.nombre)}</option>`); f(x.hijos, n + 1); });
+  f(S.arbol, 0); return out.join('');
+}
+function nuevaCarpeta(parent) {
+  modal(`<h2>Nueva carpeta</h2><label class="c">Nombre</label><input id="cNombre" style="width:100%" maxlength="180" />
+    <label class="c">Descripción (opcional)</label><input id="cDesc" style="width:100%" maxlength="500" />
+    <p class="muted">Se crea dentro de: <b>${parent ? esc(S.carpeta.nombre) : 'Inicio'}</b>. Hereda los permisos de la carpeta de arriba.</p>
+    <div class="err" id="cErr"></div><div class="fila"><button class="pri" onclick="crearCarpeta(${parent})">Crear</button><button onclick="cerrar()">Cancelar</button></div>`);
+  $('cNombre').focus();
+}
+async function crearCarpeta(parent) {
+  try { const r = await api('/api/docs/carpetas', { method: 'POST', body: JSON.stringify({ nombre: $('cNombre').value, descripcion: $('cDesc').value || null, parent_id: parent }) });
+    cerrar(); if (parent) S.abiertos.add(parent); await cargarArbol(); abrirCarpeta(r.id); }
+  catch (e) { $('cErr').textContent = e.message; }
+}
+function editarCarpeta(id, nombre, desc) {
+  modal(`<h2>Renombrar o mover carpeta</h2><label class="c">Nombre</label><input id="cNombre" style="width:100%" value="${esc(nombre)}" />
+    ${desc !== undefined ? `<label class="c">Descripción</label><input id="cDesc" style="width:100%" value="${esc(desc)}" />` : ''}
+    <label class="c">Moverla dentro de</label><select id="cPadre" style="width:100%"><option value="-">(no moverla)</option>${opcionesCarpetas(id)}</select>
+    <div class="err" id="cErr"></div><div class="fila"><button class="pri" onclick="guardarCarpeta(${id})">Guardar</button><button onclick="cerrar()">Cancelar</button></div>`);
+}
+async function guardarCarpeta(id) {
+  const p = $('cPadre').value, body = { nombre: $('cNombre').value };
+  if ($('cDesc')) body.descripcion = $('cDesc').value;
+  if (p !== '-') { body.mover = true; body.parent_id = p ? +p : null; }
+  try { await api('/api/docs/carpetas/' + id, { method: 'PATCH', body: JSON.stringify(body) }); cerrar(); await cargarArbol(); abrirCarpeta(S.carpeta.id === id ? id : S.carpeta.id); }
+  catch (e) { $('cErr').textContent = e.message; }
+}
+async function borrarCarpeta(id) {
+  if (!confirm('¿Mandar esta carpeta y todo lo que tiene a la papelera? Se puede sacar de la papelera después.')) return;
+  try { await api('/api/docs/carpetas/' + id, { method: 'DELETE' }); const padre = S.carpeta.camino.length > 1 ? S.carpeta.camino[S.carpeta.camino.length - 2].id : null;
+    await cargarArbol(); if (padre) abrirCarpeta(padre); else location.href = '/documentos-sgc'; }
+  catch (e) { toast(e.message); }
+}
+
+// ---------- permisos ----------
+async function catalogos() { if (!S.cat) S.cat = await api('/api/docs/catalogos'); return S.cat; }
+async function editarPermisos() {
+  const cat = await catalogos(), c = S.carpeta;
+  S.permEdit = (c.permisos || []).map(p => ({ ...p }));
+  const her = (c.heredados || []).map(h => `<li>${esc(h.tipo === 'depto' ? h.depto : h.usuario_nombre)} — ${h.nivel === 'escribir' ? 'escritura' : 'lectura'} <span class="muted">(de “${esc(h.desde)}”)</span></li>`).join('');
+  modal(`<h2>🔐 Permisos de “${esc(c.nombre)}”</h2>
+    <p class="muted">El permiso vale para esta carpeta y todo lo que tiene adentro. <b>Lectura</b>: ver y descargar. <b>Escritura</b>: además subir documentos y versiones nuevas. Renombrar, mover y borrar es solo para administradores.</p>
+    ${her ? `<div class="muted"><b>Ya tiene por herencia:</b><ul style="margin:4px 0">${her}</ul></div>` : ''}
+    <table><thead><tr><th>Quién</th><th>Permiso</th><th></th></tr></thead><tbody id="permFilas"></tbody></table>
+    <div class="fila" style="margin-top:8px">
+      <select id="pDepto"><option value="">+ Departamento…</option>${cat.departamentos.map(d => `<option>${esc(d.nombre)}</option>`).join('')}</select>
+      <select id="pUsuario"><option value="">+ Persona…</option>${cat.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre_completo)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
+      <button class="mini" onclick="agregarPermiso()">Agregar</button></div>
+    <div class="err" id="pErr"></div>
+    <div class="fila" style="margin-top:10px"><button class="pri" onclick="guardarPermisos()">Guardar permisos</button><button onclick="cerrar()">Cancelar</button></div>`);
+  pintarPermisos();
+}
+function pintarPermisos() {
+  const cat = S.cat;
+  $('permFilas').innerHTML = S.permEdit.map((p, i) => `<tr><td>${p.tipo === 'depto' ? '🏢 ' + esc(p.depto) : '👤 ' + esc(p.usuario_nombre || (cat.usuarios.find(u => u.id === p.usuario_id) || {}).nombre_completo)}</td>
+    <td><select onchange="S.permEdit[${i}].nivel=this.value"><option value="leer" ${p.nivel === 'leer' ? 'selected' : ''}>Solo lectura</option><option value="escribir" ${p.nivel === 'escribir' ? 'selected' : ''}>Escritura</option></select></td>
+    <td><button class="mini peligro" onclick="S.permEdit.splice(${i},1); pintarPermisos()">Quitar</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Sin permisos propios: solo la ven los administradores (y lo heredado).</td></tr>';
+}
+function agregarPermiso() {
+  const d = $('pDepto').value, u = $('pUsuario').value;
+  if (d) S.permEdit.push({ tipo: 'depto', depto: d, nivel: 'leer' });
+  if (u) { const x = S.cat.usuarios.find(z => z.id === +u); S.permEdit.push({ tipo: 'usuario', usuario_id: +u, usuario_nombre: x.nombre_completo, nivel: 'leer' }); }
+  $('pDepto').value = ''; $('pUsuario').value = ''; pintarPermisos();
+}
+async function guardarPermisos() {
+  try { await api(`/api/docs/carpetas/${S.carpeta.id}/permisos`, { method: 'PUT', body: JSON.stringify({ permisos: S.permEdit.map(p => ({ tipo: p.tipo, depto: p.depto, usuario_id: p.usuario_id, nivel: p.nivel })) }) });
+    cerrar(); toast('Permisos guardados'); abrirCarpeta(S.carpeta.id); }
+  catch (e) { $('pErr').textContent = e.message; }
+}
+
+// ---------- archivos (administradores) ----------
+function editarArchivo(id) {
+  const a = S.carpeta.archivos.find(x => x.id === id);
+  modal(`<h2>Renombrar o mover documento</h2><label class="c">Nombre</label><input id="aNombre" style="width:100%" value="${esc(a.nombre)}" />
+    <label class="c">Carpeta</label><select id="aCarpeta" style="width:100%">${opcionesCarpetas().replace('<option value="">(Inicio)</option>', '')}</select>
+    <div class="err" id="aErr"></div><div class="fila"><button class="pri" onclick="guardarArchivo(${id})">Guardar</button><button onclick="cerrar()">Cancelar</button></div>`);
+  $('aCarpeta').value = a.carpeta_id;
+}
+async function guardarArchivo(id) {
+  try { await api('/api/docs/archivos/' + id, { method: 'PATCH', body: JSON.stringify({ nombre: $('aNombre').value, carpeta_id: +$('aCarpeta').value }) }); cerrar(); abrirCarpeta(S.carpeta.id); }
+  catch (e) { $('aErr').textContent = e.message; }
+}
+async function borrarArchivo(id) {
+  if (!confirm('¿Mandar este documento a la papelera? Se guardan todas sus versiones y se puede sacar de la papelera.')) return;
+  try { await api('/api/docs/archivos/' + id, { method: 'DELETE' }); abrirCarpeta(S.carpeta.id); } catch (e) { toast(e.message); }
+}
+async function verVersiones(id) {
+  const r = await api(`/api/docs/archivos/${id}/versiones`), a = r.archivo;
+  modal(`<h2>Historial de “${esc(a.nombre)}”</h2><div class="muted">${esc(a.ruta)}</div>
+    <h3 style="font-size:13px;margin:14px 0 4px">Versiones</h3>
+    <table><thead><tr><th>Versión</th><th>Fecha</th><th>Quién</th><th>Desde</th><th>Tamaño</th><th>Comentario</th><th></th></tr></thead><tbody>
+    ${r.versiones.map((v, i) => `<tr><td><b>v${v.version}</b>${i === 0 ? ' <span class="nivel e">actual</span>' : ''}</td><td>${fechaHora(v.subido_en)}</td><td>${esc(v.subido_por_nombre || '')}</td>
+      <td>${v.origen === 'windows' ? 'Windows' : 'Web'}</td><td>${tam(v.tamano)}</td><td class="muted">${esc(v.comentario || '')}</td>
+      <td style="white-space:nowrap"><button class="mini" onclick="bajar('/api/docs/archivos/${id}/contenido?version=${v.version}', ${JSON.stringify('v' + v.version + '_' + a.nombre).replace(/"/g, '&quot;')})">Descargar</button>
+      ${i ? `<button class="mini" onclick="restaurarVersion(${id}, ${v.version})">Regresar a esta</button>` : ''}</td></tr>`).join('')}</tbody></table>
+    <h3 style="font-size:13px;margin:14px 0 4px">Quién lo ha visto, bajado o cambiado</h3>
+    <div style="max-height:260px;overflow:auto"><table><tbody>${r.movimientos.map(m => `<tr><td class="muted">${fechaHora(m.en)}</td><td>${esc(m.usuario_nombre || '')}</td><td>${esc(accionTxt(m.accion))}${m.version ? ' v' + m.version : ''}</td><td class="muted">${m.origen === 'windows' ? 'Windows' : 'Web'}${m.detalle ? ' · ' + esc(m.detalle) : ''}</td></tr>`).join('') || '<tr><td class="muted">Sin movimientos.</td></tr>'}</tbody></table></div>
+    <div class="fila" style="margin-top:10px"><button onclick="cerrar()">Cerrar</button></div>`, true);
+}
+async function restaurarVersion(id, v) {
+  if (!confirm(`Se va a guardar una versión nueva con el contenido de la v${v}. La versión de ahora no se pierde. ¿Seguir?`)) return;
+  try { const r = await api(`/api/docs/archivos/${id}/restaurar-version`, { method: 'POST', body: JSON.stringify({ version: v }) }); toast('Ahora es la versión ' + r.version); verVersiones(id); abrirCarpeta(S.carpeta.id); }
+  catch (e) { toast(e.message); }
+}
+
+// ---------- bitácora, papelera, administradores ----------
+const ACC = { ver: 'Vio', descargar: 'Descargó', subir: 'Subió', nueva_version: 'Subió versión nueva', renombrar: 'Renombró', mover: 'Movió', eliminar: 'Mandó a la papelera', restaurar: 'Sacó de la papelera', restaurar_version: 'Regresó a una versión', crear_carpeta: 'Creó carpeta', renombrar_carpeta: 'Renombró carpeta', mover_carpeta: 'Movió carpeta', eliminar_carpeta: 'Mandó carpeta a la papelera', restaurar_carpeta: 'Sacó carpeta de la papelera', permisos: 'Cambió permisos', copiar: 'Copió', clave_unidad: 'Generó su clave de unidad', conectar_windows: 'Se conectó desde Windows', admins: 'Cambió administradores' };
+const accionTxt = a => ACC[a] || a;
+async function verBitacora() {
+  const cat = await catalogos();
+  const hoy = new Date().toISOString().slice(0, 10), hace = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  modal(`<h2>📋 Bitácora: quién vio, bajó, subió o cambió</h2>
+    <div class="fila"><input type="date" id="bDesde" value="${hace}" /><input type="date" id="bHasta" value="${hoy}" />
+      <select id="bUsuario"><option value="">Todas las personas</option>${cat.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre_completo)}</option>`).join('')}</select>
+      <select id="bAccion"><option value="">Todas las acciones</option>${Object.entries(ACC).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <input id="bTexto" placeholder="Documento o carpeta…" />
+      <button class="pri" onclick="cargarBitacora()">Buscar</button><button onclick="excelBitacora()">⬇️ Excel</button></div>
+    <div id="bTabla" style="max-height:60vh;overflow:auto;margin-top:10px"></div>
+    <div class="fila" style="margin-top:10px"><button onclick="cerrar()">Cerrar</button></div>`, true);
+  cargarBitacora();
+}
+function filtrosBitacora() {
+  const p = new URLSearchParams();
+  [['desde', 'bDesde'], ['hasta', 'bHasta'], ['usuario_id', 'bUsuario'], ['accion', 'bAccion'], ['q', 'bTexto']].forEach(([k, id]) => { if ($(id).value) p.set(k, $(id).value); });
+  return p.toString();
+}
+async function cargarBitacora() {
+  const r = await api('/api/docs/bitacora?' + filtrosBitacora());
+  $('bTabla').innerHTML = `<div class="muted">${r.movimientos.length} movimientos${r.movimientos.length >= 2000 ? ' (se muestran los 2,000 más recientes; el Excel trae todos)' : ''}</div>
+    <table><thead><tr><th>Fecha</th><th>Persona</th><th>Acción</th><th>Documento o carpeta</th><th>Desde</th><th>IP</th></tr></thead><tbody>
+    ${r.movimientos.map(m => `<tr><td class="muted" style="white-space:nowrap">${fechaHora(m.en)}</td><td>${esc(m.usuario_nombre || '')}</td><td>${esc(m.accion_nombre)}${m.version ? ' v' + m.version : ''}</td>
+      <td>${esc(m.ruta || '')}${m.detalle ? `<div class="muted">${esc(m.detalle)}</div>` : ''}</td><td>${m.origen === 'windows' ? 'Windows' : 'Web'}</td><td class="muted">${esc(m.ip || '')}</td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Sin movimientos en ese periodo.</td></tr>'}</tbody></table>`;
+}
+function excelBitacora() { bajar('/api/docs/bitacora/excel?' + filtrosBitacora(), 'bitacora_documentos_sgc.xlsx'); }
+
+async function verPapelera() {
+  const r = await api('/api/docs/papelera');
+  modal(`<h2>🗑️ Papelera</h2><p class="muted">Nada se borra de verdad: lo que está aquí guarda todas sus versiones y se puede sacar.</p>
+    <table><thead><tr><th>Qué</th><th>Se mandó</th><th>Quién</th><th></th></tr></thead><tbody>
+    ${r.carpetas.map(c => `<tr><td>📁 ${esc(c.ruta)}</td><td class="muted">${fechaHora(c.eliminado_en)}</td><td>${esc(c.eliminado_por || '')}</td><td><button class="mini" onclick="sacar('carpeta', ${c.id})">Sacar</button></td></tr>`).join('')}
+    ${r.archivos.map(a => `<tr><td>${icono(a.nombre)} ${esc(a.ruta)}</td><td class="muted">${fechaHora(a.eliminado_en)}</td><td>${esc(a.eliminado_por || '')}</td><td><button class="mini" onclick="sacar('archivo', ${a.id})">Sacar</button></td></tr>`).join('')}
+    ${!r.carpetas.length && !r.archivos.length ? '<tr><td colspan="4" class="vacio">La papelera está vacía.</td></tr>' : ''}</tbody></table>
+    <div class="fila" style="margin-top:10px"><button onclick="cerrar()">Cerrar</button></div>`, true);
+}
+async function sacar(tipo, id) {
+  try { await api('/api/docs/papelera/restaurar', { method: 'POST', body: JSON.stringify({ tipo, id }) }); toast('Listo'); await cargarArbol(); verPapelera(); if (S.carpeta) abrirCarpeta(S.carpeta.id); }
+  catch (e) { toast(e.message); }
+}
+
+async function verAdmins() {
+  S.cat = null; const cat = await catalogos();
+  modal(`<h2>👥 Administradores de Documentos SGC</h2>
+    <p class="muted">Son Mejora Continua: crean carpetas, dan permisos, ven el historial de versiones, la bitácora y la papelera. Mientras no haya ninguno, los administradores de la empresa entran como administradores.</p>
+    <ul>${cat.admins.map(a => `<li>${esc(a.nombre_completo)} <button class="mini peligro" onclick="ponerAdmin(${a.id}, false)">Quitar</button></li>`).join('') || '<li class="muted">Todavía nadie.</li>'}</ul>
+    <div class="fila"><select id="adUsuario"><option value="">Agregar persona…</option>${cat.usuarios.filter(u => !cat.admins.some(a => a.id === u.id)).map(u => `<option value="${u.id}">${esc(u.nombre_completo)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
+    <button class="pri" onclick="$('adUsuario').value && ponerAdmin(+$('adUsuario').value, true)">Agregar</button></div>
+    <div class="err" id="adErr"></div><div class="fila" style="margin-top:10px"><button onclick="cerrar()">Cerrar</button></div>`);
+}
+async function ponerAdmin(id, si) {
+  try { await api('/api/docs/admins', { method: 'PUT', body: JSON.stringify({ usuario_id: id, admin: si }) }); S.meta = await api('/api/docs/meta'); verAdmins(); }
+  catch (e) { $('adErr').textContent = e.message; }
+}
+
+// ---------- Windows ----------
+function verWindows(claveNueva) {
+  const m = S.meta, u = m.usuario.username || '';
+  const clave = claveNueva ? `<p>Tu clave de unidad (cópiala ahora, <b>no se vuelve a mostrar</b>):</p><div class="clave" id="laClave">${esc(claveNueva)}</div>
+      <button class="mini" style="margin-left:8px" onclick="navigator.clipboard.writeText('${esc(claveNueva)}'); toast('Copiada')">Copiar</button>` :
+    (m.clave ? `<p class="muted">Ya tienes una clave de unidad (creada ${fechaHora(m.clave.creada_en)}${m.clave.ultimo_uso ? ', último uso ' + fechaHora(m.clave.ultimo_uso) : ''}). Si la olvidaste, genera otra: la anterior deja de servir.</p>` :
+      '<p>Primero genera tu <b>clave de unidad</b>. Es solo para esta carpeta: si se filtra, no abre tu cuenta de tickets.</p>');
+  const bat = claveNueva ? `net use Z: "${m.dav_url}" /user:${u} ${claveNueva} /persistent:yes` : `net use Z: "${m.dav_url}" /user:${u} TU-CLAVE /persistent:yes`;
+  modal(`<h2>🪟 Abrir Documentos SGC desde Windows</h2>${clave}
+    <div class="fila" style="margin:10px 0"><button class="pri" onclick="generarClave()">${m.clave ? 'Generar otra clave' : 'Generar mi clave'}</button>
+      ${claveNueva ? `<button onclick="descargarBat()">⬇️ Descargar “Conectar Documentos SGC.bat”</button>` : ''}</div>
+    <h3 style="font-size:13px;margin:12px 0 4px">Forma fácil</h3>
+    <p class="muted">Con tu clave generada, baja el archivo <b>Conectar Documentos SGC.bat</b> y ábrelo con doble clic. Aparece la unidad <b>Z:</b> en “Este equipo” y se queda conectada.</p>
+    <h3 style="font-size:13px;margin:12px 0 4px">A mano</h3>
+    <ol><li>Abre el <b>Explorador de archivos</b> → clic derecho en <b>Este equipo</b> → <b>Conectar a unidad de red…</b></li>
+      <li>Unidad: <b>Z:</b> · Carpeta: <span class="cmd">${esc(m.dav_url)}</span></li>
+      <li>Marca <b>Conectar con otras credenciales</b> → Usuario: <code>${esc(u)}</code> · Contraseña: tu clave de unidad · marca <b>Recordar</b>.</li></ol>
+    <p class="muted">O en una ventana de comandos:</p><span class="cmd">${esc(bat)}</span>
+    <p class="muted" style="margin-top:10px">Ves solo las carpetas que te asignaron. Puedes abrir, copiar a tu PC y, si tienes escritura, guardar o arrastrar documentos: cada vez que guardas se crea una versión nueva y queda en la bitácora. Archivos de hasta 50 MB desde Windows (para más grandes, súbelos aquí en la web). Si no se conecta, revisa que el servicio <b>Cliente web (WebClient)</b> de Windows esté encendido.</p>
+    <div class="fila" style="margin-top:10px"><button onclick="cerrar()">Cerrar</button>${m.clave && !claveNueva ? '<button class="peligro" onclick="quitarClave()">Quitar mi clave</button>' : ''}</div>`);
+}
+async function generarClave() {
+  if (S.meta.clave && !confirm('La clave anterior deja de servir y la unidad Z: te va a volver a pedir contraseña. ¿Seguir?')) return;
+  const r = await api('/api/docs/clave', { method: 'POST' });
+  S.meta = await api('/api/docs/meta'); S._clave = r.clave; verWindows(r.clave);
+}
+function descargarBat() {
+  const m = S.meta, u = m.usuario.username || '';
+  const txt = `@echo off\r\nchcp 65001 >nul\r\necho Conectando Documentos SGC como unidad Z: ...\r\nsc config WebClient start= auto >nul 2>&1\r\nnet start WebClient >nul 2>&1\r\nnet use Z: /delete /y >nul 2>&1\r\nnet use Z: "${m.dav_url}" /user:${u} ${S._clave} /persistent:yes\r\nif %errorlevel%==0 (start "" Z:\\ & echo Listo.) else (echo No se pudo conectar. Revisa tu clave o tu internet.)\r\npause\r\n`;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/octet-stream' })); a.download = 'Conectar Documentos SGC.bat'; a.click();
+}
+async function quitarClave() {
+  if (!confirm('Tu unidad Z: deja de funcionar. ¿Seguir?')) return;
+  await api('/api/docs/clave', { method: 'DELETE' }); S.meta = await api('/api/docs/meta'); verWindows();
+}
+iniciar();
+</script>
+</body>
+</html>
