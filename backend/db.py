@@ -3151,6 +3151,8 @@ A nombre de Productos Dentales Mark Inc S. de R.L. de C.V.'
         ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS asistencia_marcada_por INTEGER;
         ALTER TABLE proyecto_participantes_usuarios ADD COLUMN IF NOT EXISTS respuesta TEXT;
         ALTER TABLE proyecto_tareas ADD COLUMN IF NOT EXISTS responsable_texto TEXT;
+        -- Acuerdo del Calendario SGC: '' = fecha, 'fin' = al terminar la actividad, 'desde' = a partir de la actividad (permanente)
+        ALTER TABLE proyecto_tareas ADD COLUMN IF NOT EXISTS plazo_sgc TEXT;
         ALTER TABLE empresas ADD COLUMN IF NOT EXISTS sgc_catalogo_json TEXT;
         CREATE TABLE IF NOT EXISTS proyecto_sgc_evidencias (
             id SERIAL PRIMARY KEY,

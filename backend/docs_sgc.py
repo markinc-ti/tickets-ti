@@ -19,6 +19,7 @@ import email.utils
 import hashlib
 import io
 import mimetypes
+import re
 import os
 import secrets
 import tempfile
@@ -119,10 +120,13 @@ class Contexto:
             self.hijos.setdefault(c["parent_id"], []).append(c)
         depto = ddb.normal(u.get("departamento"))
         self.propio = {}
+        self.con_descarga = set()     # carpetas donde algún permiso suyo deja descargar
         for p in ddb.permisos(self.eid):
             if (p["tipo"] == "usuario" and p["usuario_id"] == u["id"]) or (p["tipo"] == "depto" and depto and p["depto"] == depto):
                 n = ddb.NIVELES.get(p["nivel"], 0)
                 self.propio[p["carpeta_id"]] = max(self.propio.get(p["carpeta_id"], 0), n)
+                if p.get("descarga", True) is not False:
+                    self.con_descarga.add(p["carpeta_id"])
         self._nivel = {}
 
     def cadena(self, cid):
@@ -142,6 +146,13 @@ class Contexto:
         if cid not in self._nivel:
             self._nivel[cid] = max([self.propio.get(c["id"], 0) for c in self.cadena(cid)] or [0])
         return self._nivel[cid]
+
+    def puede_descargar(self, cid):
+        """Administradores siempre. Los demás, si alguno de sus permisos (de esta carpeta o de las de arriba)
+        tiene "Puede descargar". Si no, solo consultan en el visor con marca de agua."""
+        if self.admin:
+            return True
+        return any(c["id"] in self.con_descarga for c in self.cadena(cid))
 
     def de_paso(self, cid):
         """Sin permiso propio, pero con permiso en alguna subcarpeta: se ve para poder llegar a ella."""
@@ -183,7 +194,13 @@ def es_admin(u):
     return u.get("rol") == "admin" and not ddb.hay_admin_modulo(eid)
 
 
+def _quien(u):
+    return (u or {}).get("nombre_completo") or (u or {}).get("nombre") or (u or {}).get("username")
+
+
 def _datos_usuario(token_user):
+    if token_user.get("es_depto"):          # equipo de un departamento (clave de unidad del área)
+        return dict(token_user)
     x = ddb.usuario(token_user["id"]) or {}
     return {**token_user, **{k: v for k, v in x.items() if v is not None}}
 
@@ -252,7 +269,18 @@ def _arch_json(a, ctx):
     return {"id": a["id"], "nombre": a["nombre"], "carpeta_id": a["carpeta_id"], "version": a.get("version"),
             "tamano": a.get("tamano") or 0, "tipo": a.get("tipo"), "actualizado_en": a.get("version_en") or a.get("actualizado_en"),
             "actualizado_por": a.get("version_por_nombre"), "creado_en": a.get("creado_en"), "creado_por": a.get("creado_por_nombre"),
-            "ruta": ctx.ruta(a["carpeta_id"]) + "/" + a["nombre"]}
+            "ruta": ctx.ruta(a["carpeta_id"]) + "/" + a["nombre"], "descarga": ctx.puede_descargar(a["carpeta_id"]),
+            "vista": tipo_vista(a["nombre"])}
+
+
+def tipo_vista(nombre):
+    """Qué se puede ver en el visor (sin descargar): pdf, imagen o nada."""
+    n = (nombre or "").lower()
+    if n.endswith(".pdf"):
+        return "pdf"
+    if re.search(r"\.(jpe?g|png|gif|webp|bmp)$", n):
+        return "imagen"
+    return None
 
 
 # ---------------------------------------------------------------- superadmin
@@ -353,20 +381,21 @@ def api_carpeta(cid: int, ctx: Contexto = Depends(_ctx)):
         raise HTTPException(status_code=404, detail="Carpeta no encontrada.")
     nivel = ctx.nivel(cid)
     c = ctx.carpetas[cid]
-    out = {"id": cid, "nombre": c["nombre"], "descripcion": c.get("descripcion"), "nivel": nivel,
+    out = {"id": cid, "nombre": c["nombre"], "descripcion": c.get("descripcion"), "nivel": nivel, "descarga": ctx.puede_descargar(cid),
            "camino": [{"id": x["id"], "nombre": x["nombre"]} for x in ctx.cadena(cid)],
            "subcarpetas": [{"id": h["id"], "nombre": h["nombre"], "nivel": ctx.nivel(h["id"])} for h in ctx.hijas_visibles(cid)],
            "archivos": [_arch_json(a, ctx) for a in ddb.archivos_de(ctx.eid, cid)] if nivel else []}
     if ctx.admin:
         out["permisos"] = [{"tipo": p["tipo"], "depto": p.get("depto_nombre"), "usuario_id": p.get("usuario_id"),
-                            "usuario_nombre": p.get("usuario_nombre"), "nivel": p["nivel"]}
+                            "usuario_nombre": p.get("usuario_nombre"), "nivel": p["nivel"], "descarga": p.get("descarga", True) is not False}
                            for p in ddb.permisos(ctx.eid) if p["carpeta_id"] == cid]
         heredados = []
         for x in ctx.cadena(cid)[:-1]:
             for p in ddb.permisos(ctx.eid):
                 if p["carpeta_id"] == x["id"]:
                     heredados.append({"desde": x["nombre"], "tipo": p["tipo"], "depto": p.get("depto_nombre"),
-                                      "usuario_nombre": p.get("usuario_nombre"), "nivel": p["nivel"]})
+                                      "usuario_nombre": p.get("usuario_nombre"), "nivel": p["nivel"],
+                                      "descarga": p.get("descarga", True) is not False})
         out["heredados"] = heredados
     return out
 
@@ -446,6 +475,7 @@ class PermisoIn(BaseModel):
     depto: Optional[str] = None
     usuario_id: Optional[int] = None
     nivel: str = Field(pattern="^(leer|escribir)$")
+    descarga: bool = True
 
 
 class PermisosIn(BaseModel):
@@ -473,7 +503,8 @@ def api_permisos(cid: int, payload: PermisosIn, request: Request, ctx: Contexto 
         lista.append(p.model_dump())
     ddb.guardar_permisos(cid, lista, ctx.u["id"])
     resumen = "; ".join((x["depto"] if x["tipo"] == "depto" else usuarios[x["usuario_id"]]["nombre_completo"])
-                        + (" (escritura)" if x["nivel"] == "escribir" else " (lectura)") for x in lista) or "sin permisos"
+                        + (" (escritura)" if x["nivel"] == "escribir" else " (lectura)") + ("" if x.get("descarga", True) else " sin descarga")
+                        for x in lista) or "sin permisos"
     ddb.registrar(ctx.eid, ctx.u, "permisos", carpeta_id=cid, ruta=ctx.ruta(cid), detalle=resumen[:1500], ip=_ip(request))
     return {"ok": True}
 
@@ -503,7 +534,7 @@ async def _subir(ctx, request, carpeta_id, upload: UploadFile, comentario, archi
         a = ddb.crear_archivo(ctx.eid, carpeta_id, nombre, ctx.u["id"])
     elif a["temporal"]:
         ddb.renombrar_archivo(a["id"], a["nombre"], temporal=False)
-    v = ddb.agregar_version(a["id"], tam, tipo, sha, key, datos, ctx.u["id"], "web", (comentario or "").strip() or None)
+    v = ddb.agregar_version(a["id"], tam, tipo, sha, key, datos, ctx.u["id"], "web", (comentario or "").strip() or None, nombre=_quien(ctx.u))
     ddb.registrar(ctx.eid, ctx.u, "subir" if nuevo else "nueva_version", carpeta_id=carpeta_id, archivo_id=a["id"],
                   version=v["version"], ruta=ctx.ruta(carpeta_id) + "/" + a["nombre"], detalle=(comentario or "").strip() or None,
                   ip=_ip(request))
@@ -532,7 +563,7 @@ def _entregar(ctx, request, a, num=None, inline=False, origen="web"):
     v = ddb.version(a["id"], num)
     if not v:
         raise HTTPException(status_code=404, detail="Ese documento no tiene contenido.")
-    if not ddb.descarga_reciente(ctx.eid, ctx.u["id"], a["id"], origen) or num:
+    if not ddb.descarga_reciente(ctx.eid, ctx.u["id"], a["id"], origen, nombre=_quien(ctx.u)) or num:
         ddb.registrar(ctx.eid, ctx.u, "ver" if inline else "descargar", carpeta_id=a["carpeta_id"], archivo_id=a["id"],
                       version=v["version"], ruta=ctx.ruta(a["carpeta_id"]) + "/" + a["nombre"],
                       detalle=f"versión {v['version']}" if num else None, origen=origen, ip=_ip(request))
@@ -550,7 +581,126 @@ def api_descargar(aid: int, request: Request, version: Optional[int] = None, ver
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
     if version and not ctx.admin:
         raise HTTPException(status_code=403, detail="Las versiones anteriores solo las ve Mejora Continua.")
+    if not ctx.puede_descargar(a["carpeta_id"]):
+        raise HTTPException(status_code=403, detail="Este documento es solo de consulta: se ve en el visor, no se puede descargar.")
     return _entregar(ctx, request, a, version, inline=ver)
+
+
+# ---------------------------------------------------------------- visor (consulta sin descargar)
+# Las páginas del PDF (o la imagen) se mandan como imágenes con marca de agua de quién las consulta.
+# El documento original nunca sale del servidor. (Una captura de pantalla no se puede evitar.)
+
+_VISOR_CACHE = {}          # version_id -> (expira, [bytes de páginas renderizadas]) — 10 min
+_VISOR_LOCK = threading.Lock()
+VISOR_MAX_PAGINAS = 300
+
+
+def _bytes_version(v):
+    return b"".join(leer_contenido(v))
+
+
+def _paginas_pdf(v):
+    ahora = time.time()
+    with _VISOR_LOCK:
+        for k in [k for k, (exp, _) in _VISOR_CACHE.items() if exp < ahora]:
+            _VISOR_CACHE.pop(k, None)
+        x = _VISOR_CACHE.get(v["id"])
+        if x:
+            return x[1]
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(_bytes_version(v))
+    paginas = []
+    try:
+        for i in range(min(len(pdf), VISOR_MAX_PAGINAS)):
+            img = pdf[i].render(scale=1.7).to_pil().convert("RGB")
+            paginas.append(img)
+    finally:
+        pdf.close()
+    with _VISOR_LOCK:
+        if len(_VISOR_CACHE) > 12:
+            _VISOR_CACHE.pop(next(iter(_VISOR_CACHE)))
+        _VISOR_CACHE[v["id"]] = (ahora + 600, paginas)
+    return paginas
+
+
+def _imagen_visor(v, nombre):
+    from PIL import Image
+    if tipo_vista(nombre) == "pdf":
+        return _paginas_pdf(v)
+    img = Image.open(io.BytesIO(_bytes_version(v)))
+    img = img.convert("RGB")
+    img.thumbnail((2200, 2200))
+    return [img]
+
+
+def _marca_agua(img, texto):
+    from PIL import Image, ImageDraw, ImageFont
+    img = img.copy()
+    w, h = img.size
+    capa = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    tam = max(16, int(min(w, h) / 28))
+    try:
+        fuente = ImageFont.truetype("DejaVuSans.ttf", tam)
+    except Exception:
+        try:
+            fuente = ImageFont.load_default(size=tam)
+        except Exception:
+            fuente = ImageFont.load_default()
+    d = ImageDraw.Draw(capa)
+    paso_x, paso_y = int(tam * len(texto) * 0.62) + tam * 3, tam * 7
+    for fila, y in enumerate(range(-h, h * 2, paso_y)):
+        for x in range(-w + (fila % 2) * paso_x // 2, w * 2, paso_x):
+            d.text((x, y), texto, fill=(200, 30, 45, 46), font=fuente)
+    capa = capa.rotate(28, resample=Image.BICUBIC, center=(w / 2, h / 2))
+    pie = ImageDraw.Draw(capa)
+    pie.rectangle([0, h - tam - 12, w, h], fill=(255, 255, 255, 200))
+    pie.text((10, h - tam - 6), texto, fill=(120, 20, 30, 255), font=fuente)
+    return Image.alpha_composite(img.convert("RGBA"), capa).convert("RGB")
+
+
+@router.get("/api/docs/archivos/{aid}/vista")
+def api_vista(aid: int, request: Request, ctx: Contexto = Depends(_ctx)):
+    """Cuántas páginas tiene para el visor. Registra la consulta en la bitácora."""
+    a = ddb.archivo(ctx.eid, aid)
+    if not a or a["eliminado_en"] or not ctx.nivel(a["carpeta_id"]):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado.")
+    tv = tipo_vista(a["nombre"])
+    if not tv:
+        raise HTTPException(status_code=415, detail="Este tipo de archivo no se puede ver en el visor. "
+                                                    "Para consulta sin descarga, súbanlo en PDF.")
+    v = ddb.version(a["id"])
+    if not v:
+        raise HTTPException(status_code=404, detail="Ese documento no tiene contenido.")
+    try:
+        n = len(_imagen_visor(v, a["nombre"]))
+    except Exception as e:
+        raise HTTPException(status_code=422, detail=f"No se pudo preparar el documento para verlo ({e.__class__.__name__}).")
+    if not ddb.descarga_reciente(ctx.eid, ctx.u["id"], a["id"], "web", nombre=_quien(ctx.u)):
+        ddb.registrar(ctx.eid, ctx.u, "ver", carpeta_id=a["carpeta_id"], archivo_id=a["id"], version=v["version"],
+                      ruta=ctx.ruta(a["carpeta_id"]) + "/" + a["nombre"],
+                      detalle=None if ctx.puede_descargar(a["carpeta_id"]) else "consulta sin descarga", ip=_ip(request))
+    return {"paginas": n, "tipo": tv, "nombre": a["nombre"], "version": v["version"], "descarga": ctx.puede_descargar(a["carpeta_id"])}
+
+
+@router.get("/api/docs/archivos/{aid}/vista/{pagina}")
+def api_vista_pagina(aid: int, pagina: int, ctx: Contexto = Depends(_ctx)):
+    a = ddb.archivo(ctx.eid, aid)
+    if not a or a["eliminado_en"] or not ctx.nivel(a["carpeta_id"]) or not tipo_vista(a["nombre"]):
+        raise HTTPException(status_code=404, detail="Archivo no encontrado.")
+    v = ddb.version(a["id"])
+    paginas = _imagen_visor(v, a["nombre"]) if v else []
+    if not 1 <= pagina <= len(paginas):
+        raise HTTPException(status_code=404, detail="Página no encontrada.")
+    try:
+        from zoneinfo import ZoneInfo
+        ahora = datetime.now(ZoneInfo("America/Mexico_City"))
+    except Exception:
+        ahora = datetime.now()
+    texto = f"Solo consulta · {_quien(ctx.u)} · {ahora.strftime('%d/%m/%Y %H:%M')}"
+    img = _marca_agua(paginas[pagina - 1], texto)
+    b = io.BytesIO()
+    img.save(b, "JPEG", quality=82)
+    return Response(content=b.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
 
 class ArchivoPatch(BaseModel):
@@ -606,7 +756,7 @@ def api_restaurar_version(aid: int, payload: RestaurarIn, request: Request, ctx:
     a = ddb.archivo(ctx.eid, aid)
     if not a or a["eliminado_en"]:
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
-    v = ddb.copiar_version(aid, aid, ctx.u["id"], "web", f"Se regresó a la versión {payload.version}", num=payload.version)
+    v = ddb.copiar_version(aid, aid, ctx.u["id"], "web", f"Se regresó a la versión {payload.version}", num=payload.version, nombre=_quien(ctx.u))
     if not v:
         raise HTTPException(status_code=404, detail="Esa versión no existe.")
     ddb.registrar(ctx.eid, ctx.u, "restaurar_version", carpeta_id=a["carpeta_id"], archivo_id=aid, version=v["version"],
@@ -661,7 +811,7 @@ ACCIONES = {"ver": "Vio", "descargar": "Descargó", "subir": "Subió", "nueva_ve
             "crear_carpeta": "Creó carpeta", "renombrar_carpeta": "Renombró carpeta", "mover_carpeta": "Movió carpeta",
             "eliminar_carpeta": "Mandó carpeta a la papelera", "restaurar_carpeta": "Sacó carpeta de la papelera", "permisos": "Cambió permisos",
             "copiar": "Copió", "clave_unidad": "Generó su clave de unidad", "conectar_windows": "Se conectó desde Windows",
-            "admins": "Cambió administradores"}
+            "admins": "Cambió administradores", "clave_depto": "Clave de unidad de departamento"}
 
 
 @router.get("/api/docs/bitacora")
@@ -764,6 +914,41 @@ def api_quitar_clave(ctx: Contexto = Depends(_ctx)):
     return {"ok": True}
 
 
+# Claves de unidad por DEPARTAMENTO (las genera un administrador; Sistemas las instala en los equipos del área).
+
+@router.get("/api/docs/claves-depto")
+def api_claves_depto(ctx: Contexto = Depends(_ctx_admin)):
+    return {"claves": [ddb.limpia(k) for k in ddb.claves_depto(ctx.eid)], "departamentos": ddb.listar_departamentos(ctx.eid)}
+
+
+class ClaveDeptoIn(BaseModel):
+    depto: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/api/docs/claves-depto")
+def api_generar_clave_depto(payload: ClaveDeptoIn, request: Request, ctx: Contexto = Depends(_ctx_admin)):
+    deptos = {d["clave"]: d["nombre"] for d in ddb.listar_departamentos(ctx.eid)}
+    nombre = deptos.get(ddb.normal(payload.depto))
+    if not nombre:
+        raise HTTPException(status_code=400, detail="Ese departamento no existe en la empresa.")
+    alfabeto = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    clave = "-".join("".join(secrets.choice(alfabeto) for _ in range(4)) for _ in range(4))
+    usuario = ddb.poner_clave_depto(ctx.eid, nombre, auth.hash_password(clave), ctx.u["id"])
+    _AUTH_CACHE.clear()
+    ddb.registrar(ctx.eid, ctx.u, "clave_depto", detalle=f"generó la clave de unidad de {nombre} ({usuario})", ip=_ip(request))
+    return {"depto": nombre, "usuario": usuario, "clave": clave}
+
+
+@router.delete("/api/docs/claves-depto/{kid}")
+def api_quitar_clave_depto(kid: int, request: Request, ctx: Contexto = Depends(_ctx_admin)):
+    k = ddb.quitar_clave_depto(ctx.eid, kid)
+    if not k:
+        raise HTTPException(status_code=404, detail="No encontrada.")
+    _AUTH_CACHE.clear()
+    ddb.registrar(ctx.eid, ctx.u, "clave_depto", detalle=f"quitó la clave de unidad de {k['depto']} ({k['usuario']})", ip=_ip(request))
+    return {"ok": True}
+
+
 # ================================================================ WebDAV (unidad de red de Windows)
 
 _AUTH_CACHE = {}
@@ -792,6 +977,25 @@ def _dav_usuario(request):
     except Exception:
         return None
     usuario = usuario.split("\\")[-1].strip()       # Windows a veces manda DOMINIO\usuario
+    if usuario.lower().startswith("sgc-"):
+        kd = ddb.clave_depto_por_usuario(usuario)
+        if kd:
+            if not auth.verificar_password(clave.strip().upper(), kd["clave_hash"]):
+                return None
+            nombre = f"Equipos de {kd['depto']}"
+            tu = {"id": None, "empresa_id": kd["empresa_id"], "rol": "depto", "username": kd["usuario"], "nombre": nombre,
+                  "nombre_completo": nombre, "departamento": kd["depto"], "es_depto": True}
+            with _AUTH_LOCK:
+                _AUTH_CACHE[llave] = (tu, ahora + 300)
+            if _CONECTADOS.get(kd["usuario"], 0) < ahora - 3600:
+                _CONECTADOS[kd["usuario"]] = ahora
+                try:
+                    ddb.clave_depto_usada(kd["id"])
+                    ddb.registrar(kd["empresa_id"], tu, "conectar_windows", origen="windows", detalle="clave del departamento",
+                                  ip=_ip(request))
+                except Exception:
+                    pass
+            return tu
     u = ddb.usuario_por_username(usuario)
     if not u:
         return None
@@ -801,8 +1005,8 @@ def _dav_usuario(request):
     tu = {"id": u["id"], "empresa_id": u["empresa_id"], "rol": u["rol"], "username": u["username"], "nombre": u["nombre_completo"]}
     with _AUTH_LOCK:
         _AUTH_CACHE[llave] = (tu, ahora + 300)
-    if _CONECTADOS.get(u["id"], 0) < ahora - 3600:
-        _CONECTADOS[u["id"]] = ahora
+    if _CONECTADOS.get(u["username"], 0) < ahora - 3600:
+        _CONECTADOS[u["username"]] = ahora
         try:
             ddb.clave_usada(u["id"])
             ddb.registrar(u["empresa_id"], {**tu, "nombre_completo": u["nombre_completo"]}, "conectar_windows", origen="windows",
@@ -912,7 +1116,7 @@ def _propfind(ctx, tipo, obj, profundidad):
             for c in ctx.hijas_visibles(cid):
                 partes.append(_resp_carpeta(_href(ctx, c["id"], coleccion=True), c["nombre"], c["creado_en"], c["creado_en"],
                                             solo_lectura=ctx.nivel(c["id"]) < 2))
-            if ctx.nivel(cid):
+            if ctx.nivel(cid) and ctx.puede_descargar(cid):      # lo de solo consulta no sale en Windows
                 for a in ddb.archivos_de(ctx.eid, cid, incluir_temporales=True):
                     partes.append(_resp_archivo(_href(ctx, cid, a["nombre"]), a, solo_lectura=ctx.nivel(cid) < 2))
     else:
@@ -984,6 +1188,8 @@ async def dav(request: Request, ruta: str = ""):
                 return Response(status_code=200, headers={"Content-Length": str(obj.get("tamano") or 0),
                                                           "Content-Type": obj.get("tipo") or "application/octet-stream",
                                                           "Last-Modified": _http_fecha(obj.get("version_en") or obj.get("actualizado_en"))})
+            if not ctx.puede_descargar(obj["carpeta_id"]):
+                return Response(status_code=403, content="Documento solo de consulta: ábrelo en la web o en la app.")
             if obj["temporal"]:
                 v = ddb.version(obj["id"])
                 return StreamingResponse(leer_contenido(v) if v else iter([b""]), media_type="application/octet-stream")
@@ -1059,7 +1265,7 @@ async def dav(request: Request, ruta: str = ""):
             nuevo = existente["temporal"]
             if existente["temporal"] and not temporal:
                 ddb.renombrar_archivo(existente["id"], existente["nombre"], temporal=False)
-        v = ddb.agregar_version(existente["id"], tam, tipo_mime, sha, key, datos, ctx.u["id"], "windows")
+        v = ddb.agregar_version(existente["id"], tam, tipo_mime, sha, key, datos, ctx.u["id"], "windows", nombre=_quien(ctx.u))
         if not temporal:
             ddb.registrar(ctx.eid, ctx.u, "subir" if nuevo else "nueva_version", carpeta_id=carpeta_id, archivo_id=existente["id"],
                           version=v["version"], ruta=_ruta_txt(ctx, carpeta_id, nombre), origen="windows", ip=ip)
@@ -1131,7 +1337,7 @@ def _mover_archivo(ctx, src, dtipo, dobj, sobrescribir, copiar, ip):
     """MOVE/COPY de un archivo. Cubre cómo guarda Office: renombra el original a un temporal, escribe el nuevo
     en otro temporal y lo renombra al nombre original. El resultado es UNA versión nueva del mismo documento."""
     src_temp = src["temporal"]
-    if ctx.nivel(src["carpeta_id"]) < 1:
+    if ctx.nivel(src["carpeta_id"]) < 1 or (copiar and not ctx.puede_descargar(src["carpeta_id"])):
         return Response(status_code=403)
     if dtipo == "carpeta" or dtipo == "raiz":
         return Response(status_code=409)
@@ -1149,7 +1355,7 @@ def _mover_archivo(ctx, src, dtipo, dobj, sobrescribir, copiar, ip):
                 return Response(status_code=204)
             if not src_temp and not copiar and not ctx.admin:
                 return Response(status_code=403)
-            v = ddb.copiar_version(src["id"], dst["id"], ctx.u["id"], "windows")
+            v = ddb.copiar_version(src["id"], dst["id"], ctx.u["id"], "windows", nombre=_quien(ctx.u))
             if not v:
                 return Response(status_code=409)
             ddb.registrar(ctx.eid, ctx.u, "nueva_version", carpeta_id=dst["carpeta_id"], archivo_id=dst["id"], version=v["version"],
@@ -1174,7 +1380,7 @@ def _mover_archivo(ctx, src, dtipo, dobj, sobrescribir, copiar, ip):
     if copiar or (not src_temp and dst_temp):
         # Copia (o el respaldo temporal que hace Office del original): el original se queda como está.
         nuevo = ddb.crear_archivo(ctx.eid, padre, nombre, ctx.u["id"], temporal=dst_temp)
-        v = ddb.copiar_version(src["id"], nuevo["id"], ctx.u["id"], "windows")
+        v = ddb.copiar_version(src["id"], nuevo["id"], ctx.u["id"], "windows", nombre=_quien(ctx.u))
         if not dst_temp:
             ddb.registrar(ctx.eid, ctx.u, "copiar", carpeta_id=padre, archivo_id=nuevo["id"], version=v and v["version"],
                           ruta=_ruta_txt(ctx, padre, nombre), detalle="de " + _ruta_txt(ctx, src["carpeta_id"], src["nombre"]),

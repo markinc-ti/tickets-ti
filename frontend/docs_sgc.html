@@ -55,6 +55,10 @@
   ol li { margin: 6px 0; }
   .vacio { color: var(--gris); padding: 18px 4px; }
   .fila { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .visor-cab { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 10px; }
+  .visor { max-height: 78vh; overflow: auto; background: #e9ebef; padding: 12px; border-radius: 10px; user-select: none; -webkit-user-select: none; }
+  .visor-pag { background: #fff; margin: 0 auto 12px; max-width: 900px; min-height: 120px; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+  .visor-pag img { width: 100%; display: block; pointer-events: none; }
   .pestanas { display: none; gap: 10px; padding: 12px 20px 0; border-bottom: 2px solid var(--linea); background: #fff; flex-wrap: wrap; }
   .pestanas button { border: 1px solid var(--linea); border-bottom: 0; border-radius: 12px 12px 0 0; padding: 10px 22px; font-size: 15px; font-weight: 700;
     background: #f2f4f8; color: var(--gris); margin-bottom: -2px; }
@@ -186,18 +190,17 @@ function pintarCarpeta() {
   const subs = c.subcarpetas.map(s => `<tr class="carp"><td onclick="abrirCarpeta(${s.id})">📁 <b>${esc(s.nombre)}</b></td><td colspan="3">${etiquetaNivel(s.nivel)}</td>
     <td style="text-align:right">${admin() ? `<button class="mini" onclick="editarCarpeta(${s.id}, '${esc(s.nombre).replace(/'/g, '&#39;')}')">Renombrar o mover</button>` : ''}</td></tr>`).join('');
   const arch = c.archivos.map(a => {
-    const verOk = /\.(pdf|png|jpe?g|gif|txt)$/i.test(a.nombre);
-    return `<tr><td>${icono(a.nombre)} ${esc(a.nombre)}</td><td>v${a.version || 1}</td><td>${tam(a.tamano)}</td>
+    return `<tr><td>${icono(a.nombre)} ${esc(a.nombre)}${a.descarga === false ? ' <span class="nivel p" title="Solo se ve en el visor, no se descarga">Solo consulta</span>' : ''}</td><td>v${a.version || 1}</td><td>${tam(a.tamano)}</td>
       <td><span class="muted">${fechaHora(a.actualizado_en)}${a.actualizado_por ? ' · ' + esc(a.actualizado_por) : ''}</span></td>
       <td style="text-align:right; white-space:nowrap">
-        ${verOk ? `<button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido?ver=1', '', true)">Ver</button>` : ''}
-        <button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido', ${JSON.stringify(a.nombre).replace(/"/g, '&quot;')})">Descargar</button>
+        ${botonesDoc(a)}
         ${puedeEscribir ? `<button class="mini" onclick="pedirVersion(${a.id})" title="Sube el documento corregido; la versión anterior se guarda">Subir versión</button>` : ''}
         ${admin() ? `<button class="mini" onclick="verVersiones(${a.id})">Historial</button>
           <button class="mini" onclick="editarArchivo(${a.id})">Renombrar o mover</button>
           <button class="mini peligro" onclick="borrarArchivo(${a.id})">Papelera</button>` : ''}</td></tr>`;
   }).join('');
-  const perm = admin() ? `<div class="muted" style="margin-top:4px">Acceso: ${(c.permisos || []).length ? c.permisos.map(p => esc(p.tipo === 'depto' ? p.depto : p.usuario_nombre) + (p.nivel === 'escribir' ? ' (escritura)' : ' (lectura)')).join(' · ') : 'solo administradores'}${(c.heredados || []).length ? ' · más lo que hereda de arriba' : ''}</div>` : '';
+  const perm = admin() ? `<div class="muted" style="margin-top:4px">Acceso: ${(c.permisos || []).length ? c.permisos.map(p => esc(p.tipo === 'depto' ? p.depto : p.usuario_nombre) + (p.nivel === 'escribir' ? ' (escritura' : ' (lectura') + (p.descarga === false ? ', sin descarga)' : ')')).join(' · ') : 'solo administradores'}${(c.heredados || []).length ? ' · más lo que hereda de arriba' : ''}</div>`
+    : c.descarga === false ? `<div class="muted" style="margin-top:4px">👁 En esta carpeta solo consultas: los documentos se ven en el visor y no se pueden descargar.</div>` : '';
   $('contenido').innerHTML = `<div class="camino">${camino}</div>
     <div class="fila" style="justify-content:space-between"><h2>📁 ${esc(c.nombre)}</h2>${etiquetaNivel(c.nivel)}</div>
     ${c.descripcion ? `<div class="muted">${esc(c.descripcion)}</div>` : ''}${perm}
@@ -247,6 +250,36 @@ async function subirVersion(f) {
 }
 
 let _busq = null;
+// Ver / Descargar según el permiso: quien solo consulta abre el visor (páginas con marca de agua) y no ve "Descargar".
+function botonesDoc(a) {
+  const nom = JSON.stringify(a.nombre).replace(/"/g, '&quot;');
+  if (a.descarga === false) {
+    return a.vista ? `<button class="mini" onclick="verDocumento(${a.id})">👁 Ver</button>`
+      : `<span class="muted" title="Word, Excel y otros no se pueden mostrar sin descargarlos. Para consulta, súbanlo en PDF.">Solo consulta · pídelo en PDF</span>`;
+  }
+  return `${a.vista ? `<button class="mini" onclick="verDocumento(${a.id})">Ver</button>` : ''}
+    <button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido', ${nom})">Descargar</button>`;
+}
+
+// Visor: páginas como imágenes con marca de agua de quien consulta. El original no sale del servidor.
+async function verDocumento(id) {
+  let v; try { v = await api(`/api/docs/archivos/${id}/vista`); } catch (e) { return toast(e.message); }
+  modal(`<div class="visor-cab"><h2 style="margin:0">👁 ${esc(v.nombre)}</h2><span class="muted">versión ${v.version} · ${v.paginas} ${v.paginas === 1 ? 'página' : 'páginas'}${v.descarga ? '' : ' · solo consulta'}</span>
+      <button onclick="cerrar()" style="margin-left:auto">Cerrar</button></div>
+    <div id="visorPaginas" class="visor" oncontextmenu="return false" ondragstart="return false">
+      ${Array.from({ length: v.paginas }, (_, i) => `<div class="visor-pag" id="vp${i + 1}"><span class="muted">Página ${i + 1}…</span></div>`).join('')}</div>`, true);
+  for (let i = 1; i <= v.paginas; i++) {
+    if (!$('visorPaginas')) return;          // cerraron el visor
+    try {
+      const r = await fetch(`/api/docs/archivos/${id}/vista/${i}`, { headers: { 'Authorization': 'Bearer ' + SES.token } });
+      if (!r.ok) throw new Error();
+      const url = URL.createObjectURL(await r.blob());
+      const caja = $('vp' + i); if (!caja) return;
+      caja.innerHTML = `<img src="${url}" alt="Página ${i}" draggable="false">`;
+    } catch (e) { const caja = $('vp' + i); if (caja) caja.innerHTML = `<span class="muted">No se pudo cargar la página ${i}.</span>`; }
+  }
+}
+
 function buscar() {
   clearTimeout(_busq);
   _busq = setTimeout(async () => {
@@ -256,7 +289,7 @@ function buscar() {
     $('contenido').innerHTML = `<h2>Resultados para “${esc(q)}”</h2><table><thead><tr><th>Documento</th><th>Versión</th><th>Actualizado</th><th></th></tr></thead><tbody>
       ${r.archivos.map(a => `<tr><td>${icono(a.nombre)} ${esc(a.nombre)}<div class="muted">${esc(a.ruta)}</div></td><td>v${a.version}</td><td class="muted">${fechaHora(a.actualizado_en)}</td>
         <td style="text-align:right"><button class="mini" onclick="abrirCarpeta(${a.carpeta_id})">Abrir carpeta</button>
-        <button class="mini" onclick="bajar('/api/docs/archivos/${a.id}/contenido', ${JSON.stringify(a.nombre).replace(/"/g, '&quot;')})">Descargar</button></td></tr>`).join('') || '<tr><td colspan="4" class="vacio">Nada encontrado.</td></tr>'}</tbody></table>`;
+        ${botonesDoc(a)}</td></tr>`).join('') || '<tr><td colspan="4" class="vacio">Nada encontrado.</td></tr>'}</tbody></table>`;
   }, 300);
 }
 
@@ -303,11 +336,12 @@ async function catalogos() { if (!S.cat) S.cat = await api('/api/docs/catalogos'
 async function editarPermisos() {
   const cat = await catalogos(), c = S.carpeta;
   S.permEdit = (c.permisos || []).map(p => ({ ...p }));
-  const her = (c.heredados || []).map(h => `<li>${esc(h.tipo === 'depto' ? h.depto : h.usuario_nombre)} — ${h.nivel === 'escribir' ? 'escritura' : 'lectura'} <span class="muted">(de “${esc(h.desde)}”)</span></li>`).join('');
+  const her = (c.heredados || []).map(h => `<li>${esc(h.tipo === 'depto' ? h.depto : h.usuario_nombre)} — ${h.nivel === 'escribir' ? 'escritura' : 'lectura'}${h.descarga === false ? ', sin descarga' : ''} <span class="muted">(de “${esc(h.desde)}”)</span></li>`).join('');
   modal(`<h2>🔐 Permisos de “${esc(c.nombre)}”</h2>
-    <p class="muted">El permiso vale para esta carpeta y todo lo que tiene adentro. <b>Lectura</b>: ver y descargar. <b>Escritura</b>: además subir documentos y versiones nuevas. Renombrar, mover y borrar es solo para administradores.</p>
+    <p class="muted">El permiso vale para esta carpeta y todo lo que tiene adentro. <b>Lectura</b>: ver y descargar. <b>Escritura</b>: además subir documentos y versiones nuevas. Renombrar, mover y borrar es solo para administradores.
+      Quita <b>“Puede descargar”</b> para que solo consulte: ve los PDF e imágenes en un visor con marca de agua con su nombre, no los puede bajar, y en Windows (Z:) no le aparecen. Word y Excel no se pueden mostrar sin descargarlos: para consulta, súbanlos en PDF.</p>
     ${her ? `<div class="muted"><b>Ya tiene por herencia:</b><ul style="margin:4px 0">${her}</ul></div>` : ''}
-    <table><thead><tr><th>Quién</th><th>Permiso</th><th></th></tr></thead><tbody id="permFilas"></tbody></table>
+    <table><thead><tr><th>Quién</th><th>Permiso</th><th style="text-align:center">Puede descargar</th><th></th></tr></thead><tbody id="permFilas"></tbody></table>
     <div class="fila" style="margin-top:8px">
       <select id="pDepto"><option value="">+ Departamento…</option>${cat.departamentos.map(d => `<option>${esc(d.nombre)}</option>`).join('')}</select>
       <select id="pUsuario"><option value="">+ Persona…</option>${cat.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre_completo)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
@@ -320,16 +354,17 @@ function pintarPermisos() {
   const cat = S.cat;
   $('permFilas').innerHTML = S.permEdit.map((p, i) => `<tr><td>${p.tipo === 'depto' ? '🏢 ' + esc(p.depto) : '👤 ' + esc(p.usuario_nombre || (cat.usuarios.find(u => u.id === p.usuario_id) || {}).nombre_completo)}</td>
     <td><select onchange="S.permEdit[${i}].nivel=this.value"><option value="leer" ${p.nivel === 'leer' ? 'selected' : ''}>Solo lectura</option><option value="escribir" ${p.nivel === 'escribir' ? 'selected' : ''}>Escritura</option></select></td>
-    <td><button class="mini peligro" onclick="S.permEdit.splice(${i},1); pintarPermisos()">Quitar</button></td></tr>`).join('') || '<tr><td colspan="3" class="muted">Sin permisos propios: solo la ven los administradores (y lo heredado).</td></tr>';
+    <td style="text-align:center"><input type="checkbox" ${p.descarga === false ? '' : 'checked'} onchange="S.permEdit[${i}].descarga=this.checked" title="Sin palomita: solo consulta en el visor"></td>
+    <td><button class="mini peligro" onclick="S.permEdit.splice(${i},1); pintarPermisos()">Quitar</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Sin permisos propios: solo la ven los administradores (y lo heredado).</td></tr>';
 }
 function agregarPermiso() {
   const d = $('pDepto').value, u = $('pUsuario').value;
-  if (d) S.permEdit.push({ tipo: 'depto', depto: d, nivel: 'leer' });
-  if (u) { const x = S.cat.usuarios.find(z => z.id === +u); S.permEdit.push({ tipo: 'usuario', usuario_id: +u, usuario_nombre: x.nombre_completo, nivel: 'leer' }); }
+  if (d) S.permEdit.push({ tipo: 'depto', depto: d, nivel: 'leer', descarga: true });
+  if (u) { const x = S.cat.usuarios.find(z => z.id === +u); S.permEdit.push({ tipo: 'usuario', usuario_id: +u, usuario_nombre: x.nombre_completo, nivel: 'leer', descarga: true }); }
   $('pDepto').value = ''; $('pUsuario').value = ''; pintarPermisos();
 }
 async function guardarPermisos() {
-  try { await api(`/api/docs/carpetas/${S.carpeta.id}/permisos`, { method: 'PUT', body: JSON.stringify({ permisos: S.permEdit.map(p => ({ tipo: p.tipo, depto: p.depto, usuario_id: p.usuario_id, nivel: p.nivel })) }) });
+  try { await api(`/api/docs/carpetas/${S.carpeta.id}/permisos`, { method: 'PUT', body: JSON.stringify({ permisos: S.permEdit.map(p => ({ tipo: p.tipo, depto: p.depto, usuario_id: p.usuario_id, nivel: p.nivel, descarga: p.descarga !== false })) }) });
     cerrar(); toast('Permisos guardados'); abrirCarpeta(S.carpeta.id); }
   catch (e) { $('pErr').textContent = e.message; }
 }
@@ -447,17 +482,63 @@ function verWindows(claveNueva) {
       <li>Marca <b>Conectar con otras credenciales</b> → Usuario: <code>${esc(u)}</code> · Contraseña: tu clave de unidad · marca <b>Recordar</b>.</li></ol>
     <p class="muted">O en una ventana de comandos:</p><span class="cmd">${esc(bat)}</span>
     <p class="muted" style="margin-top:10px">Ves solo las carpetas que te asignaron. Puedes abrir, copiar a tu PC y, si tienes escritura, guardar o arrastrar documentos: cada vez que guardas se crea una versión nueva y queda en la bitácora. Archivos de hasta 50 MB desde Windows (para más grandes, súbelos aquí en la web). Si no se conecta, revisa que el servicio <b>Cliente web (WebClient)</b> de Windows esté encendido.</p>
+    ${admin() ? `<div class="panel" style="margin-top:14px;background:#f7f8fb"><b>🏢 Claves por departamento</b>
+      <p class="muted" style="margin:4px 0 8px">Como administrador puedes generar una clave para todo un departamento, para que Sistemas la deje instalada en los equipos del área.</p>
+      <button class="pri" onclick="verClavesDepto()">Administrar claves por departamento</button></div>` : ''}
     <div class="fila" style="margin-top:10px"><button onclick="cerrar()">Cerrar</button>${m.clave && !claveNueva ? '<button class="peligro" onclick="quitarClave()">Quitar mi clave</button>' : ''}</div>`);
+}
+
+// ---------- Claves de unidad por departamento (las genera un administrador, Sistemas las instala) ----------
+async function verClavesDepto(nueva) {
+  let d; try { d = await api('/api/docs/claves-depto'); } catch (e) { return toast(e.message); }
+  S._deptoNueva = nueva || null;
+  const conClave = new Set(d.claves.map(k => k.depto.toLowerCase()));
+  const caja = nueva ? `<div class="panel" style="background:#fffaf0;border-color:#f1d58a;margin:10px 0">
+      <p style="margin:0 0 6px">Clave de <b>${esc(nueva.depto)}</b> (cópiala ahora, <b>no se vuelve a mostrar</b>):</p>
+      <div class="fila"><div class="clave">${esc(nueva.clave)}</div><button class="mini" onclick="navigator.clipboard.writeText('${esc(nueva.clave)}'); toast('Copiada')">Copiar</button></div>
+      <p class="muted" style="margin:8px 0 4px">Usuario de Windows: <code>${esc(nueva.usuario)}</code> · Carpeta: <code>${esc(S.meta.dav_url)}</code></p>
+      <div class="fila"><button class="pri" onclick="descargarBatDepto()">⬇️ Descargar “Conectar Documentos SGC - ${esc(nueva.depto)}.bat”</button></div>
+      <p class="muted" style="margin:8px 0 0">Para Sistemas: copia el .bat a cada equipo del área y ábrelo con doble clic (una sola vez). Aparece la unidad <b>Z:</b> y se queda conectada aunque reinicien.</p></div>` : '';
+  modal(`<h2>🏢 Claves de unidad por departamento</h2>
+    <p class="muted">Cada departamento tiene una clave para sus equipos. En Windows ven <b>exactamente lo que tiene permitido ese departamento</b> (lectura o escritura).
+      En la bitácora aparece como <b>“Equipos de …”</b> con la IP del equipo. Si generas otra clave, la anterior deja de servir en todos los equipos del área.</p>
+    ${caja}
+    <table><thead><tr><th>Departamento</th><th>Usuario de Windows</th><th>Generada</th><th>Último uso</th><th></th></tr></thead><tbody>
+      ${d.claves.map(k => `<tr><td><b>${esc(k.depto)}</b></td><td><code>${esc(k.usuario)}</code></td>
+        <td class="muted">${fechaHora(k.creada_en)}${k.creada_por_nombre ? ' · ' + esc(k.creada_por_nombre) : ''}</td>
+        <td class="muted">${k.ultimo_uso ? fechaHora(k.ultimo_uso) : 'Todavía no se conecta'}</td>
+        <td style="white-space:nowrap"><button class="mini" onclick="generarClaveDepto('${esc(k.depto).replace(/'/g, "\\'")}', true)">Generar otra</button>
+          <button class="mini peligro" onclick="quitarClaveDepto(${k.id}, '${esc(k.depto).replace(/'/g, "\\'")}')">Quitar</button></td></tr>`).join('')
+        || '<tr><td colspan="5" class="muted">Todavía no hay claves de departamento.</td></tr>'}
+    </tbody></table>
+    <div class="fila" style="margin-top:12px"><select id="cdDepto"><option value="">Departamento…</option>
+      ${d.departamentos.filter(x => !conClave.has(x.nombre.toLowerCase())).map(x => `<option>${esc(x.nombre)}</option>`).join('')}</select>
+      <button class="pri" onclick="$('cdDepto').value ? generarClaveDepto($('cdDepto').value) : toast('Elige un departamento')">Generar clave</button></div>
+    <div class="fila" style="margin-top:12px"><button onclick="verWindows()">← Regresar</button><button onclick="cerrar()">Cerrar</button></div>`, true);
+}
+async function generarClaveDepto(depto, otra) {
+  if (otra && !confirm(`La clave actual de ${depto} deja de servir en todos sus equipos y Sistemas tendrá que volver a conectarlos. ¿Seguir?`)) return;
+  try { const r = await api('/api/docs/claves-depto', { method: 'POST', body: JSON.stringify({ depto }) }); verClavesDepto(r); }
+  catch (e) { toast(e.message); }
+}
+async function quitarClaveDepto(id, depto) {
+  if (!confirm(`Los equipos de ${depto} pierden la unidad Z:. ¿Seguir?`)) return;
+  try { await api('/api/docs/claves-depto/' + id, { method: 'DELETE' }); verClavesDepto(); } catch (e) { toast(e.message); }
+}
+function descargarBatDepto() {
+  const n = S._deptoNueva; if (!n) return;
+  bajarBat(n.usuario, n.clave, `Conectar Documentos SGC - ${n.depto}.bat`, n.depto);
 }
 async function generarClave() {
   if (S.meta.clave && !confirm('La clave anterior deja de servir y la unidad Z: te va a volver a pedir contraseña. ¿Seguir?')) return;
   const r = await api('/api/docs/clave', { method: 'POST' });
   S.meta = await api('/api/docs/meta'); S._clave = r.clave; verWindows(r.clave);
 }
-function descargarBat() {
-  const m = S.meta, u = m.usuario.username || '';
-  const txt = `@echo off\r\nchcp 65001 >nul\r\necho Conectando Documentos SGC como unidad Z: ...\r\nsc config WebClient start= auto >nul 2>&1\r\nnet start WebClient >nul 2>&1\r\nnet use Z: /delete /y >nul 2>&1\r\nnet use Z: "${m.dav_url}" /user:${u} ${S._clave} /persistent:yes\r\nif %errorlevel%==0 (start "" Z:\\ & echo Listo.) else (echo No se pudo conectar. Revisa tu clave o tu internet.)\r\npause\r\n`;
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/octet-stream' })); a.download = 'Conectar Documentos SGC.bat'; a.click();
+function descargarBat() { bajarBat(S.meta.usuario.username || '', S._clave, 'Conectar Documentos SGC.bat'); }
+function bajarBat(u, clave, archivo, depto) {
+  const m = S.meta;
+  const txt = `@echo off\r\nchcp 65001 >nul\r\necho Conectando Documentos SGC${depto ? ' (' + depto + ')' : ''} como unidad Z: ...\r\nsc config WebClient start= auto >nul 2>&1\r\nnet start WebClient >nul 2>&1\r\nnet use Z: /delete /y >nul 2>&1\r\nnet use Z: "${m.dav_url}" /user:${u} ${clave} /persistent:yes\r\nif %errorlevel%==0 (start "" Z:\\ & echo Listo.) else (echo No se pudo conectar. Revisa la clave o el internet.)\r\npause\r\n`;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'application/octet-stream' })); a.download = archivo; a.click();
 }
 async function quitarClave() {
   if (!confirm('Tu unidad Z: deja de funcionar. ¿Seguir?')) return;

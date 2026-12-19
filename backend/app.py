@@ -2516,6 +2516,60 @@ def api_dashboard_valor_inventario(valores_clasif: Optional[str] = None, usuario
     return resultado
 
 
+# ---- Costo del inventario por periodo (SALDOS_IN acumulado, sin anticipos ni servicios) ----
+import microsip_inventario_hist
+
+
+def _inv_periodo(usuario, desde, hasta, agrupar, almacenes, valores_clasif):
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", desde or "") or not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", hasta or ""):
+        raise HTTPException(status_code=400, detail="Periodo inválido (AAAA-MM).")
+    if desde > hasta:
+        raise HTTPException(status_code=400, detail="El mes inicial es después del final.")
+    try:
+        alms = [int(x) for x in (almacenes or "").split(",") if x.strip()] or None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Almacenes inválidos.")
+    config = _config_microsip_o_error(usuario)
+    try:
+        con = microsip._conectar(config)
+        try:
+            cur = con.cursor()
+            permitidos = microsip._articulos_con_clasificador(cur, _parsear_valores_clasif(valores_clasif))
+            capas = None
+            try:
+                filtro = f" AND ALMACEN_ID IN ({','.join(str(a) for a in alms)})" if alms else ""
+                cur.execute("SELECT SUM(CAST(VALOR_TOTAL AS DOUBLE PRECISION)) FROM CAPAS_COSTOS WHERE CAPA_AGOTADA = 'N'" + filtro)
+                capas = round(float(cur.fetchone()[0] or 0), 2) if permitidos is None else None
+            except Exception:
+                capas = None
+            return microsip_inventario_hist.historial(cur, desde, hasta, agrupar, alms, permitidos, capas)
+        finally:
+            con.close()
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error consultando Microsip (inventario por periodo): {e}")
+
+
+@app.get("/api/dashboard/inventario-periodo")
+def api_dashboard_inventario_periodo(desde: str, hasta: str, agrupar: str = "mes", almacenes: Optional[str] = None,
+                                     valores_clasif: Optional[str] = None, usuario: dict = Depends(requiere_dashboard)):
+    """Valor del inventario a costo al cierre de cada mes/trimestre/año (desde/hasta AAAA-MM), por almacén y total,
+    con entradas y salidas a costo, los artículos que más subieron o bajaron y lo que no se tomó en cuenta
+    (anticipos, no almacenables y servicios como paquetería o reparación)."""
+    return _inv_periodo(usuario, desde, hasta, agrupar, almacenes, valores_clasif)
+
+
+@app.get("/api/dashboard/inventario-periodo/excel")
+def api_dashboard_inventario_periodo_excel(desde: str, hasta: str, agrupar: str = "mes", almacenes: Optional[str] = None,
+                                           valores_clasif: Optional[str] = None, usuario: dict = Depends(requiere_dashboard)):
+    r = _inv_periodo(usuario, desde, hasta, agrupar, almacenes, valores_clasif)
+    empresa = (db.obtener_empresa(usuario["empresa_id"]) or {}).get("nombre", "")
+    return Response(content=microsip_inventario_hist.excel(r, empresa),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="costo_inventario_{desde}_a_{hasta}.xlsx"'})
+
+
 @app.get("/api/dashboard/sin-movimiento")
 def api_dashboard_sin_movimiento(fecha_inicio: Optional[str] = None, fecha_fin: Optional[str] = None,
                                   filtro_stock: str = "con_stock", valores_clasif: Optional[str] = None,
@@ -4926,7 +4980,8 @@ def _sgc_logo(empresa_id):
 
 @app.get("/api/sgc/catalogo")
 def api_sgc_catalogo(usuario: dict = Depends(requiere_ver_proyectos)):
-    return {**sgc.catalogo(usuario["empresa_id"]), "gestor": _es_gestor_sgc(usuario)}
+    g = _es_gestor_sgc(usuario)
+    return {**sgc.catalogo(usuario["empresa_id"]), "gestor": g, "por_importar": sgc.pendientes_importar(usuario["empresa_id"]) if g else 0}
 
 
 @app.get("/api/sgc/logo")
@@ -5026,6 +5081,22 @@ def api_sgc_importar(usuario: dict = Depends(requiere_gestor_sgc)):
     return sgc.importar(usuario["empresa_id"], usuario["id"])
 
 
+@app.post("/api/sgc/importar-respaldo")
+async def api_sgc_importar_respaldo(request: Request, actualizar: bool = False, usuario: dict = Depends(requiere_gestor_sgc)):
+    """Respaldo JSON de la página del calendario de Mejora Continua (eventos, personal…). No duplica: usa el id de cada actividad."""
+    cuerpo = await request.body()
+    if len(cuerpo) > 150 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="El respaldo pasa de 150 MB")
+    try:
+        respaldo = json.loads(cuerpo.decode("utf-8-sig"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="El archivo no es un JSON válido")
+    try:
+        return sgc.importar_respaldo(usuario["empresa_id"], usuario["id"], respaldo, actualizar)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @app.post("/api/sgc/acuerdos/{tarea_id}/cerrar")
 def api_sgc_cerrar_acuerdo(tarea_id: int, usuario: dict = Depends(requiere_gestor_sgc)):
     if not sgc.cerrar_acuerdo(usuario["empresa_id"], tarea_id):
@@ -5034,7 +5105,7 @@ def api_sgc_cerrar_acuerdo(tarea_id: int, usuario: dict = Depends(requiere_gesto
 
 
 class SgcEvidenciaIn(BaseModel):
-    clave: Literal["lista", "minuta", "pres", "otros"]
+    clave: Literal["lista", "minuta", "pres", "aviso", "otros"]
     nombre: Optional[str] = Field(default=None, max_length=160)
     archivo_base64: Optional[str] = None
     tipo: Optional[str] = None
@@ -5043,7 +5114,9 @@ class SgcEvidenciaIn(BaseModel):
 
 @app.post("/api/sgc/actividades/{actividad_id}/evidencias")
 def api_sgc_evidencia(actividad_id: int, payload: SgcEvidenciaIn, usuario: dict = Depends(requiere_gestor_sgc)):
-    _sgc_actividad_o_404(usuario, actividad_id)
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    if a.get("cerrada") and payload.clave != "otros" and any(v["clave"] == payload.clave for v in a.get("evidencias") or []):
+        raise HTTPException(status_code=400, detail="La actividad ya está cerrada: esa evidencia ya no se reemplaza")
     try:
         sgc.agregar_evidencia(actividad_id, usuario["id"], payload.clave, payload.nombre, payload.archivo_base64, payload.tipo, payload.link)
     except ValueError as e:
@@ -5053,7 +5126,9 @@ def api_sgc_evidencia(actividad_id: int, payload: SgcEvidenciaIn, usuario: dict 
 
 @app.delete("/api/sgc/actividades/{actividad_id}/evidencias/{evidencia_id}")
 def api_sgc_quitar_evidencia(actividad_id: int, evidencia_id: int, usuario: dict = Depends(requiere_gestor_sgc)):
-    _sgc_actividad_o_404(usuario, actividad_id)
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    if a.get("cerrada"):
+        raise HTTPException(status_code=400, detail="La actividad ya está cerrada: sus evidencias ya no se quitan")
     sgc.quitar_evidencia(actividad_id, evidencia_id)
     return sgc.obtener(usuario["empresa_id"], actividad_id)
 
@@ -5122,6 +5197,28 @@ def api_sgc_minuta_ia(actividad_id: int, payload: SgcMinutaIaIn, usuario: dict =
         return sgc.minuta_ia(usuario["empresa_id"], a, payload.desarrollo)
     except RuntimeError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/sgc/actividades/{actividad_id}/evidencias.zip")
+def api_sgc_zip(actividad_id: int, usuario: dict = Depends(requiere_ver_proyectos)):
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    contenido, n = sgc.zip_evidencias(actividad_id)
+    if not n:
+        raise HTTPException(status_code=404, detail="Esta actividad no tiene archivos (solo enlaces o nada)")
+    limpio = re.sub(r"[^A-Za-z0-9]+", "_", unicodedata.normalize("NFD", a["titulo"]).encode("ascii", "ignore").decode())[:50].strip("_")
+    return Response(content=contenido, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="Evidencias_{a.get("fecha") or "sin_fecha"}_{limpio}.zip"'})
+
+
+@app.get("/api/sgc/actividades/{actividad_id}/{formato}.pdf")
+def api_sgc_pdf(actividad_id: int, formato: Literal["lista", "minuta"], usuario: dict = Depends(requiere_ver_proyectos)):
+    a = _sgc_actividad_o_404(usuario, actividad_id)
+    logo = _sgc_logo(usuario["empresa_id"])
+    contenido = sgc.pdf_lista(usuario["empresa_id"], a, logo) if formato == "lista" else sgc.pdf_minuta(usuario["empresa_id"], a, logo)
+    pref = "MARK-EO-FOR-03_Lista_de_asistencia" if formato == "lista" else "MARK-EO-FOR-02_Minuta"
+    limpio = re.sub(r"[^A-Za-z0-9]+", "_", unicodedata.normalize("NFD", a["titulo"]).encode("ascii", "ignore").decode())[:50].strip("_")
+    return Response(content=contenido, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{pref}_{a.get("fecha") or "sin_fecha"}_{limpio}.pdf"'})
 
 
 @app.get("/api/sgc/actividades/{actividad_id}/{formato}.docx")
@@ -21163,6 +21260,50 @@ def api_soporte_lista(estado: Optional[str] = None, q: Optional[str] = None, des
             "causas": db.causas_soporte(usuario["empresa_id"]), "tipos_paqueteria": TIPOS_PAQUETERIA_SOPORTE,
             "paqueterias": PAQUETERIAS_SOPORTE, "sugerencias": db.sugerencias_soporte(usuario["empresa_id"]),
             "listas": db.listar_catalogos_soporte(usuario["empresa_id"]), "veredictos": VEREDICTOS_SOPORTE, "marcas": MARCAS_SOPORTE}
+
+
+# ---- Soporte: reportes fijos (un clic, como los reportes de Microsip). Van antes de /api/soporte/{reporte_id}. ----
+import soporte_reportes_fijos as sop_rep
+
+
+@app.get("/api/soporte/reportes-fijos")
+def api_soporte_reportes_fijos(usuario: dict = Depends(requiere_acceso_soporte)):
+    """Catálogo de reportes (los de costos solo para Administración), los que más usa esta persona y las opciones de los filtros."""
+    return {"catalogo": sop_rep.catalogo(usuario), "mas_usados": [x for x in sop_rep.mas_usados(usuario["empresa_id"], usuario["id"])
+                                                                   if sop_rep.puede_costos(usuario) or not sop_rep.REPORTES[x["id"]]["costos"]],
+            "opciones": sop_rep.opciones(usuario["empresa_id"]), "ve_costos": sop_rep.puede_costos(usuario)}
+
+
+@app.get("/api/soporte/reportes-fijos/{rid}")
+def api_soporte_reporte_fijo(rid: str, desde: Optional[str] = None, hasta: Optional[str] = None, tipo: Optional[str] = None,
+                             modelo: Optional[str] = None, deposito: Optional[str] = None, estado_mx: Optional[str] = None,
+                             serie: Optional[str] = None, formato: str = "json", usuario: dict = Depends(requiere_acceso_soporte)):
+    rep = sop_rep.REPORTES.get(rid)
+    if not rep:
+        raise HTTPException(status_code=404, detail="Reporte no encontrado")
+    if rep["costos"] and not sop_rep.puede_costos(usuario):
+        raise HTTPException(status_code=403, detail="Este reporte trae costos: solo lo ve Administración.")
+    for v in (desde, hasta):
+        if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise HTTPException(status_code=400, detail="Fechas inválidas (AAAA-MM-DD).")
+    filtros = {"desde": desde, "hasta": hasta, "tipo": tipo, "modelo": (modelo or "").strip() or None, "deposito": (deposito or "").strip() or None,
+               "estado_mx": (estado_mx or "").strip() or None, "serie": (serie or "").strip() or None}
+    r = sop_rep.generar(usuario["empresa_id"], rid, filtros, usuario)
+    if formato == "json":
+        try:
+            sop_rep.registrar_uso(usuario["empresa_id"], usuario["id"], rid)
+        except Exception:
+            pass
+        return r
+    empresa = db.obtener_empresa(usuario["empresa_id"]) or {}
+    nombre = re.sub(r"[^A-Za-z0-9]+", "_", sop_rep.REPORTES[rid]["titulo"]).strip("_")
+    if formato == "pdf":
+        return Response(content=sop_rep.pdf(r, empresa), media_type="application/pdf",
+                        headers={"Content-Disposition": f'attachment; filename="{nombre}.pdf"'})
+    if formato == "xlsx":
+        return Response(content=sop_rep.excel(r, empresa), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{nombre}.xlsx"'})
+    raise HTTPException(status_code=400, detail="Formato inválido")
 
 
 @app.get("/api/soporte/analisis")

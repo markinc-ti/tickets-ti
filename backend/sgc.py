@@ -93,7 +93,7 @@ CATALOGO_MARK = {
     "titulo": "Calendario de difusiones, capacitaciones y reuniones del SGC",
     "norma": "ISO 9001:2026 · 7.2 Competencia · 7.3 Toma de conciencia · 7.4 Comunicación · 7.5 Información documentada · 9.3 Revisión por la dirección",
     "correo": "mejora_continua@markinc.com.mx",
-    "tipos": {"dif": "Difusión", "cap": "Capacitación", "reu": "Reunión"},
+    "tipos": {"dif": "Difusión", "cap": "Capacitación", "reu": "Reunión", "avi": "Aviso o comunicado"},
     "estatus": ["Programada", "Realizada", "Reprogramada", "Cancelada"],
     # Grupos que se pueden elegir en "Dirigido a" además de los departamentos.
     "grupos": {"Todo el CEDIS": ["Almacén", "Compras", "Logística", "Reportes y Garantías"],
@@ -101,17 +101,61 @@ CATALOGO_MARK = {
                "Toda la organización": []},
     # Áreas que se siguen en "Avance de temas por área".
     "areas_avance": ["Almacén", "Compras", "Logística"],
-    "firman": ["Levy Iván Arredondo Macías", "María Luisa Lima Diego", "Marcelino Cuaya Flores"],
+    "firman": ["Levy Iván Arredondo Macías", "María Luisa Lima Diego", "Marcelino Cuaya Flores", "Melissa Cuaya"],
+    # Captura rápida (como la página de Mejora Continua, dic 2026)
+    "lugares": ["Sala de Juntas Corporativo", "Sala de Juntas Centro de Distribución", "Sala de Conferencias"],
+    "fac_extra": ["Melissa Cuaya Ocelotl", "Marcelino Cuaya Flores", "Jacqueline Cuaya Ocelotl", "Cristian Marcelino Cuaya Ocelotl"],
+    "emite": ["Dirección General", "Gerencia Comercial", "Recursos Humanos", "Efectividad Organizacional", "Finanzas", "Sistemas", "Ventas",
+              "Marketing", "Compras", "Almacén", "Logística", "Reportes y Garantías", "Depósitos dentales", "Laboratorio"],
+    # Personas externas que se convocan seguido (no tienen usuario en tickets-ti)
+    "externos": [{"nombre": "Dr. Walter Bermúdez", "area": "Consultoría", "puesto": "Consultor externo del SGC"}],
+    # Orden de las áreas en "Avance de temas por área" (se muestran las que tienen personal)
+    "areas_orden": ["Almacén", "Compras", "Logística", "Reportes y Garantías", "Recursos Humanos", "Dirección General",
+                    "Efectividad Organizacional", "Sistemas", "Finanzas", "Ventas", "Depósitos dentales"],
     "area_de": {"Levy Iván Arredondo Macías": "Efectividad Organizacional", "María Luisa Lima Diego": "Recursos Humanos",
                 "Marcelino Cuaya Flores": "Dirección General"},
     "evidencias": [{"k": "lista", "n": "Lista de asistencia", "code": "MARK-EO-FOR-03", "l": "L"},
                    {"k": "minuta", "n": "Minuta de reunión", "code": "MARK-EO-FOR-02", "l": "M"},
-                   {"k": "pres", "n": "Presentación", "code": "", "l": "P"}],
+                   {"k": "pres", "n": "Presentación", "code": "", "l": "P"},
+                   {"k": "aviso", "n": "Aviso o comunicado enviado", "code": "PDF o PNG", "l": "A"}],
     "temas": TEMAS,
     "docs": DOCS,
 }
 
-TIPOS_VALIDOS = ("dif", "cap", "reu")
+TIPOS_VALIDOS = ("dif", "cap", "reu", "avi")
+CLAVES_EV = ("lista", "minuta", "pres", "aviso")
+PLAZOS = ("", "fin", "desde")   # acuerdo: fecha | "Al terminar la <tipo>" | "A partir de esta <tipo>" (permanente)
+
+
+def necesita(a, k):
+    """¿La actividad pide esta evidencia? Aviso: solo el aviso enviado. Reunión: la presentación es opcional."""
+    if k in (a.get("ev_na") or []):
+        return False
+    if a.get("tipo") == "avi":
+        return k == "aviso"
+    if k == "aviso":
+        return False
+    return not (k == "pres" and a.get("tipo") == "reu")
+
+
+def faltantes(a):
+    if a.get("estatus") != "Realizada":
+        return []
+    tiene = {e["clave"] for e in a.get("evidencias") or []}
+    return [k for k in CLAVES_EV if necesita(a, k) and k not in tiene]
+
+
+def cerrada(a):
+    """Cancelada, o Realizada con toda su evidencia: ya no se modifica (solo se sube lo que falte)."""
+    return bool(a) and (a.get("estatus") == "Cancelada" or (a.get("estatus") == "Realizada" and not faltantes(a)))
+
+
+def cuenta_avance(a):
+    """¿Cuenta como difusión de sus temas (avance por área y por persona)? Los avisos nunca; las reuniones solo si se marca."""
+    if a.get("tipo") == "avi":
+        return False
+    v = a.get("cuentaAvance")
+    return v if isinstance(v, bool) else a.get("tipo") != "reu"
 ESTATUS_VALIDOS = ("Programada", "Realizada", "Reprogramada", "Cancelada")
 ESTADO_PROYECTO = {"Programada": "planificacion", "Reprogramada": "planificacion", "Realizada": "completado", "Cancelada": "cancelado"}
 MAX_EVIDENCIA = 15 * 1024 * 1024
@@ -202,7 +246,8 @@ def _cargar(cur, proyectos):
     areas = {}
     for r in cur.fetchall():
         areas.setdefault(r["proyecto_id"], []).append(r["departamento"])
-    cur.execute("""SELECT t.id, t.proyecto_id, t.descripcion, t.estado, t.fecha_limite, t.completada_en, t.responsable_texto
+    cur.execute("""SELECT t.id, t.proyecto_id, t.descripcion, t.estado, t.fecha_limite, t.completada_en, t.responsable_texto,
+                          t.plazo_sgc
                    FROM proyecto_tareas t WHERE t.proyecto_id IN %s AND t.categoria = 'acuerdo' ORDER BY t.id""", (ids,))
     acuerdos = {}
     tids = []
@@ -211,7 +256,7 @@ def _cargar(cur, proyectos):
         acuerdos.setdefault(r["proyecto_id"], []).append(
             {"tarea_id": r["id"], "acuerdo": r["descripcion"], "fecha": (r["fecha_limite"] or "")[:10],
              "cerrado": (r["completada_en"] or "")[:10] if r["estado"] == "completada" else "",
-             "resp_texto": r["responsable_texto"] or "", "resp_ids": [], "resp_nombres": []})
+             "resp_texto": r["responsable_texto"] or "", "resp_ids": [], "resp_nombres": [], "plazo": r.get("plazo_sgc") or ""})
     if tids:
         cur.execute("""SELECT tu.tarea_id, u.id, u.nombre_completo FROM proyecto_tarea_usuarios tu
                        JOIN users u ON u.id = tu.usuario_id WHERE tu.tarea_id IN %s""", (tuple(tids),))
@@ -246,7 +291,12 @@ def _cargar(cur, proyectos):
             "acuerdos": acuerdos.get(p["id"], []), "evidencias": evid.get(p["id"], []),
             "creado_por_id": p.get("creado_por_id"), "creado_por_nombre": p.get("creado_por_nombre"),
             "creado": p.get("creado_en"), "actualizado": p.get("actualizado_en"), "origen": s.get("origen"),
+            "cuentaAvance": s.get("cuentaAvance"), "emite": s.get("emite") or "",
         })
+    for a in out:
+        a["faltan"] = faltantes(a)
+        a["cerrada"] = cerrada(a)
+        a["cuenta"] = cuenta_avance(a)
     return out
 
 
@@ -305,9 +355,17 @@ def _limpia(datos):
     return d, tit, tipo, est, fecha, hi, hf
 
 
-def guardar(empresa_id, usuario_id, actividad_id, datos):
+def guardar(empresa_id, usuario_id, actividad_id, datos, forzar=False):
     """Crea o actualiza. Regresa (id, convocados_nuevos, estatus_anterior)."""
     d, tit, tipo, est, fecha, hi, hf = _limpia(datos)
+    if actividad_id and not forzar:
+        actual = obtener(empresa_id, actividad_id)
+        if actual and actual.get("cerrada"):
+            raise ValueError("Esta actividad ya está cerrada (" + actual["estatus"].lower() + "): ya no se puede modificar. "
+                             "Solo se puede subir la evidencia que falte.")
+    if tipo == "avi":
+        hi, hf = "", ""
+        d["lugar"] = ""
     conn = db.get_connection()
     cur = conn.cursor()
     now = _ahora()
@@ -328,9 +386,11 @@ def guardar(empresa_id, usuario_id, actividad_id, datos):
                           "puesto": str(x.get("puesto") or "")[:100], "asistio": bool(x.get("asistio", True))}
                          for x in (d.get("externos") or []) if str(x.get("nombre") or "").strip()][:200],
             "conv": str(d.get("conv") or ""), "asis": str(d.get("asis") or ""),
+            "emite": str(d.get("emite") or "").strip()[:80] if tipo == "avi" else "",
             "minuta": d.get("minuta") if isinstance(d.get("minuta"), dict) else (s.get("minuta") or {}),
             "aviso": d.get("aviso") if isinstance(d.get("aviso"), dict) else s.get("aviso"),
-            "avisoEdit": bool(d.get("avisoEdit")), "ev_na": [x for x in (d.get("ev_na") or []) if x in ("lista", "minuta", "pres")],
+            "avisoEdit": bool(d.get("avisoEdit")), "ev_na": [x for x in (d.get("ev_na") or []) if x in CLAVES_EV],
+            "cuentaAvance": (False if tipo == "avi" else bool(d["cuentaAvance"])) if isinstance(d.get("cuentaAvance"), bool) else s.get("cuentaAvance"),
         })
         if d.get("origen"):
             s["origen"] = d["origen"]
@@ -387,10 +447,11 @@ def guardar(empresa_id, usuario_id, actividad_id, datos):
                 texto = str(a.get("acuerdo") or "").strip()[:500]
                 if not texto:
                     continue
+                plazo = a.get("plazo") if a.get("plazo") in PLAZOS else ""
                 f = str(a.get("fecha") or "")[:10]
-                f = f if _RE_F.match(f) else None
+                f = f if _RE_F.match(f) and not plazo else None
                 cerr = str(a.get("cerrado") or "")[:10]
-                cerr = cerr if _RE_F.match(cerr) else None
+                cerr = cerr if _RE_F.match(cerr) and plazo != "desde" else None
                 rids = []
                 for v in a.get("resp_ids") or []:
                     try:
@@ -403,13 +464,15 @@ def guardar(empresa_id, usuario_id, actividad_id, datos):
                 tid = a.get("tarea_id")
                 if tid in existentes:
                     cur.execute("""UPDATE proyecto_tareas SET descripcion = %s, fecha_limite = %s, responsable_texto = %s, estado = %s,
-                                          completada_en = %s, usuario_id = %s, actualizado_en = %s WHERE id = %s""",
-                                (texto, f, rtxt or None, est_t, (cerr + "T12:00:00") if cerr else None, rids[0] if rids else None, now, tid))
+                                          completada_en = %s, usuario_id = %s, actualizado_en = %s, plazo_sgc = %s WHERE id = %s""",
+                                (texto, f if plazo != "fin" else (fecha or None), rtxt or None, est_t, (cerr + "T12:00:00") if cerr else None,
+                                 rids[0] if rids else None, now, plazo or None, tid))
                 else:
                     cur.execute("""INSERT INTO proyecto_tareas (proyecto_id, usuario_id, descripcion, estado, fecha_limite, creado_en,
-                                          actualizado_en, categoria, responsable_texto, completada_en)
-                                   VALUES (%s,%s,%s,%s,%s,%s,%s,'acuerdo',%s,%s) RETURNING id""",
-                                (pid, rids[0] if rids else None, texto, est_t, f, now, now, rtxt or None, (cerr + "T12:00:00") if cerr else None))
+                                          actualizado_en, categoria, responsable_texto, completada_en, plazo_sgc)
+                                   VALUES (%s,%s,%s,%s,%s,%s,%s,'acuerdo',%s,%s,%s) RETURNING id""",
+                                (pid, rids[0] if rids else None, texto, est_t, f if plazo != "fin" else (fecha or None), now, now, rtxt or None,
+                                 (cerr + "T12:00:00") if cerr else None, plazo or None))
                     tid = cur.fetchone()["id"]
                 vistos.add(tid)
                 cur.execute("DELETE FROM proyecto_tarea_usuarios WHERE tarea_id = %s", (tid,))
@@ -497,7 +560,7 @@ def _firmas(cur, actividad_id):
 # Evidencias
 # ---------------------------------------------------------------------------
 def agregar_evidencia(actividad_id, usuario_id, clave, nombre, archivo_base64=None, tipo_mime=None, link=None):
-    if clave not in ("lista", "minuta", "pres", "otros"):
+    if clave not in CLAVES_EV + ("otros",):
         raise ValueError("Tipo de evidencia inválido.")
     datos, tam = None, None
     if link:
@@ -849,6 +912,29 @@ IMPORTAR = [
          ("David Huerta Flores", "Sistemas", "Líder de TI")]],
      "temas": ["f1"], "docsSel": [], "docsExtra": "Excel Levantamiento de procesos de Almacén (no controlado)",
      "notas": "Se convoca también al Líder de TI (Sistemas)."},
+    {"origen": "reu-logistica-avances-20261207", "tipo": "reu", "estatus": "Programada",
+     "titulo": "Trabajo con Logística - Avances del Manual y Excel de procesos", "fecha": "2026-12-07", "hi": "16:00", "hf": "18:30",
+     "lugar": "Sala de Juntas Centro de Distribución", "fac": "Levy Iván Arredondo Macías", "areas": ["Logística"],
+     "personas": [("Stefany Yunuén Sierra Ramón", "Logística", "Líder Logística", False),
+                  ("José Perfecto Coatl Galeote", "Logística", "Analista de Reportes y Garantías", False),
+                  ("Jehovani Tlatehui Chantes", "Logística", "Auxiliar Administrativo", False),
+                  ("Edgar Peralta Ángeles", "Logística", "Técnico en Reparaciones", False),
+                  ("Dr. Walter Bermúdez", "Consultoría", "Consultor externo del SGC", False)],
+     "temas": ["f1"], "docsSel": ["MARK-LOG-MAN-01"], "docsExtra": "Excel Levantamiento de procesos de Logística (no controlado)",
+     "notas": "Seguimiento de la reunión del 30/11/2026."},
+    {"origen": "avi-presentacion-ejecutiva-20261210", "tipo": "avi", "estatus": "Realizada",
+     "titulo": "Comunicado · Presentación ejecutiva para mejorar tu área", "fecha": "2026-12-10", "hi": "", "hf": "", "lugar": "",
+     "fac": "Efectividad Organizacional · a petición de Gerencia Comercial", "areas": ["Toda la organización"], "personas": [],
+     "temas": [], "docsSel": [], "docsExtra": "",
+     "notas": "Dirigido a los líderes de área del CEDIS, del Corporativo y de los depósitos dentales. Fechas de presentación en junta: "
+              "depósitos dentales 22/12/2026; CEDIS y Corporativo 23/12/2026. Archivo: Comunicado_Presentacion_Ejecutiva_Lideres_de_Area_2026-12-10 (PNG y PDF)."},
+    {"origen": "avi-x1-cingol-jamec-20261217", "tipo": "avi", "estatus": "Realizada",
+     "titulo": "Aviso · Unidades X1 Cingol y Jamec: accesorios incluidos y concepto de piecera", "fecha": "2026-12-17", "hi": "", "hf": "",
+     "lugar": "", "fac": "Efectividad Organizacional · a petición de Gerencia Comercial", "areas": ["Ventas", "Depósitos dentales"],
+     "personas": [], "temas": [], "docsSel": [], "docsExtra": "",
+     "notas": "Para conocimiento de Compras, Almacén y Logística. La X1 Cingol sale de fábrica con clinera y portavasos: no se capturan en "
+              "datos adicionales ni en otros campos del pedido. Si una X1 Cingol o una Jamec se vende con piecera, se registra con el concepto "
+              "PIECERA P/UNIDAD VARIOS COLORES. Archivo: Aviso_Unidad_X1_Cingol_Clinera_y_Portavasos_2026-12-17 (PNG y PDF)."},
 ]
 
 
@@ -896,6 +982,305 @@ def importar(empresa_id, usuario_id):
                 sin_usuario.add(nombre)
         datos = {k: v for k, v in it.items() if k not in ("personas",)}
         datos.update(personas=personas, externos=externos, avisoEdit=bool(it.get("aviso")))
-        guardar(empresa_id, usuario_id, None, datos)
+        guardar(empresa_id, usuario_id, None, datos, forzar=True)
         creadas += 1
     return {"creadas": creadas, "sin_usuario": sorted(sin_usuario)}
+
+
+def pendientes_importar(empresa_id):
+    """Cuántas actividades del calendario anterior faltan por importar."""
+    try:
+        conn = db.get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT sgc_json FROM proyectos WHERE empresa_id = %s AND tipo = 'sgc'", (empresa_id,))
+        hechos = {_json(r["sgc_json"], {}).get("origen") for r in cur.fetchall()}
+        cur.close(); conn.close()
+        return sum(1 for it in IMPORTAR if it["origen"] not in hechos)
+    except Exception:
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# Importar el respaldo (JSON) de la página del calendario de Mejora Continua
+# ---------------------------------------------------------------------------
+def _eventos_de(respaldo):
+    """Acepta varias formas: {"eventos": [...]} / {"eventos": {id: datos}} / [ ... ] / {"collections": {"eventos": ...}}."""
+    r = respaldo
+    if isinstance(r, dict):
+        for k in ("collections", "colecciones", "data", "datos"):
+            if isinstance(r.get(k), dict) and ("eventos" in r[k] or "events" in r[k]):
+                r = r[k]
+                break
+        ev = r.get("eventos", r.get("events"))
+    else:
+        ev = r
+    if isinstance(ev, dict):
+        ev = [{"id": k, **(v if isinstance(v, dict) else {})} for k, v in ev.items()]
+    out = []
+    for x in ev or []:
+        if not isinstance(x, dict):
+            continue
+        datos = x.get("data") if isinstance(x.get("data"), dict) else x
+        idx = str(x.get("id") or datos.get("id") or "").strip()
+        if idx and datos.get("titulo"):
+            out.append((idx, datos))
+    return out
+
+
+def _archivo_de(v):
+    """Si el respaldo trae el contenido del archivo: (base64, mime). Si no, (None, None)."""
+    if not isinstance(v, dict):
+        return None, None
+    for k in ("dataUrl", "data_url", "base64", "data", "contenido", "archivo_base64"):
+        val = v.get(k)
+        if isinstance(val, str) and len(val) > 50:
+            mime = v.get("type") or v.get("mime") or v.get("tipo")
+            if val.startswith("data:"):
+                mime = val[5:val.find(";")] if ";" in val else mime
+            if not mime:
+                n = (v.get("name") or "").lower()
+                mime = "application/pdf" if n.endswith(".pdf") else "image/png" if n.endswith(".png") else "image/jpeg" if re.search(r"\.jpe?g$", n) \
+                    else "image/webp" if n.endswith(".webp") else None
+            return val, mime
+    return None, None
+
+
+def importar_respaldo(empresa_id, usuario_id, respaldo, actualizar=False):
+    """Crea (o con actualizar=True, reemplaza) las actividades del respaldo. Liga a cada persona con su usuario por nombre."""
+    eventos = _eventos_de(respaldo)
+    if not eventos:
+        raise ValueError("El archivo no trae actividades (no encontré la colección \"eventos\").")
+    conn = db.get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT id, sgc_json FROM proyectos WHERE empresa_id = %s AND tipo = 'sgc'", (empresa_id,))
+    por_origen = {}
+    for r in cur.fetchall():
+        o = _json(r["sgc_json"], {}).get("origen")
+        if o:
+            por_origen[o] = r["id"]
+    cur.execute("SELECT id, nombre_completo FROM users WHERE empresa_id = %s AND activo = TRUE AND rol IS DISTINCT FROM 'estudiante'", (empresa_id,))
+    usuarios = [dict(r) for r in cur.fetchall()]
+    cur.close(); conn.close()
+    res = {"creadas": 0, "actualizadas": 0, "ya_estaban": 0, "errores": [], "sin_usuario": set(), "evidencias": 0, "evidencias_sin_archivo": []}
+    for origen, e in eventos:
+        if origen in por_origen and not actualizar:
+            res["ya_estaban"] += 1
+            continue
+        try:
+            est = e.get("estatus") if e.get("estatus") in ESTATUS_VALIDOS else "Programada"
+            personas, externos = [], []
+            for p in e.get("personas") or []:
+                nombre = str(p.get("nombre") or "").strip()
+                if not nombre:
+                    continue
+                asistio = bool(p.get("asistio", True)) if est == "Realizada" else True
+                u = _buscar_usuario(usuarios, nombre)
+                if u:
+                    personas.append({"usuario_id": u["id"], "asistio": asistio})
+                else:
+                    externos.append({"nombre": nombre, "area": p.get("area") or "", "puesto": p.get("puesto") or "", "asistio": asistio})
+                    res["sin_usuario"].add(nombre)
+            m = e.get("minuta") if isinstance(e.get("minuta"), dict) else {}
+            acuerdos = []
+            for x in m.get("acuerdos") or []:
+                if not str(x.get("acuerdo") or "").strip():
+                    continue
+                resp = str(x.get("resp") or x.get("responsable") or "").strip()
+                u = _buscar_usuario(usuarios, resp) if resp else None
+                acuerdos.append({"acuerdo": x["acuerdo"], "resp_ids": [u["id"]] if u else [], "resp_texto": "" if u else resp,
+                                 "fecha": x.get("fecha") or "", "plazo": x.get("plazo") or "", "cerrado": x.get("cerrado") or ""})
+            prox = dict(m.get("prox") or {})
+            prox.pop("eventId", None)
+            ev = e.get("ev") if isinstance(e.get("ev"), dict) else {}
+            datos = {"origen": origen, "tipo": e.get("tipo"), "estatus": est, "titulo": e.get("titulo"), "fecha": e.get("fecha") or "",
+                     "hi": e.get("hi") or "", "hf": e.get("hf") or "", "lugar": e.get("lugar") or "", "fac": e.get("fac") or "",
+                     "areas": [a for a in (e.get("areas") or str(e.get("area") or "").split(", ")) if a and a != "Otra"],
+                     "personas": personas, "externos": externos, "conv": str(e.get("conv") or ""), "asis": str(e.get("asis") or ""),
+                     "temas": e.get("temas") or [], "docsSel": e.get("docsSel") or [], "docsExtra": e.get("docsExtra") or "",
+                     "notas": e.get("notas") or "", "aviso": e.get("aviso") if isinstance(e.get("aviso"), dict) else None,
+                     "avisoEdit": bool(e.get("avisoEdit")), "ev_na": [k for k in CLAVES_EV if isinstance(ev.get(k), dict) and ev[k].get("na")],
+                     "minuta": {k: m.get(k) for k in ("desarrollo", "objetivo", "convoco", "elaboro", "orden", "puntos") if m.get(k)} | {"prox": prox},
+                     "acuerdos": acuerdos}
+            if isinstance(e.get("cuentaAvance"), bool):
+                datos["cuentaAvance"] = e["cuentaAvance"]
+            if not datos["fecha"] and est != "Cancelada":
+                datos["estatus"] = "Cancelada" if est == "Cancelada" else est
+                if not datos["fecha"]:
+                    datos["notas"] = ("(Sin fecha en el respaldo) " + datos["notas"]).strip()
+                    datos["fecha"] = (e.get("creado") or "")[:10] or db.ahora().date().isoformat()
+            pid = por_origen.get(origen)
+            pid, _, _ = guardar(empresa_id, usuario_id, pid, datos, forzar=True)
+            res["actualizadas" if origen in por_origen else "creadas"] += 1
+            # Evidencias (si el respaldo trae los archivos o enlaces)
+            for k, v in list(ev.items()):
+                lista = v if k == "otros" and isinstance(v, list) else [v]
+                for it in lista:
+                    if not isinstance(it, dict) or it.get("na"):
+                        continue
+                    clave = k if k in CLAVES_EV + ("otros",) else "otros"
+                    b64, mime = _archivo_de(it)
+                    try:
+                        if b64 and mime in MIME_OK:
+                            agregar_evidencia(pid, usuario_id, clave, it.get("name") or clave, b64, mime)
+                            res["evidencias"] += 1
+                        elif str(it.get("link") or "").lower().startswith("https://"):
+                            agregar_evidencia(pid, usuario_id, clave, it.get("name"), link=it["link"])
+                            res["evidencias"] += 1
+                        elif it.get("id") or it.get("name"):
+                            res["evidencias_sin_archivo"].append(f"{e.get('titulo')}: {it.get('name') or clave}")
+                    except ValueError as er:
+                        res["evidencias_sin_archivo"].append(f"{e.get('titulo')}: {it.get('name') or clave} ({er})")
+        except Exception as er:  # noqa: BLE001
+            res["errores"].append(f"{e.get('titulo') or origen}: {er}")
+    res["sin_usuario"] = sorted(res["sin_usuario"])
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Lista de asistencia y minuta en PDF (mismo contenido que el Word)
+# ---------------------------------------------------------------------------
+def _pdf_base(codigo, titulo, logo, a, cat, extra=None):
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Image, Paragraph, Spacer, Table, TableStyle
+    from xml.sax.saxutils import escape
+    rojo = colors.HexColor("#D8192F")
+    st = {"b": ParagraphStyle("b", fontName="Helvetica", fontSize=9, leading=11.5),
+          "bb": ParagraphStyle("bb", fontName="Helvetica-Bold", fontSize=9, leading=11.5),
+          "h": ParagraphStyle("h", fontName="Helvetica-Bold", fontSize=13, leading=16),
+          "s": ParagraphStyle("s", fontName="Helvetica-Bold", fontSize=10, leading=13, textColor=rojo, spaceBefore=8, spaceAfter=4),
+          "w": ParagraphStyle("w", fontName="Helvetica-Bold", fontSize=8.5, leading=10.5, textColor=colors.white)}
+    e = lambda t: escape(str(t if t is not None else ""))
+    izq = Paragraph("<b>Mark·Inc</b>", st["h"])
+    if logo:
+        try:
+            from reportlab.lib.utils import ImageReader
+            ir = ImageReader(io.BytesIO(logo)); w, h = ir.getSize(); k = min(4 * cm / w, 1.4 * cm / h)
+            izq = Image(io.BytesIO(logo), w * k, h * k)
+        except Exception:
+            pass
+    enc = Table([[izq, Paragraph(e(titulo.upper()), st["h"]), Paragraph(f"Código: <b>{e(codigo)}</b><br/>Versión 00", st["b"])]],
+                colWidths=[4.6 * cm, 9.4 * cm, 4 * cm])
+    enc.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LINEBELOW", (0, 0), (-1, 0), 1.5, rojo), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    tipo = cat["tipos"].get(a.get("tipo"), "Reunión")
+    filas = [("Actividad", a.get("titulo")), ("Tipo", tipo), ("Fecha", _fmt(a.get("fecha"))), ("Horario", _hora(a) or "—"),
+             ("Lugar", a.get("lugar") or "—"), ("Facilitador(es)", a.get("fac") or "—"), ("Dirigido a", ", ".join(a.get("areas") or []) or "—")] + list(extra or [])
+    dg = Table([[Paragraph(e(k), st["bb"]), Paragraph(e(v), st["b"])] for k, v in filas], colWidths=[4 * cm, 14 * cm])
+    dg.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), .4, colors.HexColor("#C9CCD1")), ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F2F2F3")),
+                            ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    return [enc, Spacer(1, 8), dg, Spacer(1, 8)], st, e, rojo
+
+
+def _pdf_tabla(enc, filas, anchos, st, e, rojo, imagenes=None):
+    from reportlab.lib import colors
+    from reportlab.platypus import Paragraph, Table, TableStyle
+    datos = [[Paragraph(e(x), st["w"]) for x in enc]]
+    for i, f in enumerate(filas):
+        datos.append([(imagenes or {}).get((i, j)) or Paragraph(e(v).replace("\n", "<br/>"), st["b"]) for j, v in enumerate(f)])
+    t = Table(datos, colWidths=anchos, repeatRows=1)
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#3A3F44")), ("GRID", (0, 0), (-1, -1), .4, colors.HexColor("#C9CCD1")),
+                           ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 1), (-1, -1), 4), ("BOTTOMPADDING", (0, 1), (-1, -1), 4)]))
+    return t
+
+
+def _pdf_doc(historia, titulo):
+    from reportlab.lib.pagesizes import letter
+    from reportlab.lib.units import cm
+    from reportlab.platypus import SimpleDocTemplate
+    b = io.BytesIO()
+
+    def pie(c, d):
+        c.saveState(); c.setFont("Helvetica", 7); c.drawString(1.5 * cm, 1 * cm, "Documento controlado. Una copia impresa se considera no controlada.")
+        c.drawRightString(letter[0] - 1.5 * cm, 1 * cm, f"Página {d.page}"); c.restoreState()
+    SimpleDocTemplate(b, pagesize=letter, leftMargin=1.5 * cm, rightMargin=1.5 * cm, topMargin=1.3 * cm, bottomMargin=1.6 * cm,
+                      title=titulo).build(historia, onFirstPage=pie, onLaterPages=pie)
+    return b.getvalue()
+
+
+def pdf_lista(empresa_id, a, logo=None):
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Image, Paragraph, Spacer
+    cat = catalogo(empresa_id)
+    h, st, e, rojo = _pdf_base("MARK-EO-FOR-03", "Lista de asistencia", logo, a, cat)
+    conn = db.get_connection(); cur = conn.cursor()
+    firmas = _firmas(cur, a["id"])
+    cur.close(); conn.close()
+    gente = sorted([{**p, "_uid": p.get("usuario_id")} for p in a.get("personas") or []] +
+                   [{**x, "_uid": None} for x in a.get("externos") or []], key=lambda p: (p.get("area") or "", p.get("nombre") or ""))
+    filas, imgs = [], {}
+    for i, p in enumerate(gente):
+        f = firmas.get(p["_uid"]) if p["_uid"] else None
+        txt = "No asistió" if a.get("estatus") == "Realizada" and not p.get("asistio", True) and not f else ""
+        if f:
+            try:
+                imgs[(i, 4)] = Image(io.BytesIO(f), 3 * cm, 0.9 * cm, kind="proportional")
+            except Exception:
+                txt = "Firmó en la app"
+        filas.append((str(i + 1), p.get("nombre") or "", (p.get("puesto") or "").split(" · ")[0], p.get("area") or "", txt))
+    for i in range(len(gente) + 1, max(12, len(gente) + 3) + 1):
+        filas.append((str(i), "", "", "", ""))
+    h.append(_pdf_tabla(["No.", "Nombre", "Puesto", "Área", "Firma"], filas, [1.1 * cm, 5.9 * cm, 3.8 * cm, 3.2 * cm, 4 * cm], st, e, rojo, imgs))
+    m = a.get("minuta") or {}
+    h += [Spacer(1, 10), Paragraph("Minuta relacionada: ☒ MARK-EO-FOR-02 Minuta de reunión    ☐ No aplica".replace("☒", "[X]").replace("☐", "[ ]"), st["b"]),
+          Spacer(1, 18), Paragraph(f"Convocó: {e(m.get('convoco') or (cat.get('firman') or [''])[0])}      Firma: ______________________", st["b"])]
+    return _pdf_doc(h, "Lista de asistencia")
+
+
+def pdf_minuta(empresa_id, a, logo=None):
+    from reportlab.lib.units import cm
+    from reportlab.platypus import Paragraph, Spacer, Table
+    cat = catalogo(empresa_id)
+    m = a.get("minuta") or {}
+    tipo = cat["tipos"].get(a.get("tipo"), "Reunión")
+    h, st, e, rojo = _pdf_base("MARK-EO-FOR-02", "Minuta de reunión", logo, a, cat,
+                               [("Tipo de reunión", "[ ] Revisión por la dirección    [X] Otra: " + tipo + " · " + (a.get("titulo") or "")),
+                                ("Convocó", m.get("convoco") or ""), ("Elaboró la minuta", m.get("elaboro") or "")])
+    if m.get("objetivo"):
+        h += [Paragraph("Objetivo", st["s"]), Paragraph(e(m["objetivo"]), st["b"])]
+    h += [Paragraph("Orden del día", st["s"]),
+          _pdf_tabla(["No.", "Tema", "Presenta"], [(i, o.get("tema"), o.get("presenta")) for i, o in enumerate(m.get("orden") or [], 1)] or [("", "", "")],
+                     [1.2 * cm, 11.3 * cm, 5.5 * cm], st, e, rojo),
+          Paragraph("Puntos tratados", st["s"]),
+          _pdf_tabla(["No.", "Desarrollo"], [(i, p) for i, p in enumerate(m.get("puntos") or [], 1)] or [("", "")], [1.2 * cm, 16.8 * cm], st, e, rojo)]
+    w = {"dif": "difusión", "cap": "capacitación", "reu": "reunión"}.get(a.get("tipo"), "reunión")
+    filas = []
+    for i, x in enumerate(a.get("acuerdos") or [], 1):
+        resp = ", ".join(x.get("resp_nombres") or []) or x.get("resp_texto") or ""
+        comp = ("A partir de esta " + w) if x.get("plazo") == "desde" else ("Al terminar la " + w) if x.get("plazo") == "fin" else (_fmt(x.get("fecha")) if x.get("fecha") else "")
+        cerr = _fmt(x.get("cerrado")) if x.get("cerrado") else ("Permanente" if x.get("plazo") == "desde" else "")
+        filas.append((i, x.get("acuerdo"), resp, comp, cerr))
+    px = m.get("prox") or {}
+    if px.get("on"):
+        filas.append(("", "Próxima reunión" + (": " + px["tema"] if px.get("tema") else "") + (" · " + px["lugar"] if px.get("lugar") else "")
+                      + (" · " + px["hora"] + " h" if px.get("hora") else ""), m.get("convoco") or "", _fmt(px.get("fecha")), ""))
+    h += [Paragraph("Acuerdos", st["s"]),
+          _pdf_tabla(["No.", "Acuerdo", "Responsable", "Compromiso", "Cerrado"], filas or [("", "", "", "", "")],
+                     [1.1 * cm, 7.6 * cm, 4 * cm, 2.9 * cm, 2.4 * cm], st, e, rojo)]
+    asis = [p["nombre"] for p in (a.get("personas") or []) + (a.get("externos") or []) if p.get("asistio", True)]
+    if asis:
+        h += [Spacer(1, 8), Paragraph("Asistentes (ver MARK-EO-FOR-03 Lista de asistencia): " + e(", ".join(asis)), st["b"])]
+    t = Table([[Paragraph("<br/><br/>______________________________<br/>" + e(m.get("convoco") or "") + "<br/>Convocó", st["b"]),
+                Paragraph("<br/><br/>______________________________<br/>" + e(m.get("elaboro") or "") + "<br/>Elaboró", st["b"])]],
+              colWidths=[9 * cm, 9 * cm])
+    h += [Spacer(1, 14), t]
+    return _pdf_doc(h, "Minuta de reunión")
+
+
+def zip_evidencias(actividad_id):
+    """Todas las evidencias con archivo de la actividad en un .zip. Regresa (bytes, cuántos)."""
+    import zipfile
+    conn = db.get_connection(); cur = conn.cursor()
+    cur.execute("SELECT clave, nombre, archivo_base64 FROM proyecto_sgc_evidencias WHERE proyecto_id = %s AND archivo_base64 IS NOT NULL ORDER BY id",
+                (actividad_id,))
+    filas = cur.fetchall()
+    cur.close(); conn.close()
+    b = io.BytesIO(); usados = set()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        for r in filas:
+            n = re.sub(r'[\\/:*?"<>|]', "_", r["nombre"] or r["clave"])
+            while n in usados:
+                n = "_" + n
+            usados.add(n)
+            z.writestr(n, base64.b64decode(r["archivo_base64"]))
+    return b.getvalue(), len(filas)

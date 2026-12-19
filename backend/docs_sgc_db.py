@@ -125,6 +125,23 @@ def asegurar_tablas():
                 creada_en TIMESTAMP NOT NULL DEFAULT NOW(),
                 ultimo_uso TIMESTAMP
             );
+            -- Clave de unidad de un DEPARTAMENTO: la genera un administrador y Sistemas la instala en los equipos
+            -- del área. Entra con el usuario "sgc-<depto>" y ve lo que tiene permitido ese departamento.
+            CREATE TABLE IF NOT EXISTS docs_claves_depto (
+                id SERIAL PRIMARY KEY,
+                empresa_id INTEGER NOT NULL,
+                depto TEXT NOT NULL,
+                depto_norm TEXT NOT NULL,
+                usuario TEXT NOT NULL UNIQUE,
+                clave_hash TEXT NOT NULL,
+                creada_por INTEGER,
+                creada_en TIMESTAMP NOT NULL DEFAULT NOW(),
+                ultimo_uso TIMESTAMP,
+                UNIQUE (empresa_id, depto_norm)
+            );
+            ALTER TABLE docs_versiones ADD COLUMN IF NOT EXISTS subido_por_nombre TEXT;
+            -- FALSE = ese departamento/persona solo consulta (visor con marca de agua), no descarga.
+            ALTER TABLE docs_permisos ADD COLUMN IF NOT EXISTS descarga BOOLEAN NOT NULL DEFAULT TRUE;
         """)
         conn.commit()
         cur.close(); conn.close()
@@ -246,6 +263,48 @@ def clave_usada(usuario_id):
     _q("UPDATE docs_claves SET ultimo_uso = NOW() WHERE usuario_id = %s", (usuario_id,), commit=True)
 
 
+def _slug(t):
+    return re.sub(r"[^a-z0-9]+", "-", normal(t).lower()).strip("-")[:30] or "depto"
+
+
+def claves_depto(empresa_id):
+    return _q("""SELECT k.id, k.depto, k.usuario, k.creada_en, k.ultimo_uso, u.nombre_completo AS creada_por_nombre
+                 FROM docs_claves_depto k LEFT JOIN users u ON u.id = k.creada_por
+                 WHERE k.empresa_id = %s ORDER BY LOWER(k.depto)""", (empresa_id,), todos=True)
+
+
+def poner_clave_depto(empresa_id, depto, clave_hash, creada_por):
+    """Crea o renueva la clave del departamento. Regresa el usuario de Windows (sgc-<depto>)."""
+    dn = normal(depto)
+    ya = _q("SELECT usuario FROM docs_claves_depto WHERE empresa_id = %s AND depto_norm = %s", (empresa_id, dn), uno=True)
+    if ya:
+        _q("""UPDATE docs_claves_depto SET clave_hash = %s, creada_por = %s, creada_en = NOW(), ultimo_uso = NULL, depto = %s
+              WHERE empresa_id = %s AND depto_norm = %s""", (clave_hash, creada_por, depto.strip(), empresa_id, dn), commit=True)
+        return ya["usuario"]
+    base = "sgc-" + _slug(depto)
+    usuario, n = base, 1
+    while _q("SELECT 1 FROM docs_claves_depto WHERE usuario = %s", (usuario,), uno=True) or \
+            _q("SELECT 1 FROM users WHERE LOWER(username) = %s", (usuario,), uno=True):
+        n += 1
+        usuario = f"{base}-{n}"
+    _q("""INSERT INTO docs_claves_depto (empresa_id, depto, depto_norm, usuario, clave_hash, creada_por)
+          VALUES (%s,%s,%s,%s,%s,%s)""", (empresa_id, depto.strip(), dn, usuario, clave_hash, creada_por), commit=True)
+    return usuario
+
+
+def clave_depto_por_usuario(usuario):
+    return _q("SELECT * FROM docs_claves_depto WHERE usuario = %s", ((usuario or "").strip().lower(),), uno=True)
+
+
+def quitar_clave_depto(empresa_id, kid):
+    return _q("DELETE FROM docs_claves_depto WHERE empresa_id = %s AND id = %s RETURNING depto, usuario", (empresa_id, kid),
+              uno=True, commit=True)
+
+
+def clave_depto_usada(kid):
+    _q("UPDATE docs_claves_depto SET ultimo_uso = NOW() WHERE id = %s", (kid,), commit=True)
+
+
 # ---------------------------------------------------------------- carpetas y permisos
 
 def carpetas(empresa_id, incluir_eliminadas=False):
@@ -296,11 +355,12 @@ def guardar_permisos(carpeta_id, lista, dado_por):
         cur.execute("DELETE FROM docs_permisos WHERE carpeta_id = %s", (carpeta_id,))
         for p in lista:
             if p["tipo"] == "depto":
-                cur.execute("""INSERT INTO docs_permisos (carpeta_id, tipo, depto, depto_nombre, nivel, dado_por)
-                               VALUES (%s,'depto',%s,%s,%s,%s)""", (carpeta_id, normal(p["depto"]), p["depto"].strip(), p["nivel"], dado_por))
+                cur.execute("""INSERT INTO docs_permisos (carpeta_id, tipo, depto, depto_nombre, nivel, dado_por, descarga)
+                               VALUES (%s,'depto',%s,%s,%s,%s,%s)""",
+                            (carpeta_id, normal(p["depto"]), p["depto"].strip(), p["nivel"], dado_por, p.get("descarga", True) is not False))
             else:
-                cur.execute("""INSERT INTO docs_permisos (carpeta_id, tipo, usuario_id, nivel, dado_por)
-                               VALUES (%s,'usuario',%s,%s,%s)""", (carpeta_id, int(p["usuario_id"]), p["nivel"], dado_por))
+                cur.execute("""INSERT INTO docs_permisos (carpeta_id, tipo, usuario_id, nivel, dado_por, descarga)
+                               VALUES (%s,'usuario',%s,%s,%s,%s)""", (carpeta_id, int(p["usuario_id"]), p["nivel"], dado_por, p.get("descarga", True) is not False))
         conn.commit()
     finally:
         cur.close(); conn.close()
@@ -309,7 +369,7 @@ def guardar_permisos(carpeta_id, lista, dado_por):
 # ---------------------------------------------------------------- archivos y versiones
 
 _COLS_ARCH = """a.*, v.version, v.tamano, v.tipo, v.subido_en AS version_en, v.subido_por AS version_por,
-                uv.nombre_completo AS version_por_nombre, uc.nombre_completo AS creado_por_nombre"""
+                COALESCE(uv.nombre_completo, v.subido_por_nombre) AS version_por_nombre, uc.nombre_completo AS creado_por_nombre"""
 _JOIN_ARCH = """FROM docs_archivos a
                 LEFT JOIN LATERAL (SELECT * FROM docs_versiones x WHERE x.archivo_id = a.id ORDER BY x.version DESC LIMIT 1) v ON TRUE
                 LEFT JOIN users uv ON uv.id = v.subido_por LEFT JOIN users uc ON uc.id = a.creado_por"""
@@ -340,18 +400,19 @@ def crear_archivo(empresa_id, carpeta_id, nombre, usuario_id, temporal=False):
                  RETURNING *""", (empresa_id, carpeta_id, nombre, temporal, usuario_id), uno=True, commit=True)
 
 
-def agregar_version(archivo_id, tamano, tipo, sha, r2_key, contenido, usuario_id, origen, comentario=None):
-    r = _q("""INSERT INTO docs_versiones (archivo_id, version, tamano, tipo, sha256, r2_key, contenido, subido_por, origen, comentario)
-              VALUES (%s, COALESCE((SELECT MAX(version) FROM docs_versiones WHERE archivo_id = %s), 0) + 1, %s,%s,%s,%s,%s,%s,%s,%s)
+def agregar_version(archivo_id, tamano, tipo, sha, r2_key, contenido, usuario_id, origen, comentario=None, nombre=None):
+    r = _q("""INSERT INTO docs_versiones (archivo_id, version, tamano, tipo, sha256, r2_key, contenido, subido_por, origen, comentario,
+                                          subido_por_nombre)
+              VALUES (%s, COALESCE((SELECT MAX(version) FROM docs_versiones WHERE archivo_id = %s), 0) + 1, %s,%s,%s,%s,%s,%s,%s,%s,%s)
               RETURNING id, version""",
-           (archivo_id, archivo_id, tamano, tipo, sha, r2_key, contenido, usuario_id, origen, comentario), uno=True, commit=True)
+           (archivo_id, archivo_id, tamano, tipo, sha, r2_key, contenido, usuario_id, origen, comentario, nombre), uno=True, commit=True)
     _q("UPDATE docs_archivos SET actualizado_en = NOW() WHERE id = %s", (archivo_id,), commit=True)
     return r
 
 
 def versiones(archivo_id):
     return _q("""SELECT v.id, v.version, v.tamano, v.tipo, v.sha256, v.subido_en, v.origen, v.comentario,
-                        u.nombre_completo AS subido_por_nombre
+                        COALESCE(u.nombre_completo, v.subido_por_nombre) AS subido_por_nombre
                  FROM docs_versiones v LEFT JOIN users u ON u.id = v.subido_por WHERE v.archivo_id = %s ORDER BY v.version DESC""",
               (archivo_id,), todos=True)
 
@@ -362,13 +423,13 @@ def version(archivo_id, num=None):
     return _q("SELECT * FROM docs_versiones WHERE archivo_id = %s ORDER BY version DESC LIMIT 1", (archivo_id,), uno=True)
 
 
-def copiar_version(desde_archivo_id, a_archivo_id, usuario_id, origen, comentario=None, num=None):
+def copiar_version(desde_archivo_id, a_archivo_id, usuario_id, origen, comentario=None, num=None, nombre=None):
     """Nueva versión de a_archivo con el contenido (la misma clave de R2 o los mismos bytes) de otra versión."""
     v = version(desde_archivo_id, num)
     if not v:
         return None
     return agregar_version(a_archivo_id, v["tamano"], v["tipo"], v["sha256"], v["r2_key"],
-                           bytes(v["contenido"]) if v.get("contenido") is not None else None, usuario_id, origen, comentario)
+                           bytes(v["contenido"]) if v.get("contenido") is not None else None, usuario_id, origen, comentario, nombre)
 
 
 def renombrar_archivo(archivo_id, nombre, temporal=None):
@@ -431,10 +492,11 @@ def registrar(empresa_id, u, accion, carpeta_id=None, archivo_id=None, version=N
         print(f"[docs_sgc] bitácora: {e}")
 
 
-def descarga_reciente(empresa_id, usuario_id, archivo_id, origen, minutos=10):
-    return bool(_q("""SELECT 1 FROM docs_bitacora WHERE empresa_id = %s AND usuario_id = %s AND archivo_id = %s AND origen = %s
+def descarga_reciente(empresa_id, usuario_id, archivo_id, origen, minutos=10, nombre=None):
+    quien, val = ("usuario_id = %s", usuario_id) if usuario_id else ("usuario_id IS NULL AND usuario_nombre = %s", nombre)
+    return bool(_q(f"""SELECT 1 FROM docs_bitacora WHERE empresa_id = %s AND {quien} AND archivo_id = %s AND origen = %s
                       AND accion IN ('descargar', 'ver') AND en > NOW() - (%s || ' minutes')::interval LIMIT 1""",
-                   (empresa_id, usuario_id, archivo_id, origen, str(int(minutos))), uno=True))
+                   (empresa_id, val, archivo_id, origen, str(int(minutos))), uno=True))
 
 
 def bitacora(empresa_id, desde=None, hasta=None, usuario_id=None, accion=None, archivo_id=None, texto=None, limite=1000):
