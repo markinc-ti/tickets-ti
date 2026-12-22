@@ -2625,6 +2625,18 @@ async function abrirDashboard() {
             ${puedeVerFlotilla ? `
               <div class="dash-tarjeta">
                 <div class="dash-tarjeta-header">
+                  <span class="dash-icono">🧾</span>
+                  <div>
+                    <div class="dash-titulo">Órdenes de compra: quién, cuándo y con qué documento</div>
+                    <div class="dash-total" style="font-size:12px; font-weight:400; color:var(--muted);">Por mes: quién creó cada OC y a qué hora, y la recepción o compra con que se relacionó</div>
+                  </div>
+                </div>
+                <button class="secondary" style="width:100%; margin-top:14px; font-size:11px; padding:7px;" onclick="abrirOCTrazaDashboard()">🔎 Consultar</button>
+              </div>
+            ` : ''}
+            ${puedeVerFlotilla ? `
+              <div class="dash-tarjeta">
+                <div class="dash-tarjeta-header">
                   <span class="dash-icono">⚖️</span>
                   <div>
                     <div class="dash-titulo">Peso de los artículos</div>
@@ -4848,6 +4860,153 @@ function excelArticulosPeso() {
   const libro = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(filas), 'Peso de articulos');
   XLSX.writeFile(libro, `peso_articulos_${new Date().toISOString().slice(0, 10)}.xlsx`);
+}
+
+// ===== Órdenes de compra: quién y cuándo la crea, y con qué documento se relaciona =====
+// Usa la consulta genérica /api/direccion/consultas/ordenes_compra (la misma que ve la app).
+const OCTZ = { r: null, abierto: null };
+
+function _octzMes(delta) {
+  const el = document.getElementById('octzMes');
+  const [y, m] = el.value.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  el.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  cargarOCTraza();
+}
+
+async function abrirOCTrazaDashboard() {
+  const hoy = new Date();
+  const mes = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
+  document.getElementById('modalContent').innerHTML = `
+    <button class="close-btn" onclick="cerrarModal()">cerrar</button>
+    <h2>🧾 Órdenes de compra: quién, cuándo y con qué documento</h2>
+    <p style="font-size:12px; color:var(--muted);">Cada orden de compra de Microsip del mes: quién la creó y a qué hora, y la recepción o compra con que se relacionó
+      (y quién la hizo). Toca una OC para ver todos sus documentos.</p>
+    <div class="row-2">
+      <div class="field"><label>Mes</label>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="secondary" style="padding:6px 10px;" onclick="_octzMes(-1)">◀</button>
+          <input type="month" id="octzMes" value="${mes}" onchange="cargarOCTraza()" style="flex:1;" />
+          <button class="secondary" style="padding:6px 10px;" onclick="_octzMes(1)">▶</button>
+        </div></div>
+      <div class="field"><label>Mostrar</label><select id="octzFiltro" onchange="pintarOCTraza()">
+        <option value="">Todas</option><option value="con">Con recepción o compra</option><option value="sin">Sin documento relacionado</option>
+        <option value="P">Pendientes</option><option value="N">Sin recibir</option><option value="E">Parciales</option>
+        <option value="R">Recibidas</option><option value="C">Canceladas</option></select></div>
+    </div>
+    <div class="row-2">
+      <div class="field"><label>Creada por</label><select id="octzUsuario" onchange="pintarOCTraza()"><option value="">Todos</option></select></div>
+      <div class="field"><label>Buscar OC, proveedor, pedido o documento</label><input type="text" id="octzBuscar" placeholder="OCM1500, proveedor, AMI156, RCM…" oninput="pintarOCTraza()" /></div>
+    </div>
+    <div id="octzContenido"></div>`;
+  abrirModal('admin');
+  await cargarOCTraza();
+}
+
+async function cargarOCTraza() {
+  const cont = document.getElementById('octzContenido');
+  if (!cont) return;
+  const v = document.getElementById('octzMes').value;
+  if (!/^\d{4}-\d{2}$/.test(v)) return;
+  const [y, m] = v.split('-').map(Number);
+  const ult = new Date(y, m, 0).getDate();
+  const periodo = `${v}-01..${v}-${String(ult).padStart(2, '0')}`;
+  cont.innerHTML = '<p style="font-size:12px; color:var(--muted);">Consultando Microsip…</p>';
+  try {
+    OCTZ.r = await api(`/api/direccion/consultas/ordenes_compra?periodo=${encodeURIComponent(periodo)}`);
+    OCTZ.abierto = null;
+    const sel = document.getElementById('octzUsuario'), antes = sel.value;
+    const usuarios = [...new Set((OCTZ.r.tablas[0].filas || []).map(x => x.usuario))].sort();
+    sel.innerHTML = '<option value="">Todos</option>' + usuarios.map(u => `<option ${u === antes ? 'selected' : ''}>${escapeHtml(u)}</option>`).join('');
+    pintarOCTraza();
+  } catch (e) {
+    cont.innerHTML = `<p style="font-size:12px; color:var(--copper);">${escapeHtml(e.message)}</p>`;
+  }
+}
+
+function _octzF(v) { if (!v) return ''; const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : escapeHtml(String(v)); }
+function _octzDH(v) { if (!v) return ''; const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : escapeHtml(String(v)); }
+function _octzD(n) { return '$' + Number(n || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+
+function verDocsOCTraza(folio) { OCTZ.abierto = OCTZ.abierto === folio ? null : folio; pintarOCTraza(); }
+
+function _octzFiltradas() {
+  const r = OCTZ.r; if (!r) return [];
+  const f = document.getElementById('octzFiltro').value, u = document.getElementById('octzUsuario').value;
+  const q = (document.getElementById('octzBuscar').value || '').trim().toUpperCase();
+  return (r.tablas[0].filas || []).filter(x =>
+    (!f || (f === 'con' ? !!x.primer_doc : f === 'sin' ? (!x.primer_doc && x.estatus_c !== 'C') : x.estatus_c === f)) &&
+    (!u || x.usuario === u) &&
+    (!q || [x.folio, x.proveedor, x.pedido, x.relacionado, x.descripcion, x.usuario].join(' ').toUpperCase().includes(q)));
+}
+
+function pintarOCTraza() {
+  const cont = document.getElementById('octzContenido');
+  if (!cont || !OCTZ.r) return;
+  const r = OCTZ.r, filas = _octzFiltradas(), rel = r.tablas[1].filas || [], usr = r.tablas[2].filas || [];
+  const fmt = x => x.formato === 'dinero' ? _octzD(x.valor) : Number(x.valor || 0).toLocaleString('es-MX');
+  const chip = e => ({ R: '#2E9E6B', E: '#E6A014', P: '#3B82C4', N: '#8A8F94', C: '#D8192F' }[e] || '#8A8F94');
+  const detalle = folio => `<tr><td colspan="9" style="background:rgba(155,157,159,0.08); padding:8px 12px;">
+      ${(() => { const o = filas.find(x => x.folio === folio) || {}; return `<div style="font-size:12px; margin-bottom:6px;">
+        ${o.descripcion ? `<b>Descripción:</b> ${escapeHtml(o.descripcion)}<br>` : ''}${o.almacen ? `<b>Almacén:</b> ${escapeHtml(o.almacen)} · ` : ''}
+        ${o.fecha_entrega ? `<b>Entrega pedida:</b> ${_octzF(o.fecha_entrega)} · ` : ''}${o.cancelo ? `<b style="color:#D8192F;">Cancelada por ${escapeHtml(o.cancelo)} el ${_octzDH(o.cancelado_el)}</b>` : ''}</div>`; })()}
+      <table class="users" style="font-size:12px;"><thead><tr><th>Documento</th><th>Folio</th><th>Viene de</th><th>Fecha</th><th>Creado el</th><th>Creado por</th><th>Estatus</th><th style="text-align:right;">Importe</th><th style="text-align:right;">Días desde la OC</th></tr></thead><tbody>
+      ${rel.filter(d => d.oc === folio).map(d => `<tr><td>${escapeHtml(d.tipo)}</td><td><b>${escapeHtml(d.folio)}</b></td><td>${escapeHtml(d.viene_de)}</td>
+        <td>${_octzF(d.fecha)}</td><td>${_octzDH(d.creado)}</td><td>${escapeHtml(d.usuario || '')}</td><td>${escapeHtml(d.estatus)}</td>
+        <td style="text-align:right;">${_octzD(d.importe)}</td><td style="text-align:right;">${d.dias_desde_oc ?? ''}</td></tr>`).join('')
+        || '<tr><td colspan="9" style="color:var(--muted);">Sin recepción ni compra relacionada todavía.</td></tr>'}
+      </tbody></table></td></tr>`;
+  cont.innerHTML = `
+    <div style="font-size:12px; color:var(--muted); margin:4px 0 10px;">${escapeHtml(r.subtitulo || '')}</div>
+    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:12px;">
+      ${r.resumen.map(x => `<div class="dash-tarjeta" style="padding:10px;"><div style="font-size:11px; color:var(--muted);">${escapeHtml(x.etiqueta)}</div>
+        <div style="font-size:18px; font-weight:700;">${fmt(x)}</div></div>`).join('')}
+    </div>
+    <h4 style="margin:10px 0 6px;">Por persona</h4>
+    <div style="overflow-x:auto;"><table class="users" style="font-size:12px;"><thead><tr><th>Usuario Microsip</th><th style="text-align:right;">OC</th><th style="text-align:right;">Importe</th>
+      <th style="text-align:right;">Con recepción/compra</th><th style="text-align:right;">Sin documento</th><th style="text-align:right;">Canceladas</th><th style="text-align:right;">Días prom.</th><th>Primera</th><th>Última</th></tr></thead><tbody>
+      ${usr.map(u => `<tr style="cursor:pointer;" onclick="document.getElementById('octzUsuario').value='${escapeHtml(u.usuario)}'; pintarOCTraza();">
+        <td><b>${escapeHtml(u.usuario)}</b></td><td style="text-align:right;">${u.ocs}</td><td style="text-align:right;">${_octzD(u.importe)}</td>
+        <td style="text-align:right;">${u.recibidas}</td><td style="text-align:right;">${u.sin_doc}</td><td style="text-align:right;">${u.canceladas}</td>
+        <td style="text-align:right;">${u.dias_prom ?? ''}</td><td>${_octzDH(u.primera)}</td><td>${_octzDH(u.ultima)}</td></tr>`).join('') || '<tr><td colspan="9" style="color:var(--muted);">Sin órdenes de compra en el mes.</td></tr>'}
+    </tbody></table></div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin:14px 0 6px; flex-wrap:wrap; gap:6px;">
+      <h4 style="margin:0;">Órdenes de compra (${filas.length})</h4>
+      <button class="secondary" style="font-size:12px; padding:5px 10px;" onclick="excelOCTraza()">📊 Excel</button>
+    </div>
+    <div style="overflow-x:auto;"><table class="users" style="font-size:12px;"><thead><tr><th>OC</th><th>Fecha</th><th>Creada el / por</th><th>Proveedor</th>
+      <th style="text-align:right;">Importe</th><th>Estatus</th><th>Pedido</th><th>Documento relacionado</th><th style="text-align:right;">Días</th></tr></thead><tbody>
+      ${filas.map(x => `<tr style="cursor:pointer;" onclick="verDocsOCTraza('${escapeHtml(x.folio)}')">
+        <td><b>${escapeHtml(x.folio)}</b></td><td>${_octzF(x.fecha)}</td>
+        <td>${_octzDH(x.creado)}<div style="font-size:11px; color:var(--muted);">${escapeHtml(x.usuario)}</div></td>
+        <td>${escapeHtml(x.proveedor)}</td><td style="text-align:right;">${_octzD(x.importe)}</td>
+        <td><span style="color:${chip(x.estatus_c)}; font-weight:700;">● ${escapeHtml(x.estatus)}</span></td>
+        <td>${escapeHtml(x.pedido || '')}</td>
+        <td>${x.primer_doc ? `${escapeHtml(x.primer_doc)}<div style="font-size:11px; color:var(--muted);">${_octzF(x.primer_fecha)} · ${escapeHtml(x.primer_usuario || '')}${x.n_relacionados > 1 ? ` · +${x.n_relacionados - 1} más` : ''}</div>` : '<span style="color:var(--muted);">—</span>'}</td>
+        <td style="text-align:right;">${x.dias_a_recibir ?? ''}</td></tr>${OCTZ.abierto === x.folio ? detalle(x.folio) : ''}`).join('')
+        || '<tr><td colspan="9" style="color:var(--muted);">Nada con este filtro.</td></tr>'}
+    </tbody></table></div>`;
+}
+
+function excelOCTraza() {
+  if (!OCTZ.r || typeof XLSX === 'undefined') return;
+  const filas = _octzFiltradas(), folios = new Set(filas.map(x => x.folio));
+  const hoja1 = filas.map(x => ({ 'OC': x.folio, 'Fecha OC': x.fecha, 'Creada el': x.creado, 'Creada por': x.usuario, 'Proveedor': x.proveedor,
+    'Almacén': x.almacen, 'Importe': x.importe, 'Estatus': x.estatus, 'Pedido relacionado': x.pedido, 'Primer documento relacionado': x.primer_doc,
+    'Fecha 1er documento': x.primer_fecha, 'Lo hizo': x.primer_usuario, 'Días OC → recepción': x.dias_a_recibir,
+    'Último documento': x.ultimo_doc, 'Fecha último': x.ultimo_fecha, 'Todos los relacionados': x.relacionado,
+    'Cancelada por': x.cancelo, 'Cancelada el': x.cancelado_el, 'Descripción': x.descripcion }));
+  const hoja2 = (OCTZ.r.tablas[1].filas || []).filter(d => folios.has(d.oc)).map(d => ({ 'OC': d.oc, 'Fecha OC': d.oc_fecha, 'OC creada por': d.oc_usuario,
+    'Proveedor': d.proveedor, 'Documento': d.tipo, 'Folio': d.folio, 'Viene de': d.viene_de, 'Fecha': d.fecha, 'Creado el': d.creado,
+    'Creado por': d.usuario, 'Estatus': d.estatus, 'Importe': d.importe, 'Días desde la OC': d.dias_desde_oc }));
+  const hoja3 = (OCTZ.r.tablas[2].filas || []).map(u => ({ 'Usuario Microsip': u.usuario, 'OC creadas': u.ocs, 'Importe': u.importe,
+    'Con recepción/compra': u.recibidas, 'Sin documento': u.sin_doc, 'Canceladas': u.canceladas, 'Días prom. a recibir': u.dias_prom,
+    'Primera OC': u.primera, 'Última OC': u.ultima }));
+  const libro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(hoja1), 'Ordenes de compra');
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(hoja2), 'Documentos relacionados');
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(hoja3), 'Por persona');
+  XLSX.writeFile(libro, `ordenes_compra_${document.getElementById('octzMes').value}.xlsx`);
 }
 
 // ===== Pedidos: % pagado (anticipos del cliente en Punto de Venta) y orden de compra =====
@@ -29590,7 +29749,7 @@ async function abrirReportesSoporte() {
 }
 function _srepTodos() { return SREP.cat.catalogo.flatMap(c => c.reportes.map(r => ({ ...r, categoria: c.categoria }))); }
 function _srepTarjeta(r, extra) {
-  return `<button class="secondary" style="text-align:left; padding:12px 14px; display:block; width:100%; height:100%; white-space:normal;" onclick="abrirReporteSoporte('${r.id}')">
+  return `<button class="secondary" style="text-align:left; padding:12px 14px; display:block; width:100%; height:100%; white-space:normal;" onclick="abrirReporteFijoSoporte('${r.id}')">
     <div style="font-weight:700; font-size:14px; margin-bottom:4px;">${escapeHtml(r.titulo)}${r.costos ? ' <span title="Solo Administración" style="font-size:11px;">🔒</span>' : ''}</div>
     <div style="font-size:12px; color:var(--muted); line-height:1.35; text-transform:none; letter-spacing:0;">${escapeHtml(r.descripcion)}</div>${extra || ''}</button>`;
 }
@@ -29608,7 +29767,7 @@ function pintarCatalogoReportesSoporte() {
       <div style="${grid}">${c.reportes.map(r => _srepTarjeta(r)).join('')}</div>`).join('')}
     ${!SREP.cat.ve_costos ? '<p style="font-size:11px; color:var(--muted);">Los reportes con costos solo los ve Administración.</p>' : ''}`;
 }
-function abrirReporteSoporte(id) {
+function abrirReporteFijoSoporte(id) {
   SREP.actual = _srepTodos().find(r => r.id === id); SREP.datos = null;
   if (!SREP.actual) return;
   const o = SREP.cat.opciones || {}, f = SREP.f, sinF = SREP_SIN_FECHAS.includes(id);
@@ -29622,7 +29781,7 @@ function abrirReporteSoporte(id) {
     <p style="font-size:12px; color:var(--muted); margin-top:0;">${escapeHtml(SREP.actual.categoria)} · ${escapeHtml(SREP.actual.descripcion)}</p>
     <div class="dash-tarjeta" style="padding:12px; margin-bottom:12px;">
       ${id === 'ficha' ? `<label style="font-size:12px;">Número de serie<br><input id="srep_serie" value="${escapeHtml(f.serie)}" placeholder="Ej. PY2025-00123" style="min-width:240px;" onkeydown="if(event.key==='Enter') generarReporteSoporte()"></label>` : ''}
-      ${!sinF ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">${rangos.map(([k, t]) => `<button class="secondary" style="padding:5px 11px; font-size:12px; ${f.rango === k ? 'background:var(--copper); color:#fff;' : ''}" onclick="SREP.f.rango='${k}'; abrirReporteSoporte('${id}')">${t}</button>`).join('')}</div>
+      ${!sinF ? `<div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px;">${rangos.map(([k, t]) => `<button class="secondary" style="padding:5px 11px; font-size:12px; ${f.rango === k ? 'background:var(--copper); color:#fff;' : ''}" onclick="SREP.f.rango='${k}'; abrirReporteFijoSoporte('${id}')">${t}</button>`).join('')}</div>
         <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">
           <label style="font-size:12px;">Desde<br><input type="date" id="srep_desde" value="${f.desde}" onchange="SREP.f.rango='rango'"></label>
           <label style="font-size:12px;">Hasta<br><input type="date" id="srep_hasta" value="${f.hasta}" onchange="SREP.f.rango='rango'"></label>` : '<div style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end;">'}

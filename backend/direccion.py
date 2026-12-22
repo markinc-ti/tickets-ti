@@ -727,6 +727,50 @@ def _c_pedidos_pagos(cfg, p):
                                   for x in ped for f in x["facturas"]]}]}
 
 
+def _c_ordenes_compra(cfg, p):
+    """Órdenes de compra del periodo: quién y cuándo se crearon y con qué documento se relacionan."""
+    import microsip_oc_traza as oct
+    ini, fin, et = rango_periodo(p.get("periodo"), "mes")
+    if not ini:
+        hoy = db.ahora().date()
+        ini, fin, et = hoy.replace(day=1).isoformat(), (hoy + timedelta(days=1)).isoformat(), "Este mes"
+    r = oct.reporte(cfg, ini, fin)
+    oc = r["ordenes"]
+    vivas = [x for x in oc if x["estatus_c"] != "C"]
+    dias = [x["dias_a_recibir"] for x in oc if x["dias_a_recibir"] is not None]
+    sub = et + (" · Aviso: " + "; ".join(r["avisos"]) if r["avisos"] else "")
+    f = lambda v: _iso(v) if v else None
+    return {"subtitulo": sub,
+            "resumen": [{"etiqueta": "Órdenes de compra", "valor": len(oc), "formato": "numero"},
+                        {"etiqueta": "Importe (sin canceladas)", "valor": round(sum(x["importe"] for x in vivas), 2), "formato": "dinero"},
+                        {"etiqueta": "Con recepción o compra", "valor": sum(1 for x in oc if x["primer_doc"]), "formato": "numero"},
+                        {"etiqueta": "Sin documento relacionado", "valor": sum(1 for x in vivas if not x["primer_doc"]), "formato": "numero"},
+                        {"etiqueta": "Canceladas", "valor": sum(1 for x in oc if x["estatus_c"] == "C"), "formato": "numero"},
+                        {"etiqueta": "Días promedio OC → recepción", "valor": round(sum(dias) / len(dias), 1) if dias else 0, "formato": "numero"},
+                        {"etiqueta": "Personas que crearon OC", "valor": len(r["usuarios"]), "formato": "numero"}],
+            "tablas": [{"titulo": "Órdenes de compra",
+                        "columnas": [_col("folio", "OC"), _col("fecha", "Fecha OC", "fecha"), _col("creado", "Creada el"),
+                                     _col("usuario", "Creada por"), _col("proveedor", "Proveedor"), _col("importe", "Importe", "dinero"),
+                                     _col("estatus", "Estatus"), _col("pedido", "Pedido relacionado"),
+                                     _col("primer_doc", "Primer documento relacionado"), _col("primer_fecha", "Fecha", "fecha"),
+                                     _col("primer_usuario", "Lo hizo"), _col("dias_a_recibir", "Días", "numero"),
+                                     _col("relacionado", "Todos los documentos relacionados")],
+                        "filas": [{**x, "fecha": f(x["fecha"]), "primer_fecha": f(x["primer_fecha"]), "ultimo_fecha": f(x["ultimo_fecha"]),
+                                   "fecha_entrega": f(x["fecha_entrega"])} for x in oc]},
+                       {"titulo": "Documentos relacionados",
+                        "columnas": [_col("oc", "OC"), _col("oc_fecha", "Fecha OC", "fecha"), _col("oc_usuario", "OC creada por"),
+                                     _col("tipo", "Documento"), _col("folio", "Folio"), _col("viene_de", "Viene de"),
+                                     _col("fecha", "Fecha", "fecha"), _col("creado", "Creado el"), _col("usuario", "Creado por"),
+                                     _col("estatus", "Estatus"), _col("importe", "Importe", "dinero"), _col("dias_desde_oc", "Días desde la OC", "numero")],
+                        "filas": [{**x, "oc_fecha": f(x["oc_fecha"]), "fecha": f(x["fecha"])} for x in r["relacionados"]]},
+                       {"titulo": "Por persona",
+                        "columnas": [_col("usuario", "Usuario Microsip"), _col("ocs", "OC creadas", "numero"), _col("importe", "Importe", "dinero"),
+                                     _col("recibidas", "Con recepción/compra", "numero"), _col("sin_doc", "Sin documento", "numero"),
+                                     _col("canceladas", "Canceladas", "numero"), _col("dias_prom", "Días prom. a recibir", "numero"),
+                                     _col("primera", "Primera OC"), _col("ultima", "Última OC")],
+                        "filas": r["usuarios"]}]}
+
+
 # Consultas que ve el CEO en la app (Dirección → Consultas)
 CONSULTAS = [
     {"clave": "ventas", "titulo": "Ventas por sucursal", "icono": "ventas",
@@ -770,6 +814,10 @@ CONSULTAS = [
      "descripcion": "Unidades en pedidos sin cancelar: por modelo, sucursal, estado y mejores clientes.",
      "parametros": [{"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "todo", "permite_todo": True,
                      "permite_rango": True}], "fn": _c_unidades},
+    {"clave": "ordenes_compra", "titulo": "Órdenes de compra: quién, cuándo y con qué documento", "icono": "pedidos",
+     "descripcion": "Quién creó cada orden de compra y a qué hora, y la recepción o compra con que se relacionó (quién y cuándo).",
+     "parametros": [{"clave": "periodo", "tipo": "periodo", "etiqueta": "Periodo", "defecto": "mes", "permite_rango": True}],
+     "fn": _c_ordenes_compra},
 ]
 
 
