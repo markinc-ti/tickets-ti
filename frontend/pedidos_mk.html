@@ -52,6 +52,7 @@
   .barra div { height: 8px; border-radius: 5px; transition: width .8s; }
   .tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 7px; padding: 2px 7px; margin: 2px 4px 0 0; }
   .tag.ok { background: #e6f5ec; color: var(--ok); } .tag.warn { background: #fff3e0; color: var(--ambar); } .tag.no { background: #eef0f3; color: var(--gris); } .tag.mal { background: #fdecec; color: var(--rojo); }
+  .tag.uni { background: #e8f0fe; color: #1a56c4; } .tag.mue { background: #f6ede4; color: #7c4a1e; }
   .err { color: var(--rojo); font-weight: 600; min-height: 16px; font-size: 13px; margin-top: 6px; }
   .modal-fondo { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: flex-start; justify-content: center; padding: 30px 12px; overflow: auto; z-index: 20; }
   .modal { background: #fff; border-radius: 14px; padding: 18px; width: 100%; max-width: 820px; border-top: 5px solid var(--acento); }
@@ -96,6 +97,8 @@ const colorPct = p => p >= 100 ? 'var(--ok)' : p > 0 ? 'var(--ambar)' : 'var(--r
 // ---------- filtros ----------
 const FILTROS = [
   ['', 'Todos', x => true],
+  ['unidades', '🦷 Unidades', x => x.unidades > 0],
+  ['muebles', '🪑 Muebles', x => x.muebles > 0],
   ['urgente', '🔴 Urgentes', x => x.prioridad === 1],
   ['urgsinoc', '🔴 Urgentes sin OC', x => !!x.urgente_sin_oc],
   ['proxima', '🟡 Próximos', x => x.prioridad === 2],
@@ -104,7 +107,7 @@ const FILTROS = [
   ['cero', 'Sin pago', x => !x.pagado],
   ['sinoc', 'Sin OC', x => x.oc === 'Sin OC'],
   ['ocenv', '✉ OC pedida al proveedor', x => !!x.oc_enviada],
-  ['ocnoenv', '⚠ OC sin enviar', x => x.oc !== 'Sin OC' && !x.oc_enviada],
+  ['ocnoenv', '⚠ OC sin enviar', x => x.oc !== 'Sin OC' && !x.oc_enviada && !x.oc_solo_mueble],
   ['sinfac', 'Sin factura ni remisión', x => sinFac(x)],
   ['pagsinfac', 'Pagados 100% sin factura', x => sinFac(x) && x.porcentaje >= 100],
 ];
@@ -171,7 +174,7 @@ function pintar() {
     </div>
     <div id="lista"></div>
     <p class="muted" style="margin-top:10px;">Prioridad por la fecha de entrega al cliente (días hábiles): 🔴 inmediata, vencida o ≤ 20 días — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.
-      ✉ = la orden de compra se mandó por correo al proveedor desde Microsip. Datos de Microsip en vivo (solo lectura).</p>`;
+      ✉ = la orden de compra se mandó por correo al proveedor desde Microsip; 🪑 = orden de compra de mueble (no se envía por correo, no cuenta como pendiente). Datos de Microsip en vivo (solo lectura).</p>`;
   pintarLista();
 }
 
@@ -181,15 +184,25 @@ function pintarLista() {
     <div class="tarjeta ped ${x.urgente_sin_oc ? 'urgsinoc' : ''}" onclick="ver(${esc(JSON.stringify(x.folio))})">
       <div><div class="folio">${esc(x.folio)}</div><div class="muted">${fecha(x.fecha)}</div><span class="sem s${x.prioridad || 4}">${esc(x.semaforo || '')}</span></div>
       <div><b>${esc(x.cliente)}</b>${x.sucursal ? `<div class="muted">${esc(x.sucursal)}</div>` : ''}
+        ${x.unidades ? `<span class="tag uni">🦷 ${x.unidades} unidad${x.unidades == 1 ? '' : 'es'} dental${x.unidades == 1 ? '' : 'es'}</span>` : ''}${x.muebles ? `<span class="tag mue">🪑 ${x.muebles} mueble${x.muebles == 1 ? '' : 's'}</span>` : ''}
         <div class="muted">Entrega: ${esc(x.entrega || 'Sin fecha')}</div>${x.urgente_sin_oc ? '<div style="color:var(--rojo); font-size:12px; font-weight:700;">⚠ Ya debería tener orden de compra</div>' : ''}</div>
       <div><div class="fila" style="justify-content:space-between;"><span class="muted">${dinero(x.pagado)} de ${dinero(x.total)}</span>
         <b style="color:${colorPct(x.porcentaje)};">${x.porcentaje}%</b></div>
         <div class="barra"><div style="width:${Math.min(100, x.porcentaje)}%; background:${colorPct(x.porcentaje)};"></div></div>
         ${x.saldo > 0 ? `<div class="muted">Falta ${dinero(x.saldo)}</div>` : ''}</div>
-      <div>${x.oc === 'Sin OC' ? '<span class="tag no">Sin orden de compra</span>' : `<span class="tag ok">OC ${esc(x.oc)}</span><br>${x.oc_enviada ? '<span class="tag ok">✉ Pedida al proveedor</span>' : '<span class="tag warn">⚠ OC sin enviar por correo</span>'}`}
+      <div>${x.oc === 'Sin OC' ? '<span class="tag no">Sin orden de compra</span>' : ocTags(x)}
         <br>${sinFac(x) ? '<span class="tag no">Sin factura ni remisión</span>' : `<span class="tag ok">🧾 ${esc(x.facturacion)}</span>`}
         ${x.estatus && M.f.estado === 'todos' ? `<br><span class="tag no">${esc(x.estatus)}</span>` : ''}</div>
     </div>`).join('') : '<div class="tarjeta muted">Sin pedidos con este filtro.</div>');
+}
+
+function ocTags(x) {
+  const ocs = M.r.tablas[2].filas.filter(o => o.pedido === x.folio);
+  const prod = ocs.filter(o => !o.es_mueble), mue = ocs.filter(o => o.es_mueble);
+  let h = prod.map(o => `<span class="tag ok">OC ${esc(o.oc)} · ${esc(o.estatus)}</span>`).join('');
+  if (prod.length) h += `<br>${x.oc_enviada ? '<span class="tag ok">✉ Pedida al proveedor</span>' : '<span class="tag warn">⚠ OC sin enviar por correo</span>'}`;
+  if (mue.length) h += `${prod.length ? '<br>' : ''}${mue.map(o => `<span class="tag mue">🪑 OC de mueble ${esc(o.oc)} · ${esc(o.estatus)}</span>`).join('')}`;
+  return h || `<span class="tag ok">OC ${esc(x.oc)}</span>`;
 }
 
 function ver(folio) {
@@ -212,9 +225,10 @@ function ver(folio) {
       ${posp.slice().reverse().map(h => `<tr><td>${fecha(String(h.creado_en || '').slice(0, 10))}</td><td>${h.fecha_anterior ? fecha(h.fecha_anterior) : 'Sin fecha'}</td><td>${fecha(h.fecha_nueva)}</td><td>${esc(h.motivo || '')}</td><td>${esc(h.usuario || '')}</td></tr>`).join('')}</table>` : ''}
     <h3>Pagos aplicados</h3>${pagos.length ? `<table><tr><th>Origen</th><th>Ticket / cobro</th><th>Fecha</th><th>Forma / concepto</th><th style="text-align:right;">Aplicado</th></tr>
       ${pagos.map(p => `<tr><td>${esc(p.origen || 'Punto de venta')}</td><td>${esc(p.ticket)}</td><td>${fecha(p.fecha)}</td><td>${esc(p.forma)}</td><td style="text-align:right;">${dinero(p.aplicado)}${p.importe > p.aplicado + 0.01 ? ` <span class="muted">(de ${dinero(p.importe)})</span>` : ''}</td></tr>`).join('')}</table>` : '<div class="muted">Sin anticipos encontrados.</div>'}
-    <h3>Órdenes de compra</h3>${ocs.length ? `<table><tr><th>OC</th><th>Fecha</th><th>Estatus</th><th>Proveedor</th><th>Creada por</th><th>¿Se pidió al proveedor?</th></tr>
-      ${ocs.map(o => `<tr><td><b>${esc(o.oc)}</b></td><td>${fecha(o.fecha)}</td><td>${esc(o.estatus)}</td><td>${esc(o.proveedor)}</td><td>${esc(o.creada_por || '')}</td>
-        <td>${o.enviado ? `<span class="tag ok">✉ Sí, enviada por correo</span> ${fechaHora(o.enviado_el)}${o.correo ? `<div class="muted">a ${esc(o.correo)}</div>` : ''}` : '<span class="tag warn">⚠ No se ha enviado por correo</span>'}</td></tr>`).join('')}</table>`
+    <h3>Órdenes de compra</h3>${ocs.length ? `<table><tr><th>OC</th><th>Tipo</th><th>Fecha</th><th>Estatus</th><th>Proveedor</th><th>Creada por</th><th>¿Se pidió al proveedor?</th></tr>
+      ${ocs.map(o => `<tr><td><b>${esc(o.oc)}</b></td><td>${o.es_mueble ? '<span class="tag mue">🪑 Mueble</span>' : 'Producto'}</td><td>${fecha(o.fecha)}</td><td>${esc(o.estatus)}</td><td>${esc(o.proveedor)}</td><td>${esc(o.creada_por || '')}</td>
+        <td>${o.enviado ? `<span class="tag ok">✉ Sí, enviada por correo</span> ${fechaHora(o.enviado_el)}${o.correo ? `<div class="muted">a ${esc(o.correo)}</div>` : ''}`
+          : o.es_mueble ? '<span class="muted">No aplica: la OC de mueble no se envía por correo</span>' : '<span class="tag warn">⚠ No se ha enviado por correo</span>'}</td></tr>`).join('')}</table>`
       : '<div class="muted">Ninguna orden de compra menciona este pedido.</div>'}
     <h3>Factura / remisión</h3>${facs.length ? `<table><tr><th>Tipo</th><th>Folio</th><th>Fecha</th><th style="text-align:right;">Total</th></tr>
       ${facs.map(f => `<tr><td>${esc(f.tipo)}</td><td>${esc(f.folio)}</td><td>${fecha(f.fecha)}</td><td style="text-align:right;">${dinero(f.total)}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no tiene factura ni remisión ligada.</div>'}`);

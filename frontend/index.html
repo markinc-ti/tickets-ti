@@ -5032,6 +5032,7 @@ async function abrirPedidosPagosDashboard() {
         <option value="100">Pagados al 100%</option><option value="parcial">Con abono parcial</option>
         <option value="cero">Sin pago</option><option value="sinoc">Sin orden de compra</option><option value="conoc">Con orden de compra</option>
         <option value="ocenv">✉ OC enviada al proveedor (correo)</option><option value="ocnoenv">⚠ Con OC pero sin enviar por correo</option>
+        <option value="unidades">🦷 Pedidos con unidad dental</option><option value="muebles">🪑 Pedidos con mueble</option>
         <option value="confac">Con factura o remisión</option><option value="sinfac">Sin factura ni remisión</option>
         <option value="pagsinfac">Pagados al 100% sin factura ni remisión</option></select></div>
     <div class="row-2">
@@ -5112,7 +5113,9 @@ function pintarPedidosPagos() {
     if (filtro === 'sinoc') return x.oc === 'Sin OC';
     if (filtro === 'conoc') return x.oc !== 'Sin OC';
     if (filtro === 'ocenv') return !!x.oc_enviada;
-    if (filtro === 'ocnoenv') return x.oc !== 'Sin OC' && !x.oc_enviada;
+    if (filtro === 'ocnoenv') return x.oc !== 'Sin OC' && !x.oc_enviada && !x.oc_solo_mueble;
+    if (filtro === 'unidades') return x.unidades > 0;
+    if (filtro === 'muebles') return x.muebles > 0;
     if (filtro === 'urgente') return x.prioridad === 1;
     if (filtro === 'urgsinoc') return !!x.urgente_sin_oc;
     if (filtro === 'proxima') return x.prioridad === 2;
@@ -5158,6 +5161,7 @@ function pintarPedidosPagos() {
       <b>Órdenes de compra</b>${ocs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">OC</th><th align="left">Fecha</th><th align="left">Estatus</th><th align="left">Proveedor</th><th align="left">Creada por</th><th align="left">¿Se pidió al proveedor?</th></tr>
         ${ocs.map(o => `<tr><td>${escapeHtml(o.oc)}</td><td>${_ppagFecha(o.fecha)}</td><td>${escapeHtml(o.estatus)}</td><td>${escapeHtml(o.proveedor)}</td><td>${escapeHtml(o.creada_por || '')}</td>
           <td>${o.enviado ? `<span style="color:#16a34a; font-weight:600;">✉ Sí, enviada por correo</span> el ${_ppagDH(o.enviado_el)}${o.correo ? `<div style="font-size:11px; color:var(--muted);">a ${escapeHtml(o.correo)}</div>` : ''}`
+              : o.es_mueble ? '<span style="color:#7c4a1e; font-weight:600;">🪑 OC de mueble</span> <span style="font-size:11px; color:var(--muted);">(no se envía por correo)</span>'
               : '<span style="color:#d97706; font-weight:600;">⚠ No se ha enviado por correo</span>'}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin-top:4px;">Ninguna orden de compra menciona este folio en su descripción.</div>'}
       <div style="margin-top:8px;"><b>Factura / remisión</b></div>${facs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">Tipo</th><th align="left">Folio</th><th align="left">Fecha</th><th align="right">Total</th></tr>
@@ -5191,7 +5195,9 @@ function pintarPedidosPagos() {
             ${x.saldo > 0 ? `<div style="font-size:10px; color:var(--muted);">Falta ${_ppagDinero(x.saldo)}</div>` : ''}</td>
           <td>${x.oc === 'Sin OC' ? '<span style="color:var(--muted);">Sin OC</span>' : `✅ ${escapeHtml(x.oc)}${x.oc_enviada
             ? '<div style="font-size:10px; color:#16a34a; font-weight:600;">✉ Pedida al proveedor</div>'
-            : '<div style="font-size:10px; color:#d97706; font-weight:600;">⚠ Sin enviar por correo</div>'}`}</td>
+            : x.oc_solo_mueble ? '' : '<div style="font-size:10px; color:#d97706; font-weight:600;">⚠ Sin enviar por correo</div>'}${x.oc_mueble
+            ? `<div style="font-size:10px; color:#7c4a1e; font-weight:600;">🪑 OC de mueble ${escapeHtml(x.oc_mueble)}</div>` : ''}`}${x.tipo_pedido
+            ? `<div style="font-size:10px; color:var(--muted);">${escapeHtml(x.tipo_pedido)}</div>` : ''}</td>
           <td>${!x.facturacion || x.facturacion.startsWith('Sin ') ? '<span style="color:var(--muted);">Sin factura ni remisión</span>' : `🧾 ${escapeHtml(x.facturacion)}`}</td>
           ${verEst ? `<td>${escapeHtml(x.estatus || '')}</td>` : ''}
         </tr>${PPAG.abierto === x.folio ? detalle(x.folio) : ''}`).join('')

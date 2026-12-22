@@ -86,6 +86,25 @@ def folio_visible(folio: str) -> str:
 _FOLIO_OC = re.compile(r"[A-Z]{1,6}\s*[-#]?\s*\d{1,9}")
 
 
+def tipos_articulos(cur, tabla_det, campo_doc, ids):
+    """{doc_id: {"unidades": n, "muebles": n}}: unidades dentales (artículo "UNIDAD DENTAL…") y muebles ("MUEBLE…")
+    que trae cada documento (pedido de venta u orden de compra)."""
+    out = {}
+    for lote in _lotes(ids):
+        cur.execute(f"""SELECT d.{campo_doc}, a.NOMBRE, d.UNIDADES FROM {tabla_det} d
+                        JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
+                        WHERE d.{campo_doc} IN ({','.join('?' * len(lote))})
+                          AND (UPPER(a.NOMBRE) STARTING WITH 'UNIDAD DENTAL' OR UPPER(a.NOMBRE) STARTING WITH 'MUEBLE')""", tuple(lote))
+        for did, nom, uni in cur.fetchall():
+            n = _t(nom).upper()
+            o = out.setdefault(did, {"unidades": 0, "muebles": 0})
+            if n.startswith("UNIDAD DENTAL"):
+                o["unidades"] += float(uni or 0)
+            elif n.startswith("MUEBLE"):
+                o["muebles"] += float(uni or 0)
+    return out
+
+
 def parece_folio_oc(texto) -> bool:
     """El campo FOLIO ORDEN DE COMPRA de los datos particulares trae a veces textos de ejemplo
     ("AQUI NUMERO DE FOLIO") o un proveedor ("JAMEC"): solo cuenta si parece folio (ej. OCM1457)."""
@@ -483,7 +502,7 @@ def _ordenes_compra(cur, claves, desde, folios_extra=()):
     for did, folio, fecha, est, desc, prov, env, fenv, mail, usr in filas:
         enviado = _t(env).upper() == "S" or bool(fenv)
         correo = "; ".join(x.strip() for x in _t(mail).replace("\r", " ").replace("\n", " ").split(";") if x.strip())
-        oc = {"folio": folio_visible(folio), "fecha": _d(fecha), "estatus": _EST_OC.get(_t(est), _t(est) or "—"),
+        oc = {"id": did, "folio": folio_visible(folio), "fecha": _d(fecha), "estatus": _EST_OC.get(_t(est), _t(est) or "—"),
               "proveedor": provs.get(prov) or "", "descripcion": _t(desc), "enviado": enviado,
               "enviado_el": _fecha_hora(fenv) if enviado else None, "correo": correo if enviado else "", "creada_por": _t(usr)}
         k_oc = clave_folio(folio)
@@ -491,6 +510,15 @@ def _ordenes_compra(cur, claves, desde, folios_extra=()):
             por_folio[k_oc] = oc
         for k in claves_en_texto(desc) & claves:
             out.setdefault(k, []).append(dict(oc))
+    # OC de mueble (el carpintero): no se manda por correo, así que no cuenta como "sin enviar".
+    todas = [*por_folio.values(), *(o for v in out.values() for o in v)]
+    try:
+        tip = tipos_articulos(cur, "DOCTOS_CM_DET", "DOCTO_CM_ID", {o["id"] for o in todas})
+    except Exception:
+        tip = {}
+    for o in todas:
+        o["es_mueble"] = bool((tip.get(o["id"]) or {}).get("muebles"))
+        o["tipo"] = "Mueble" if o["es_mueble"] else "Producto"
     return out, por_folio
 
 
@@ -531,6 +559,10 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
             facts = _facturacion(cur, {p["docto_ve_id"] for p in pedidos})
         except Exception as e:
             facts, errores["facturas/remisiones"] = {}, str(e)[-200:]
+        try:
+            tipos_ped = tipos_articulos(cur, "DOCTOS_VE_DET", "DOCTO_VE_ID", {p["docto_ve_id"] for p in pedidos})
+        except Exception as e:
+            tipos_ped, errores["unidades/muebles"] = {}, str(e)[-200:]
         try:
             ocs, ocs_folio = _ordenes_compra(cur, {p["clave"] for p in pedidos if p["clave"]}, desde - timedelta(days=30),
                                              [(p.get("_entrega") or {}).get("folio_oc") for p in pedidos])
@@ -596,12 +628,20 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
                               "proveedor": "", "descripcion": "Folio capturado por Compras en los datos particulares del pedido (no se encontró en Microsip)",
                               "enviado": False, "enviado_el": None, "correo": "", "creada_por": ""})
         p["ordenes_compra"] = lista
-        p["oc"] = ", ".join(f"{o['folio']} ({o['estatus']})" for o in lista) if lista else "Sin OC"
+        tp = tipos_ped.get(p["docto_ve_id"]) or {}
+        p["unidades"], p["muebles"] = tp.get("unidades", 0), tp.get("muebles", 0)
+        p["tipo_pedido"] = " + ".join(t for t, n in (("🦷 Unidad dental", p["unidades"]), ("🪑 Mueble", p["muebles"])) if n)
+        p["oc"] = ", ".join(f"{o['folio']} ({'Mueble · ' if o.get('es_mueble') else ''}{o['estatus']})" for o in lista) if lista else "Sin OC"
         p["tiene_oc"] = bool(lista)
-        env = [o for o in lista if o.get("enviado")]
+        normales = [o for o in lista if not o.get("es_mueble")]
+        oc_mueble = [o for o in lista if o.get("es_mueble")]
+        env = [o for o in normales if o.get("enviado")]
         p["oc_enviada"] = bool(env)
-        p["oc_envio"] = ("✉ Pedida al proveedor: " + ", ".join(f"{o['folio']} el {o['enviado_el'] or ''}".strip() for o in env)) if env else (
-            "Sin OC" if not lista else "⚠ OC sin enviar por correo al proveedor")
+        p["oc_solo_mueble"] = bool(oc_mueble) and not normales
+        p["oc_mueble"] = ", ".join(o["folio"] for o in oc_mueble)
+        base = ("✉ Pedida al proveedor: " + ", ".join(f"{o['folio']} el {o['enviado_el'] or ''}".strip() for o in env)) if env else (
+            "⚠ OC sin enviar por correo al proveedor" if normales else ("" if oc_mueble else "Sin OC"))
+        p["oc_envio"] = " · ".join(t for t in (base, f"🪑 OC de mueble {p['oc_mueble']} (no se envía por correo)" if oc_mueble else "") if t)
         fx = facts.get(p["docto_ve_id"]) or []
         p["facturas"] = fx
         p["tiene_factura"] = any(f["tipo"] == "Factura" for f in fx)
