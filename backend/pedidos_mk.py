@@ -19,7 +19,10 @@ distribuidor pero en el rojo de Mark·Inc.
 - Link de avance (para Dirección): /avance/{token}, página pública con la silla dental que avanza por las etapas del
   pedido (recibido → anticipo → orden de compra → pedida al proveedor → llegó a CEDIS → facturado → entregado).
   Tabla pm_links; se puede desactivar. Los datos se leen de Microsip al abrir el link (caché de 10 min).
+- Link de lista (tipo 'lista'): el mismo /avance/{token} con todos los pedidos del filtro que estaba elegido
+  (ej. 🦷 Unidades) — cada uno con su silla, etapa, vendedor y las unidades/muebles que lleva.
 """
+import json
 import os
 import secrets
 import threading
@@ -84,7 +87,9 @@ def _asegurar():
                 activo BOOLEAN NOT NULL DEFAULT TRUE,
                 creado_por TEXT,
                 creado_en TIMESTAMP DEFAULT NOW()
-            );""")
+            );
+            ALTER TABLE pm_links ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'pedido';
+            ALTER TABLE pm_links ADD COLUMN IF NOT EXISTS filtros TEXT;""")
         conn.commit()
         cur.close(); conn.close()
         _LISTO = True
@@ -340,6 +345,116 @@ def api_crear_link(datos: LinkIn, u: dict = Depends(cualquiera)):
     return {"token": token, "ruta": f"/avance/{token}"}
 
 
+FILTROS = {
+    "": ("Todos los pedidos", lambda p: True),
+    "unidades": ("🦷 Pedidos con unidad dental", lambda p: (p.get("unidades") or 0) > 0),
+    "muebles": ("🪑 Pedidos con mueble", lambda p: (p.get("muebles") or 0) > 0),
+    "urgente": ("🔴 Urgentes", lambda p: p.get("prioridad") == 1),
+    "urgsinoc": ("🔴 Urgentes sin OC", lambda p: bool(p.get("urgente_sin_oc"))),
+    "proxima": ("🟡 Próximos", lambda p: p.get("prioridad") == 2),
+    "100": ("Pagados 100%", lambda p: (p.get("porcentaje") or 0) >= 100),
+    "parcial": ("Con abono parcial", lambda p: 0 < (p.get("porcentaje") or 0) < 100),
+    "cero": ("Sin pago", lambda p: not p.get("pagado")),
+    "sinoc": ("Sin orden de compra", lambda p: not p.get("tiene_oc")),
+    "ocenv": ("✉ OC pedida al proveedor", lambda p: bool(p.get("oc_enviada"))),
+    "ocnoenv": ("⚠ OC sin enviar", lambda p: p.get("tiene_oc") and not p.get("oc_enviada") and not p.get("oc_solo_mueble")),
+    "sinfac": ("Sin factura ni remisión", lambda p: str(p.get("facturacion") or "").startswith("Sin ")),
+    "pagsinfac": ("Pagados 100% sin factura", lambda p: str(p.get("facturacion") or "").startswith("Sin ") and (p.get("porcentaje") or 0) >= 100),
+}
+
+
+class LinkListaIn(BaseModel):
+    filtro: str = ""
+    sucursal_id: Optional[int] = None
+    estado: str = "pendientes"
+    desde: Optional[str] = None
+    hasta: Optional[str] = None
+    vendedor: str = Field(default="", max_length=80)
+
+
+@router.post("/api/pm/links-lista")
+def api_crear_link_lista(datos: LinkListaIn, u: dict = Depends(cualquiera)):
+    if datos.filtro not in FILTROS:
+        raise HTTPException(status_code=400, detail="Filtro no válido.")
+    suc = u.get("sucursal_pm") or datos.sucursal_id or None
+    for v in (datos.desde, datos.hasta):
+        if v:
+            try:
+                date.fromisoformat(v[:10])
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Fecha no válida.")
+    filtros = json.dumps({"filtro": datos.filtro, "estado": "todos" if datos.estado == "todos" else "pendientes",
+                          "desde": (datos.desde or "")[:10] or None, "hasta": (datos.hasta or "")[:10] or None,
+                          "vendedor": datos.vendedor.strip()}, ensure_ascii=False, sort_keys=True)
+    ya = _q("""SELECT token FROM pm_links WHERE empresa_id = %s AND tipo = 'lista' AND activo AND filtros = %s
+               AND COALESCE(sucursal_id, 0) = %s ORDER BY creado_en DESC LIMIT 1""", (u["empresa_id"], filtros, suc or 0), uno=True)
+    if ya:
+        return {"token": ya["token"], "ruta": f"/avance/{ya['token']}"}
+    token = secrets.token_urlsafe(16)
+    _q("""INSERT INTO pm_links (token, empresa_id, docto_ve_id, folio, sucursal_id, tipo, filtros, creado_por)
+          VALUES (%s,%s,0,%s,%s,'lista',%s,%s)""",
+       (token, u["empresa_id"], FILTROS[datos.filtro][0][:40], suc, filtros, u.get("nombre") or u.get("username") or ""), commit=True)
+    return {"token": token, "ruta": f"/avance/{token}"}
+
+
+def _partidas_tipo(cfg, ids):
+    """{docto_ve_id: [{nombre, clave, unidades, tipo}]} solo unidades dentales y muebles."""
+    import microsip_pedidos_pagos as mpp
+    out = {}
+    con = microsip._conectar(cfg)
+    try:
+        cur = con.cursor()
+        for lote in mpp._lotes(ids):
+            cur.execute(f"""SELECT d.DOCTO_VE_ID, d.CLAVE_ARTICULO, a.NOMBRE, d.UNIDADES FROM DOCTOS_VE_DET d
+                            JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID WHERE d.DOCTO_VE_ID IN ({','.join('?' * len(lote))})
+                              AND (UPPER(a.NOMBRE) STARTING WITH 'UNIDAD DENTAL' OR UPPER(a.NOMBRE) STARTING WITH 'MUEBLE')""", tuple(lote))
+            for did, clave, nombre, uni in cur.fetchall():
+                n = (nombre.decode("latin-1", "replace") if isinstance(nombre, bytes) else (nombre or "")).strip()
+                out.setdefault(did, []).append({"clave": (clave or "").strip() if isinstance(clave, str) else "", "nombre": n,
+                                                "unidades": float(uni or 0), "tipo": "unidad" if n.upper().startswith("UNIDAD") else "mueble"})
+        return out
+    finally:
+        con.close()
+
+
+def _avance_lista(ln, cfg):
+    import microsip_pedidos_pagos as mpp
+    fl = json.loads(ln.get("filtros") or "{}")
+    titulo, fn = FILTROS.get(fl.get("filtro", ""), FILTROS[""])
+    try:
+        posp = pedidos_posponer.por_pedido(ln["empresa_id"])
+    except Exception:
+        posp = {}
+    r = mpp.reporte(cfg, ln.get("sucursal_id"), fl.get("desde"), fl.get("hasta"), solo_pendientes=fl.get("estado") != "todos", pospuestas=posp)
+    peds = [p for p in r["pedidos"] if fn(p) and (not fl.get("vendedor") or (p.get("vendedor") or "") == fl["vendedor"])]
+    try:
+        sucs = {s["sucursal_id"]: s["nombre"] for s in microsip.listar_sucursales_venta(cfg)}
+    except Exception:
+        sucs = {}
+    try:
+        arts = _partidas_tipo(cfg, {p["docto_ve_id"] for p in peds})
+    except Exception:
+        arts = {}
+    iso = lambda v: v.isoformat() if hasattr(v, "isoformat") else v
+    lista = []
+    for p in sorted(peds, key=lambda x: (x.get("prioridad") or 9, iso(x.get("fecha")) or "")):
+        etapas, ultimo = _etapas(p)
+        lista.append({"folio": p["folio"], "fecha": iso(p.get("fecha")), "cliente": p.get("cliente", ""), "vendedor": p.get("vendedor", ""),
+                      "sucursal": sucs.get(p.get("sucursal_id"), ""), "total": p.get("total"), "porcentaje": p.get("porcentaje"),
+                      "saldo": p.get("saldo"), "entrega": p.get("entrega", ""), "tipo_pedido": p.get("tipo_pedido", ""),
+                      "etapas": etapas, "etapa_actual": ultimo, "avance": round(ultimo * 100 / (len(etapas) - 1)),
+                      "articulos": arts.get(p["docto_ve_id"], [])})
+    nombres = [e["nombre"] for e in lista[0]["etapas"]] if lista else []
+    por_etapa = [{"nombre": n, "pedidos": sum(1 for x in lista if x["etapa_actual"] == i)} for i, n in enumerate(nombres)]
+    sub = " · ".join(t for t in ((sucs.get(ln.get("sucursal_id")) if ln.get("sucursal_id") else "Todas las sucursales"),
+                                 "Incluye ya surtidos" if fl.get("estado") == "todos" else "Solo pendientes",
+                                 f"Vendedor: {fl['vendedor']}" if fl.get("vendedor") else "",
+                                 f"Desde {fl['desde']}" if fl.get("desde") else "", f"Hasta {fl['hasta']}" if fl.get("hasta") else "") if t)
+    return {"tipo": "lista", "titulo": titulo, "subtitulo": sub, "pedidos": lista, "por_etapa": por_etapa,
+            "unidades": sum(a["unidades"] for x in lista for a in x["articulos"] if a["tipo"] == "unidad"),
+            "muebles": sum(a["unidades"] for x in lista for a in x["articulos"] if a["tipo"] == "mueble")}
+
+
 @router.post("/api/pm/links/{token}/desactivar")
 def api_desactivar_link(token: str, u: dict = Depends(posponer)):
     _q("UPDATE pm_links SET activo = FALSE WHERE token = %s AND empresa_id = %s", (token, u["empresa_id"]), commit=True)
@@ -402,6 +517,15 @@ def api_avance(token: str):
     if not cfg:
         raise HTTPException(status_code=404, detail="Este link ya no está disponible.")
     import microsip_pedidos_pagos as mpp
+    if ln.get("tipo") == "lista":
+        try:
+            out = _avance_lista(ln, cfg)
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"No se pudo consultar Microsip en este momento ({str(e)[-80:]}). Intenta en unos minutos.")
+        emp = _q("SELECT nombre FROM empresas WHERE id = %s", (ln["empresa_id"],), uno=True) or {}
+        out.update({"empresa": emp.get("nombre", ""), "actualizado": db.ahora().strftime("%d/%m/%Y %H:%M")})
+        _CACHE[token] = (ahora, out)
+        return out
     try:
         posp = pedidos_posponer.por_pedido(ln["empresa_id"])
     except Exception:

@@ -171,10 +171,11 @@ function pintar() {
         <div class="fila" style="flex:1;"><input style="max-width:340px;" placeholder="Buscar pedido, cliente, vendedor, sucursal u OC…" value="${esc(M.q)}" oninput="M.q=this.value; pintarLista()">
         <select style="max-width:220px;" onchange="M.vend=this.value; pintar()"><option value="">👤 Todos los vendedores</option>
           ${[...new Set(todas.map(x => x.vendedor).filter(Boolean))].sort().map(v => `<option ${M.vend === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
-        <button onclick="excel()">⬇️ Excel</button>
+        <div class="fila"><button onclick="linkLista()">🔗 Link de esta lista para Dirección</button><button onclick="excel()">⬇️ Excel</button></div>
       </div>
       <div class="chips">${FILTROS.map(([k, n, fn]) => `<span class="chip ${M.filtro === k ? 'on' : ''}" onclick="M.filtro='${k}'; pintar()">${n}<b>${todas.filter(x => fn(x) && (!M.vend || (x.vendedor || '') === M.vend)).length}</b></span>`).join('')}</div>
     </div>
+    <div id="fLista"></div>
     <div id="lista"></div>
     <p class="muted" style="margin-top:10px;">Prioridad por la fecha de entrega al cliente (días hábiles): 🔴 inmediata, vencida o ≤ 20 días — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.
       ✉ = la orden de compra se mandó por correo al proveedor desde Microsip; 🪑 = orden de compra de mueble (no se envía por correo, no cuenta como pendiente). Datos de Microsip en vivo (solo lectura).</p>`;
@@ -256,9 +257,29 @@ async function linkAvance(folio) {
       <div class="muted" style="margin-top:6px;">Cualquiera con el link ve el avance, el cliente, montos y % pagado: mándalo solo a Dirección.</div></div>`;
   } catch (e) { $('fLink').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
-async function desactivarLink(token) {
+async function linkLista() {
+  const nombre = (FILTROS.find(x => x[0] === M.filtro) || FILTROS[0])[1];
+  const n = filasFiltradas().length;
+  $('fLista').innerHTML = '<div class="tarjeta muted">Creando link…</div>';
+  try {
+    const r = await api('/api/pm/links-lista', { method: 'POST', body: JSON.stringify({ filtro: M.filtro, sucursal_id: M.f.suc && M.f.suc !== 'todas' ? parseInt(M.f.suc, 10) : null,
+      estado: M.f.estado, desde: M.f.desde || null, hasta: M.f.hasta || null, vendedor: M.vend || '' }) });
+    const url = location.origin + r.ruta;
+    const msg = `Avance de pedidos — ${nombre}${M.vend ? ' · ' + M.vend : ''}: ${url}`;
+    $('fLista').innerHTML = `<div class="tarjeta" style="border:2px solid var(--acento);">
+      <label class="c">Link de la lista «${esc(nombre)}»${M.vend ? ' · ' + esc(M.vend) : ''} — ${n} pedido(s) hoy · para Dirección</label>
+      <input readonly value="${esc(url)}" onclick="this.select()">
+      <div class="fila" style="margin-top:8px;"><button class="pri mini" onclick="navigator.clipboard.writeText(${esc(JSON.stringify(url))}).then(() => toast('Link copiado'))">📋 Copiar</button>
+        <a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener"><button class="mini">📲 WhatsApp</button></a>
+        <a href="${esc(url)}" target="_blank" rel="noopener"><button class="mini">👁 Ver</button></a>
+        ${puedePosponer() ? `<button class="mini peligro" onclick="desactivarLink(${esc(JSON.stringify(r.token))}, 'fLista')">Desactivar link</button>` : ''}
+        <button class="mini" onclick="$('fLista').innerHTML=''">Cerrar</button></div>
+      <div class="muted" style="margin-top:6px;">El link siempre muestra los pedidos que cumplan este filtro al momento de abrirlo (con su silla y sus unidades). Cualquiera con el link lo ve: mándalo solo a Dirección.</div></div>`;
+  } catch (e) { $('fLista').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; }
+}
+async function desactivarLink(token, caja = 'fLink') {
   if (!confirm('¿Desactivar este link? Quien lo tenga ya no podrá abrirlo.')) return;
-  try { await api(`/api/pm/links/${encodeURIComponent(token)}/desactivar`, { method: 'POST' }); $('fLink').innerHTML = '<div class="muted" style="margin-top:8px;">Link desactivado. Si creas otro, sale uno nuevo.</div>'; }
+  try { await api(`/api/pm/links/${encodeURIComponent(token)}/desactivar`, { method: 'POST' }); $(caja).innerHTML = '<div class="muted" style="margin-top:8px;">Link desactivado. Si creas otro, sale uno nuevo.</div>'; }
   catch (e) { toast(e.message); }
 }
 
