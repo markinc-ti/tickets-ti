@@ -678,7 +678,7 @@ def _c_pedidos_pagos(cfg, p):
               "dias_habiles": x["dias_habiles"], "urgente_sin_oc": x["urgente_sin_oc"],
               "docto_ve_id": x["docto_ve_id"], "pospuesta": x["pospuesta"], "posposiciones": x["posposiciones"],
               "fecha_entrega_microsip": _iso(x["fecha_entrega_microsip"]),
-              "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), "")} for x in ped]
+              "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), ""), "sucursal_id": x.get("sucursal_id")} for x in ped]
     et = et if solo_pend else f"{et} · incluye pedidos ya surtidos"
     # Lo más urgente arriba: urgentes sin OC, urgentes con OC, próximos… y por días hábiles que faltan.
     filas.sort(key=lambda f: (f["prioridad"], not f["urgente_sin_oc"], f["dias_habiles"] if f["dias_habiles"] is not None else 99999))

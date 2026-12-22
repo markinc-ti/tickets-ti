@@ -122,7 +122,8 @@ function irTab(k) { M.tab = k; tabs(); k === 'accesos' ? cargarAccesos() : pinta
 async function iniciar() {
   try { M.meta = await api('/api/pm/meta'); }
   catch (e) { $('main').innerHTML = `<div class="tarjeta"><h2>Sin acceso</h2><p>${esc(e.message)}</p><p class="muted">Pídele al administrador que te dé acceso al módulo de Pedidos.</p></div>`; $('subt').textContent = ''; return; }
-  $('subt').textContent = `${M.meta.empresa} · ${M.meta.usuario} · ${{ admin: 'Administrador', posponer: 'Ver y posponer entregas', ver: 'Solo consulta' }[M.meta.permiso] || ''}`;
+  $('subt').textContent = `${M.meta.empresa} · ${M.meta.usuario} · ${{ admin: 'Administrador', posponer: 'Ver y posponer entregas', ver: 'Solo consulta' }[M.meta.permiso] || ''}${M.meta.sucursal_id ? ' · Sucursal ' + (M.meta.sucursal || '') : ''}`;
+  if (M.meta.sucursal_id) M.f.suc = String(M.meta.sucursal_id);
   tabs();
   try { M.sucursales = (await api('/api/pm/sucursales')).sucursales || []; } catch (e) { M.sucursales = []; }
   await cargar();
@@ -140,8 +141,8 @@ async function cargar() {
 
 function filtrosHtml() {
   return `<div class="tarjeta"><div class="grid4">
-    <div><label class="c">Sucursal</label><select onchange="M.f.suc=this.value; cargar()">
-      <option value="todas">— Todas las sucursales —</option>${(M.sucursales || []).map(s => `<option value="${s.sucursal_id}" ${String(M.f.suc) === String(s.sucursal_id) ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}</select></div>
+    <div><label class="c">Sucursal</label>${M.meta && M.meta.sucursal_id ? `<div style="padding:8px 2px; font-weight:700;">🏬 ${esc(M.meta.sucursal || 'Mi sucursal')}</div>` : `<select onchange="M.f.suc=this.value; cargar()">
+      <option value="todas">— Todas las sucursales —</option>${(M.sucursales || []).map(s => `<option value="${s.sucursal_id}" ${String(M.f.suc) === String(s.sucursal_id) ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}</select>`}</div>
     <div><label class="c">Pedidos</label><select onchange="M.f.estado=this.value; cargar()">
       <option value="pendientes" ${M.f.estado === 'pendientes' ? 'selected' : ''}>Solo pendientes</option>
       <option value="todos" ${M.f.estado === 'todos' ? 'selected' : ''}>Todos (incluye ya surtidos)</option></select></div>
@@ -220,7 +221,9 @@ function ver(folio) {
       <div class="kpi"><div class="t">Entrega al cliente</div><div class="v" style="font-size:13px;">${esc(x.entrega || 'Sin fecha')}</div></div>
     </div>
     ${x.pospuesta && x.fecha_entrega_microsip ? `<div class="muted" style="margin-top:6px;">Fecha en Microsip: ${fecha(x.fecha_entrega_microsip)}</div>` : ''}
-    ${puedePosponer() && x.docto_ve_id ? `<div style="margin-top:10px;"><button class="mini" onclick="formPosponer(${esc(JSON.stringify(folio))})">📅 Posponer entrega</button></div><div id="fPosp"></div>` : ''}
+    <div class="fila" style="margin-top:10px;">${puedePosponer() && x.docto_ve_id ? `<button class="mini" onclick="formPosponer(${esc(JSON.stringify(folio))})">📅 Posponer entrega</button>` : ''}
+      ${x.docto_ve_id ? `<button class="mini" onclick="linkAvance(${esc(JSON.stringify(folio))})">🔗 Link de avance para Dirección</button>` : ''}</div>
+    <div id="fPosp"></div><div id="fLink"></div>
     ${posp.length ? `<h3>Posposiciones</h3><table><tr><th>Cuándo</th><th>De</th><th>A</th><th>Motivo</th><th>Quién</th></tr>
       ${posp.slice().reverse().map(h => `<tr><td>${fecha(String(h.creado_en || '').slice(0, 10))}</td><td>${h.fecha_anterior ? fecha(h.fecha_anterior) : 'Sin fecha'}</td><td>${fecha(h.fecha_nueva)}</td><td>${esc(h.motivo || '')}</td><td>${esc(h.usuario || '')}</td></tr>`).join('')}</table>` : ''}
     <h3>Pagos aplicados</h3>${pagos.length ? `<table><tr><th>Origen</th><th>Ticket / cobro</th><th>Fecha</th><th>Forma / concepto</th><th style="text-align:right;">Aplicado</th></tr>
@@ -232,6 +235,29 @@ function ver(folio) {
       : '<div class="muted">Ninguna orden de compra menciona este pedido.</div>'}
     <h3>Factura / remisión</h3>${facs.length ? `<table><tr><th>Tipo</th><th>Folio</th><th>Fecha</th><th style="text-align:right;">Total</th></tr>
       ${facs.map(f => `<tr><td>${esc(f.tipo)}</td><td>${esc(f.folio)}</td><td>${fecha(f.fecha)}</td><td style="text-align:right;">${dinero(f.total)}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no tiene factura ni remisión ligada.</div>'}`);
+}
+
+async function linkAvance(folio) {
+  const x = M.r.tablas[0].filas.find(p => p.folio === folio);
+  $('fLink').innerHTML = '<div class="muted" style="margin-top:8px;">Creando link…</div>';
+  try {
+    const r = await api('/api/pm/links', { method: 'POST', body: JSON.stringify({ docto_ve_id: x.docto_ve_id, folio, fecha: x.fecha, sucursal_id: x.sucursal_id || (M.meta.sucursal_id || null) }) });
+    const url = location.origin + r.ruta;
+    const msg = `Avance del pedido ${folio} (${x.cliente}): ${url}`;
+    $('fLink').innerHTML = `<div class="tarjeta" style="border:1px solid var(--linea); margin-top:8px;">
+      <label class="c">Link de avance (con la silla dental) — para Dirección</label>
+      <input readonly value="${esc(url)}" onclick="this.select()">
+      <div class="fila" style="margin-top:8px;"><button class="pri mini" onclick="navigator.clipboard.writeText(${esc(JSON.stringify(url))}).then(() => toast('Link copiado'))">📋 Copiar</button>
+        <a href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener"><button class="mini">📲 WhatsApp</button></a>
+        <a href="${esc(url)}" target="_blank" rel="noopener"><button class="mini">👁 Ver</button></a>
+        ${puedePosponer() ? `<button class="mini peligro" onclick="desactivarLink(${esc(JSON.stringify(r.token))})">Desactivar link</button>` : ''}</div>
+      <div class="muted" style="margin-top:6px;">Cualquiera con el link ve el avance, el cliente, montos y % pagado: mándalo solo a Dirección.</div></div>`;
+  } catch (e) { $('fLink').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+}
+async function desactivarLink(token) {
+  if (!confirm('¿Desactivar este link? Quien lo tenga ya no podrá abrirlo.')) return;
+  try { await api(`/api/pm/links/${encodeURIComponent(token)}/desactivar`, { method: 'POST' }); $('fLink').innerHTML = '<div class="muted" style="margin-top:8px;">Link desactivado. Si creas otro, sale uno nuevo.</div>'; }
+  catch (e) { toast(e.message); }
 }
 
 function formPosponer(folio) {
@@ -270,35 +296,42 @@ async function cargarAccesos() {
 }
 function pintarAccesos() {
   const a = M.acc, nomP = { ver: 'Solo consulta', posponer: 'Consulta y posponer entregas' };
-  const sel = (tipo, valor, p) => `<select style="width:auto;" onchange="ponerAcceso('${tipo}', ${esc(JSON.stringify(valor))}, this.value)">
-      <option value="ver" ${p === 'ver' ? 'selected' : ''}>${nomP.ver}</option><option value="posponer" ${p === 'posponer' ? 'selected' : ''}>${nomP.posponer}</option></select>`;
+  const optsP = p => `<option value="ver" ${p === 'ver' ? 'selected' : ''}>${nomP.ver}</option><option value="posponer" ${p === 'posponer' ? 'selected' : ''}>${nomP.posponer}</option>`;
+  const optsS = sid => `<option value="">Todas las sucursales</option>${(a.sucursales || []).map(s => `<option value="${s.sucursal_id}" ${String(sid || '') === String(s.sucursal_id) ? 'selected' : ''}>Solo ${esc(s.nombre)}</option>`).join('')}`;
+  const fila = x => { const v = esc(JSON.stringify(x.valor)); return `<tr><td><b>${esc(x.nombre)}</b></td><td class="muted">${esc(x.detalle)}</td>
+      <td><select style="width:auto;" onchange="ponerAcceso('${x.tipo}', ${v}, this.value, ${x.sucursal_id || 'null'})">${optsP(x.permiso)}</select></td>
+      <td><select style="width:auto;" onchange="ponerAcceso('${x.tipo}', ${v}, '${x.permiso}', this.value)">${optsS(x.sucursal_id)}</select></td>
+      <td style="text-align:right;"><button class="mini peligro" onclick="ponerAcceso('${x.tipo}', ${v}, '')">Quitar</button></td></tr>`; };
   const filas = t => a.accesos.filter(x => x.tipo === t);
   const yaD = new Set(filas('depto').map(x => x.valor.toUpperCase())), yaU = new Set(filas('usuario').map(x => x.valor));
   $('main').innerHTML = `
     <div class="tarjeta"><h2>Quién puede ver el módulo de Pedidos</h2>
-      <p class="muted" style="margin-top:0;">Los administradores de la empresa siempre entran. Da acceso a un departamento completo (todos los usuarios de ese departamento) o a una persona.
-        «Consulta» ve pedidos, pagos, órdenes de compra y facturas y descarga Excel; «Posponer» además puede mover la fecha de entrega con motivo.</p></div>
+      <p class="muted" style="margin-top:0;">Los administradores de la empresa siempre entran y ven todas las sucursales. Da acceso a un departamento completo o a una persona;
+        el acceso de la persona manda sobre el de su departamento.<br>
+        «Consulta» ve pedidos, pagos, órdenes de compra, facturas y estatus, y descarga Excel; «Posponer» además puede mover la fecha de entrega con motivo.<br>
+        <b>Sucursal:</b> «Solo …» limita a los pedidos de esa sucursal (encargadas); no ve las demás.<br>
+        <b>🔔 Avisos:</b> a todos los de esta lista (cualquier nivel) les llega una notificación cuando un pedido llega al 80% pagado y cuando se entrega — solo de su sucursal si está limitado.</p></div>
     <div class="tarjeta"><h2>🏢 Por departamento</h2>
-      <table><tr><th>Departamento</th><th>Usuarios</th><th>Permiso</th><th></th></tr>
-      ${filas('depto').map(x => `<tr><td><b>${esc(x.nombre)}</b></td><td class="muted">${esc(x.detalle)}</td><td>${sel('depto', x.valor, x.permiso)}</td>
-        <td style="text-align:right;"><button class="mini peligro" onclick="ponerAcceso('depto', ${esc(JSON.stringify(x.valor))}, '')">Quitar</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Ningún departamento todavía.</td></tr>'}</table>
-      <div class="fila" style="margin-top:10px;"><select id="nDepto" style="max-width:320px;"><option value="">Agregar departamento…</option>
+      <table><tr><th>Departamento</th><th>Usuarios</th><th>Permiso</th><th>Sucursal</th><th></th></tr>
+      ${filas('depto').map(fila).join('') || '<tr><td colspan="5" class="muted">Ningún departamento todavía.</td></tr>'}</table>
+      <div class="fila" style="margin-top:10px;"><select id="nDepto" style="max-width:260px;"><option value="">Agregar departamento…</option>
         ${a.departamentos.filter(d => !yaD.has(d.toUpperCase())).map(d => `<option>${esc(d)}</option>`).join('')}</select>
-        <select id="nDeptoP" style="width:auto;"><option value="ver">${nomP.ver}</option><option value="posponer">${nomP.posponer}</option></select>
-        <button class="pri" onclick="if($('nDepto').value) ponerAcceso('depto', $('nDepto').value, $('nDeptoP').value)">+ Agregar</button></div></div>
+        <select id="nDeptoP" style="width:auto;">${optsP('ver')}</select><select id="nDeptoS" style="width:auto;">${optsS('')}</select>
+        <button class="pri" onclick="if($('nDepto').value) ponerAcceso('depto', $('nDepto').value, $('nDeptoP').value, $('nDeptoS').value)">+ Agregar</button></div></div>
     <div class="tarjeta"><h2>👤 Por usuario</h2>
-      <table><tr><th>Usuario</th><th>Departamento</th><th>Permiso</th><th></th></tr>
-      ${filas('usuario').map(x => `<tr><td><b>${esc(x.nombre)}</b></td><td class="muted">${esc(x.detalle)}</td><td>${sel('usuario', x.valor, x.permiso)}</td>
-        <td style="text-align:right;"><button class="mini peligro" onclick="ponerAcceso('usuario', ${esc(JSON.stringify(x.valor))}, '')">Quitar</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Ningún usuario todavía.</td></tr>'}</table>
-      <div class="fila" style="margin-top:10px;"><select id="nUsr" style="max-width:360px;"><option value="">Agregar usuario…</option>
-        ${a.usuarios.filter(u => !u.es_admin && !yaU.has(String(u.id))).map(u => `<option value="${u.id}">${esc(u.nombre)}${u.departamento ? ' — ' + esc(u.departamento) : ''}</option>`).join('')}</select>
-        <select id="nUsrP" style="width:auto;"><option value="ver">${nomP.ver}</option><option value="posponer">${nomP.posponer}</option></select>
-        <button class="pri" onclick="if($('nUsr').value) ponerAcceso('usuario', $('nUsr').value, $('nUsrP').value)">+ Agregar</button></div></div>
+      <table><tr><th>Usuario</th><th>Departamento</th><th>Permiso</th><th>Sucursal</th><th></th></tr>
+      ${filas('usuario').map(fila).join('') || '<tr><td colspan="5" class="muted">Ningún usuario todavía.</td></tr>'}</table>
+      <div class="fila" style="margin-top:10px;"><select id="nUsr" style="max-width:300px;"><option value="">Agregar usuario…</option>
+        ${a.usuarios.filter(u => !yaU.has(String(u.id))).map(u => `<option value="${u.id}">${esc(u.nombre)}${u.departamento ? ' — ' + esc(u.departamento) : ''}${u.es_admin ? ' (admin: solo para avisos)' : ''}</option>`).join('')}</select>
+        <select id="nUsrP" style="width:auto;">${optsP('ver')}</select><select id="nUsrS" style="width:auto;">${optsS('')}</select>
+        <button class="pri" onclick="if($('nUsr').value) ponerAcceso('usuario', $('nUsr').value, $('nUsrP').value, $('nUsrS').value)">+ Agregar</button></div></div>
     <div class="tarjeta"><h2>Administradores (siempre tienen acceso)</h2>
-      <div class="muted">${a.usuarios.filter(u => u.es_admin).map(u => esc(u.nombre)).join(' · ') || '—'}</div></div>`;
+      <div class="muted">${a.usuarios.filter(u => u.es_admin).map(u => esc(u.nombre)).join(' · ') || '—'}</div>
+      <div class="muted" style="margin-top:4px;">Si un administrador también quiere los avisos, agrégalo en «Por usuario».</div></div>`;
 }
-async function ponerAcceso(tipo, valor, permiso) {
-  try { await api('/api/pm/accesos', { method: 'PUT', body: JSON.stringify({ tipo, valor, permiso: permiso || null }) }); toast(permiso ? 'Acceso guardado' : 'Acceso quitado'); await cargarAccesos(); }
+async function ponerAcceso(tipo, valor, permiso, sucursal) {
+  const sid = sucursal ? parseInt(sucursal, 10) : null;
+  try { await api('/api/pm/accesos', { method: 'PUT', body: JSON.stringify({ tipo, valor, permiso: permiso || null, sucursal_id: sid }) }); toast(permiso ? 'Acceso guardado' : 'Acceso quitado'); await cargarAccesos(); }
   catch (e) { toast(e.message); }
 }
 
