@@ -83,6 +83,15 @@ def folio_visible(folio: str) -> str:
     return clave_folio(folio) or _t(folio)
 
 
+_FOLIO_OC = re.compile(r"[A-Z]{1,6}\s*[-#]?\s*\d{1,9}")
+
+
+def parece_folio_oc(texto) -> bool:
+    """El campo FOLIO ORDEN DE COMPRA de los datos particulares trae a veces textos de ejemplo
+    ("AQUI NUMERO DE FOLIO") o un proveedor ("JAMEC"): solo cuenta si parece folio (ej. OCM1457)."""
+    return bool(_FOLIO_OC.fullmatch(_t(texto).upper()))
+
+
 def _cols(cur, tabla):
     cur.execute("SELECT TRIM(RDB$FIELD_NAME) FROM RDB$RELATION_FIELDS WHERE RDB$RELATION_NAME = ?", (tabla,))
     return {r[0] for r in cur.fetchall()}
@@ -577,7 +586,7 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         p["saldo"] = round(max(0.0, p["total"] - p["pagado"]), 2)
         lista = list(ocs.get(p["clave"]) or [])
         e0 = p.get("_entrega") or {}
-        if e0.get("folio_oc") and clave_folio(e0["folio_oc"]) not in {clave_folio(o["folio"]) for o in lista}:
+        if e0.get("folio_oc") and parece_folio_oc(e0["folio_oc"]) and clave_folio(e0["folio_oc"]) not in {clave_folio(o["folio"]) for o in lista}:
             en_ms = ocs_folio.get(clave_folio(e0["folio_oc"]))
             if en_ms:
                 lista.append({**en_ms, "fecha": en_ms.get("fecha") or e0.get("fecha_oc"),

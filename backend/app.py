@@ -50,6 +50,7 @@ import dscore
 import kommo_import
 import manuales_rutas
 import pedidos_dist
+import pedidos_mk
 import docs_sgc
 import microsip_unidades
 import microsip_surtido
@@ -1162,6 +1163,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "acceso_turnos": usuario.get("acceso_turnos", True),
             "acceso_soporte": usuario.get("acceso_soporte", False),
             "rol_pedidos_dist": _rol_pedidos_dist(usuario),
+            "acceso_pedidos_mk": pedidos_mk.acceso(usuario),
             "acceso_docs_sgc": _acceso_docs_sgc(usuario),
             "modulo_docs_sgc": docs_sgc.modulo_activo(usuario.get("empresa_id")),
             "calendario_sgc": docs_sgc.puede_calendario(usuario),
@@ -20845,6 +20847,7 @@ FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
 # Portal de bienvenida para clientes (/bienvenida) + su administración en Logística.
 app.include_router(manuales_rutas.router)
 app.include_router(pedidos_dist.router)
+app.include_router(pedidos_mk.router)
 app.include_router(docs_sgc.router)
 
 
