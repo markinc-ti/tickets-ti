@@ -50,6 +50,22 @@
   .entregado .folio { color: #1f8a5b !important; }
   .entregado .listo { display: inline-block; background: #1f8a5b; color: #fff; font-size: 11px; font-weight: 800; border-radius: 7px; padding: 2px 8px; margin-top: 4px; letter-spacing: .03em; }
   .art { font-size: 13px; margin-top: 4px; }
+  .resumen div { cursor: pointer; border: 1px solid transparent; }
+  .resumen div.sel { border-color: var(--acento); background: rgba(216,25,47,.07); }
+  .filtros { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+  .filtros input { flex: 1; min-width: 0; font-size: 14px; padding: 8px 10px; border: 1px solid #d5d9e0; border-radius: 9px; font-family: inherit; background: #fff; }
+  .menu-w { position: relative; }
+  .btn-f { font-family: inherit; font-size: 13px; font-weight: 700; color: var(--gris); background: #fff; border: 1px solid #d5d9e0; border-radius: 9px; padding: 8px 11px; cursor: pointer; white-space: nowrap; }
+  .btn-f.on { color: var(--acento); border-color: var(--acento); }
+  .menu { position: absolute; right: 0; top: 40px; z-index: 10; background: #fff; border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,.18); width: 270px; max-height: 60vh; overflow: auto; padding: 6px 0; }
+  .menu .grupo { font-size: 11px; font-weight: 800; color: var(--gris); text-transform: uppercase; letter-spacing: .04em; padding: 9px 14px 4px; }
+  .menu .op { display: flex; justify-content: space-between; gap: 10px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+  .menu .op:hover { background: #f6f4f4; }
+  .menu .op.sel { color: var(--acento); font-weight: 700; }
+  .menu .op .n { color: var(--gris); font-size: 12px; }
+  .menu .op.limpiar { color: var(--acento); font-weight: 700; border-top: 1px solid var(--linea); margin-top: 4px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { font-size: 12px; font-weight: 700; color: var(--acento); background: rgba(216,25,47,.07); border-radius: 14px; padding: 4px 10px; cursor: pointer; }
   @media (max-width: 480px) { .kpis { grid-template-columns: 1fr 1fr; } }
 </style>
 </head>
@@ -116,30 +132,77 @@ function animar() {
   document.querySelectorAll('.barra[data-pct]').forEach(b => requestAnimationFrame(() => setTimeout(() => {
     b.querySelector('.avance').style.width = b.dataset.pct + '%'; b.querySelector('.silla').style.left = b.dataset.pct + '%'; }, 60)));
 }
-let LST = null, ABIERTO = null;
+let LST = null, ABIERTO = null, MENU = false;
+const F = { etapa: null, vendedor: null, sucursal: null, tipo: null, pago: null, q: '' };
+const GRUPOS = [
+  ['etapa', 'Etapa', p => p.etapas[p.etapa_actual].nombre],
+  ['tipo', 'Unidad / mueble', p => [p.articulos.some(a => a.tipo === 'unidad') ? '🦷 Con unidad dental' : '', p.articulos.some(a => a.tipo === 'mueble') ? '🪑 Con mueble' : ''].filter(Boolean)],
+  ['pago', 'Pago', p => p.porcentaje >= 100 ? 'Pagado 100%' : p.porcentaje > 0 ? 'Abono parcial' : 'Sin pago'],
+  ['vendedor', 'Vendedor', p => p.vendedor || 'Sin vendedor'],
+  ['sucursal', 'Sucursal', p => p.sucursal || 'Sin sucursal'],
+];
+const valores = (g, p) => { const v = g[2](p); return Array.isArray(v) ? v : [v]; };
+function pasa(p, salvo) {
+  for (const g of GRUPOS) if (g[0] !== salvo && F[g[0]] && !valores(g, p).includes(F[g[0]])) return false;
+  const q = F.q.trim().toUpperCase();
+  return !q || [p.folio, p.cliente, p.vendedor, p.sucursal, ...p.articulos.map(a => a.nombre)].join(' ').toUpperCase().includes(q);
+}
+function opciones(g) {
+  const c = new Map(); LST.pedidos.filter(p => pasa(p, g[0])).forEach(p => valores(g, p).forEach(v => c.set(v, (c.get(v) || 0) + 1)));
+  const orden = g[0] === 'etapa' ? (LST.por_etapa || []).map(e => e.nombre) : [...c.keys()].sort();
+  return orden.filter(v => c.has(v)).map(v => [v, c.get(v)]);
+}
+function poner(k, v) { F[k] = F[k] === v ? null : v; MENU = false; ABIERTO = null; pintarCab(); pintarPedidos(); }
+function limpiar() { Object.keys(F).forEach(k => F[k] = k === 'q' ? '' : null); MENU = false; const b = document.getElementById('buscar'); if (b) b.value = ''; pintarCab(); pintarPedidos(); }
 function pintarLista(D) {
   LST = D;
   document.title = `${D.titulo} · ${D.empresa}`;
   document.getElementById('top').innerHTML = `<div class="emp">${esc(D.empresa)}</div><div class="sub">Avance de pedidos · actualizado ${esc(D.actualizado)}</div>`;
-  const P = D.pedidos;
-  document.getElementById('main').innerHTML = `
+  document.getElementById('main').innerHTML = `<div id="cab"></div><div id="lst"></div>
+    <p class="muted" style="text-align:center;">Información de Microsip al momento de abrir este link.</p>`;
+  pintarCab(); pintarPedidos();
+}
+function pintarCab() {
+  const D = LST, P = D.pedidos.filter(p => pasa(p));
+  const activos = GRUPOS.filter(g => F[g[0]]);
+  const conteo = new Map(); P.forEach(p => conteo.set(p.etapa_actual, (conteo.get(p.etapa_actual) || 0) + 1));
+  const uni = P.reduce((s, p) => s + p.articulos.filter(a => a.tipo === 'unidad').reduce((t, a) => t + a.unidades, 0), 0);
+  const mue = P.reduce((s, p) => s + p.articulos.filter(a => a.tipo === 'mueble').reduce((t, a) => t + a.unidades, 0), 0);
+  document.getElementById('cab').innerHTML = `
     <div class="tarjeta"><div style="font-weight:800; font-size:18px;">${esc(D.titulo)}</div><div class="muted">${esc(D.subtitulo)}</div>
-      <div class="muted" style="margin:6px 0 10px;"><b style="color:var(--tinta);">${P.length}</b> pedido(s)${D.unidades ? ` · 🦷 ${D.unidades} unidad(es)` : ''}${D.muebles ? ` · 🪑 ${D.muebles} mueble(s)` : ''}</div>
-      ${D.por_etapa.length ? `<div class="resumen">${D.por_etapa.map(e => `<div><b>${e.pedidos}</b>${esc(e.nombre)}</div>`).join('')}</div>` : ''}</div>
-    ${P.map((p, i) => `<div class="tarjeta ped ${p.etapa_actual === p.etapas.length - 1 ? 'entregado' : ''}" onclick="ABIERTO = ABIERTO === ${i} ? null : ${i}; pintarLista(LST)">
-      <div style="display:flex; justify-content:space-between; gap:8px; align-items:baseline;"><span class="folio" style="font-size:17px;">${esc(p.folio)}${p.etapa_actual === p.etapas.length - 1 ? ' <span class="listo">✔ ENTREGADO</span>' : ''}</span><span class="muted">${fecha(p.fecha)}</span></div>
+      <div class="muted" style="margin:6px 0 10px;"><b style="color:var(--tinta);">${P.length}</b>${P.length !== D.pedidos.length ? ` de ${D.pedidos.length}` : ''} pedido(s)${uni ? ` · 🦷 ${uni} unidad(es)` : ''}${mue ? ` · 🪑 ${mue} mueble(s)` : ''}</div>
+      ${D.por_etapa.length ? `<div class="resumen">${D.por_etapa.map((e, i) => `<div class="${F.etapa === e.nombre ? 'sel' : ''}" onclick="poner('etapa', ${esc(JSON.stringify(e.nombre))})"><b>${conteo.get(i) || 0}</b>${esc(e.nombre)}</div>`).join('')}</div>` : ''}
+      <div class="filtros">
+        <input id="buscar" type="search" placeholder="🔍 Buscar folio, cliente, vendedor…" value="${esc(F.q)}" oninput="F.q=this.value; ABIERTO=null; pintarPedidos(); pintarCabSinPerderFoco()">
+        <div class="menu-w"><button class="btn-f ${activos.length ? 'on' : ''}" onclick="MENU=!MENU; pintarCab()">⚙ Filtrar${activos.length ? ` · ${activos.length}` : ''} ▾</button>
+          ${MENU ? `<div class="menu">${GRUPOS.map(g => { const ops = opciones(g); return ops.length ? `<div class="grupo">${esc(g[1])}</div>${ops.map(([v, n]) =>
+              `<div class="op ${F[g[0]] === v ? 'sel' : ''}" onclick="poner('${g[0]}', ${esc(JSON.stringify(v))})"><span>${F[g[0]] === v ? '✓ ' : ''}${esc(v)}</span><span class="n">${n}</span></div>`).join('')}` : ''; }).join('')}
+            ${activos.length ? '<div class="op limpiar" onclick="limpiar()">Quitar filtros</div>' : ''}</div>` : ''}</div>
+      </div>
+      ${activos.length ? `<div class="chips">${activos.map(g => `<span class="chip" onclick="poner('${g[0]}', F['${g[0]}'])">${esc(g[1])}: ${esc(F[g[0]])} ✕</span>`).join('')}</div>` : ''}
+    </div>`;
+}
+function pintarCabSinPerderFoco() {
+  const b = document.getElementById('buscar'), pos = b ? b.selectionStart : null;
+  pintarCab(); const n = document.getElementById('buscar'); if (n) { n.focus(); if (pos != null) n.setSelectionRange(pos, pos); }
+}
+function pintarPedidos() {
+  const P = LST.pedidos.filter(p => pasa(p));
+  document.getElementById('lst').innerHTML = P.map(p => { const fin = p.etapa_actual === p.etapas.length - 1, ab = ABIERTO === p.folio, f = esc(JSON.stringify(p.folio)); return `
+    <div class="tarjeta ped ${fin ? 'entregado' : ''}" onclick="ABIERTO = ABIERTO === ${f} ? null : ${f}; pintarPedidos()">
+      <div style="display:flex; justify-content:space-between; gap:8px; align-items:baseline;"><span class="folio" style="font-size:17px;">${esc(p.folio)}${fin ? ' <span class="listo">✔ ENTREGADO</span>' : ''}</span><span class="muted">${fecha(p.fecha)}</span></div>
       <div style="font-weight:700;">${esc(p.cliente)}</div>
       <div class="muted">${[p.sucursal, p.vendedor ? '👤 ' + p.vendedor : '', 'Entrega: ' + (p.entrega || 'Sin fecha')].filter(Boolean).map(esc).join(' · ')}</div>
       ${p.articulos.map(x => `<div class="art">${x.tipo === 'unidad' ? '🦷' : '🪑'} <b>${x.unidades}</b> × ${esc(x.nombre)}</div>`).join('')}
-      <div class="barra ${p.etapa_actual === p.etapas.length - 1 ? 'quieta' : ''}" data-pct="${p.avance}"><div class="riel"></div><div class="avance"></div><div class="silla">${SILLA}</div></div>
+      <div class="barra ${fin ? 'quieta' : ''}" data-pct="${p.avance}"><div class="riel"></div><div class="avance"></div><div class="silla">${SILLA}</div></div>
       <div class="paso">${esc(p.etapas[p.etapa_actual].nombre)} <span class="muted" style="font-weight:400;">· ${p.porcentaje}% pagado</span></div>
-      ${ABIERTO === i ? `<div style="margin-top:10px;">${p.etapas.map((e, j) => `<div class="etapa ${e.hecho ? 'ok' : ''} ${!e.hecho && j === p.etapa_actual + 1 ? 'ahora' : ''}">
+      ${ab ? `<div style="margin-top:10px;">${p.etapas.map((e, j) => `<div class="etapa ${e.hecho ? 'ok' : ''} ${!e.hecho && j === p.etapa_actual + 1 ? 'ahora' : ''}">
           <div class="p">${e.hecho ? '✓' : j + 1}</div><div><div class="n">${esc(e.nombre)}</div>${e.detalle || e.fecha ? `<div class="muted">${esc(e.detalle)}${e.fecha ? (e.detalle ? ' · ' : '') + fecha(e.fecha) : ''}</div>` : ''}</div></div>`).join('')}
           <div class="muted" style="margin-top:6px;">Total ${dinero(p.total)} · falta ${dinero(p.saldo)}</div></div>` : '<div class="muted" style="text-align:center; margin-top:4px;">Toca para ver el detalle</div>'}
-    </div>`).join('') || '<div class="tarjeta muted">No hay pedidos con este filtro ahora mismo.</div>'}
-    <p class="muted" style="text-align:center;">Información de Microsip al momento de abrir este link.</p>`;
+    </div>`; }).join('') || '<div class="tarjeta muted">No hay pedidos con estos filtros.</div>';
   animar();
 }
+document.addEventListener('click', e => { if (MENU && !e.target.closest('.menu-w')) { MENU = false; pintarCab(); } });
 cargar();
 </script>
 </body>
