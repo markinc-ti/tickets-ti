@@ -671,7 +671,7 @@ def _c_pedidos_pagos(cfg, p):
             nombres_suc = {s["sucursal_id"]: s["nombre"] for s in microsip.listar_sucursales_venta(cfg)}
         except Exception:
             pass
-    filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "total": x["total"], "pagado": x["pagado"],
+    filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "vendedor": x.get("vendedor", ""), "total": x["total"], "pagado": x["pagado"],
               "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"], "oc_envio": x.get("oc_envio", ""), "oc_enviada": x.get("oc_enviada", False), "oc_solo_mueble": x.get("oc_solo_mueble", False), "oc_mueble": x.get("oc_mueble", ""),
               "unidades": x.get("unidades", 0), "muebles": x.get("muebles", 0), "tipo_pedido": x.get("tipo_pedido", ""), "facturacion": x["facturacion"],
               "semaforo": x["semaforo"], "prioridad": x["prioridad"], "entrega": x["entrega"], "fecha_entrega": _iso(x["fecha_entrega"]),
@@ -708,7 +708,7 @@ def _c_pedidos_pagos(cfg, p):
                         {"etiqueta": "Pagado", "valor": pagado, "formato": "dinero"},
                         {"etiqueta": "% pagado", "valor": round(pagado * 100 / total, 1) if total else 0, "formato": "porcentaje"}],
             "tablas": [{"titulo": "Pedidos", "columnas": [_col("semaforo", "Prioridad"), _col("folio", "Pedido"), _col("fecha", "Fecha", "fecha"),
-                                                           _col("cliente", "Cliente"), _col("tipo_pedido", "Unidad / mueble"), _col("entrega", "Entrega al cliente"),
+                                                           _col("cliente", "Cliente"), _col("vendedor", "Vendedor"), _col("tipo_pedido", "Unidad / mueble"), _col("entrega", "Entrega al cliente"),
                                                            *([_col("sucursal", "Sucursal")] if todas else []),
                                                            _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),

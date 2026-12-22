@@ -5186,7 +5186,7 @@ function pintarPedidosPagos() {
       ${filas.length ? filas.map(x => `
         <tr style="border-bottom:1px solid var(--border); cursor:pointer; ${fondoSem(x)}" onclick="verPagosPedido('${escapeHtml(x.folio)}')">
           <td style="white-space:nowrap; color:${colSem[x.prioridad] || '#9ca3af'}; font-weight:600;">${escapeHtml(x.semaforo || '')}${x.urgente_sin_oc ? '<div style="font-size:10px; font-weight:600;">⚠ Ya debería tener OC</div>' : ''}</td>
-          <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}</td>
+          <td><b>${escapeHtml(x.folio)}</b></td><td>${_ppagFecha(x.fecha)}</td><td>${escapeHtml(x.cliente)}${x.vendedor ? `<div style="font-size:11px; color:var(--muted);">👤 ${escapeHtml(x.vendedor)}</div>` : ''}</td>
           <td style="font-size:11px;">${escapeHtml(x.entrega || 'Sin fecha')}</td>${verSuc ? `<td>${escapeHtml(x.sucursal || '')}</td>` : ''}
           <td align="right">${_ppagDinero(x.total)}</td><td align="right">${_ppagDinero(x.pagado)}</td>
           <td><div style="display:flex; align-items:center; gap:6px;"><div style="flex:1; height:7px; background:rgba(127,127,127,.2); border-radius:4px;">

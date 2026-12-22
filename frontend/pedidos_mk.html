@@ -79,7 +79,7 @@ const fecha = iso => { if (!iso) return ''; const m = String(iso).match(/^(\d{4}
 const fechaHora = v => { if (!v) return ''; const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/); return m ? `${fecha(v)} ${m[4]}` : fecha(v); };
 let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
 if (!SES || !SES.token) location.href = '/';
-const M = { meta: null, tab: 'pedidos', filtro: '', q: '', r: null, sucursales: null, f: { suc: 'todas', estado: 'pendientes', desde: '', hasta: '' }, acc: null };
+const M = { meta: null, tab: 'pedidos', filtro: '', q: '', vend: '', r: null, sucursales: null, f: { suc: 'todas', estado: 'pendientes', desde: '', hasta: '' }, acc: null };
 
 async function api(ruta, opts = {}) {
   const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
@@ -155,7 +155,7 @@ function filasFiltradas() {
   if (!M.r) return [];
   const f = (FILTROS.find(x => x[0] === M.filtro) || FILTROS[0])[2];
   const q = M.q.trim().toUpperCase();
-  return M.r.tablas[0].filas.filter(x => f(x) && (!q || `${x.folio} ${x.cliente} ${x.sucursal || ''} ${x.oc || ''}`.toUpperCase().includes(q)));
+  return M.r.tablas[0].filas.filter(x => f(x) && (!M.vend || (x.vendedor || '') === M.vend) && (!q || `${x.folio} ${x.cliente} ${x.vendedor || ''} ${x.sucursal || ''} ${x.oc || ''}`.toUpperCase().includes(q)));
 }
 
 function pintar() {
@@ -168,10 +168,12 @@ function pintar() {
     <div class="kpis" style="margin-bottom:12px;">${r.resumen.map(c => `<div class="kpi"><div class="t">${esc(c.etiqueta)}</div><div class="v">${fmt(c)}</div></div>`).join('')}</div>
     <div class="tarjeta">
       <div class="fila" style="justify-content:space-between; margin-bottom:8px;">
-        <input style="max-width:340px;" placeholder="Buscar pedido, cliente, sucursal u OC…" value="${esc(M.q)}" oninput="M.q=this.value; pintarLista()">
+        <div class="fila" style="flex:1;"><input style="max-width:340px;" placeholder="Buscar pedido, cliente, vendedor, sucursal u OC…" value="${esc(M.q)}" oninput="M.q=this.value; pintarLista()">
+        <select style="max-width:220px;" onchange="M.vend=this.value; pintar()"><option value="">👤 Todos los vendedores</option>
+          ${[...new Set(todas.map(x => x.vendedor).filter(Boolean))].sort().map(v => `<option ${M.vend === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
         <button onclick="excel()">⬇️ Excel</button>
       </div>
-      <div class="chips">${FILTROS.map(([k, n, fn]) => `<span class="chip ${M.filtro === k ? 'on' : ''}" onclick="M.filtro='${k}'; pintar()">${n}<b>${todas.filter(fn).length}</b></span>`).join('')}</div>
+      <div class="chips">${FILTROS.map(([k, n, fn]) => `<span class="chip ${M.filtro === k ? 'on' : ''}" onclick="M.filtro='${k}'; pintar()">${n}<b>${todas.filter(x => fn(x) && (!M.vend || (x.vendedor || '') === M.vend)).length}</b></span>`).join('')}</div>
     </div>
     <div id="lista"></div>
     <p class="muted" style="margin-top:10px;">Prioridad por la fecha de entrega al cliente (días hábiles): 🔴 inmediata, vencida o ≤ 20 días — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.
@@ -184,7 +186,7 @@ function pintarLista() {
   $('lista').innerHTML = `<div class="muted" style="margin:0 0 6px 4px;">${filas.length} pedido(s)</div>` + (filas.length ? filas.map(x => `
     <div class="tarjeta ped ${x.urgente_sin_oc ? 'urgsinoc' : ''}" onclick="ver(${esc(JSON.stringify(x.folio))})">
       <div><div class="folio">${esc(x.folio)}</div><div class="muted">${fecha(x.fecha)}</div><span class="sem s${x.prioridad || 4}">${esc(x.semaforo || '')}</span></div>
-      <div><b>${esc(x.cliente)}</b>${x.sucursal ? `<div class="muted">${esc(x.sucursal)}</div>` : ''}
+      <div><b>${esc(x.cliente)}</b>${x.sucursal ? `<div class="muted">${esc(x.sucursal)}</div>` : ''}${x.vendedor ? `<div class="muted">👤 Vendedor: ${esc(x.vendedor)}</div>` : ''}
         ${x.unidades ? `<span class="tag uni">🦷 ${x.unidades} unidad${x.unidades == 1 ? '' : 'es'} dental${x.unidades == 1 ? '' : 'es'}</span>` : ''}${x.muebles ? `<span class="tag mue">🪑 ${x.muebles} mueble${x.muebles == 1 ? '' : 's'}</span>` : ''}
         <div class="muted">Entrega: ${esc(x.entrega || 'Sin fecha')}</div>${x.urgente_sin_oc ? '<div style="color:var(--rojo); font-size:12px; font-weight:700;">⚠ Ya debería tener orden de compra</div>' : ''}</div>
       <div><div class="fila" style="justify-content:space-between;"><span class="muted">${dinero(x.pagado)} de ${dinero(x.total)}</span>
@@ -212,7 +214,7 @@ function ver(folio) {
   const pagos = tPag.filas.filter(p => p.pedido === folio), ocs = tOc.filas.filter(o => o.pedido === folio), facs = tFac ? tFac.filas.filter(f => f.pedido === folio) : [];
   const posp = x.posposiciones || [];
   modal(`<div class="fila" style="justify-content:space-between;"><div><span class="folio" style="font-size:20px;">${esc(x.folio)}</span> <span class="sem s${x.prioridad || 4}">${esc(x.semaforo || '')}</span>
-      <div><b>${esc(x.cliente)}</b> <span class="muted">· ${fecha(x.fecha)}${x.sucursal ? ' · ' + esc(x.sucursal) : ''}</span></div></div>
+      <div><b>${esc(x.cliente)}</b> <span class="muted">· ${fecha(x.fecha)}${x.sucursal ? ' · ' + esc(x.sucursal) : ''}${x.vendedor ? ' · 👤 ' + esc(x.vendedor) : ''}</span></div></div>
       <button onclick="cerrar()">Cerrar</button></div>
     <div class="kpis" style="margin-top:10px;">
       <div class="kpi"><div class="t">Total con IVA</div><div class="v">${dinero(x.total)}</div></div>

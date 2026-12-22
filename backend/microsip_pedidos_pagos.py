@@ -134,13 +134,14 @@ def _pedidos(cur, sucursal_id, ini, fin, solo_pendientes=True):
         cond.append("p.FECHA < ?")
         par.append(fin)
     cur.execute(f"""SELECT p.DOCTO_VE_ID, p.FOLIO, p.FECHA, p.CLIENTE_ID, p.IMPORTE_NETO, p.TOTAL_IMPUESTOS, p.DESCRIPCION, p.SUCURSAL_ID,
-                           p.ESTATUS FROM DOCTOS_VE p WHERE {' AND '.join(cond)}""", tuple(par))
+                           p.ESTATUS, v.NOMBRE FROM DOCTOS_VE p LEFT JOIN VENDEDORES v ON v.VENDEDOR_ID = p.VENDEDOR_ID
+                    WHERE {' AND '.join(cond)}""", tuple(par))
     out = []
-    for did, folio, fecha, cid, neto, imp, desc, suc, est in cur.fetchall():
+    for did, folio, fecha, cid, neto, imp, desc, suc, est, vend in cur.fetchall():
         neto, imp = float(neto or 0), float(imp or 0)
         out.append({"docto_ve_id": did, "folio": folio_visible(folio), "clave": clave_folio(folio), "fecha": _d(fecha),
                     "cliente_id": cid, "total": round(neto + imp if imp > 0 else neto * IVA, 2), "descripcion": _t(desc),
-                    "sucursal_id": suc, "estatus": _EST_PED.get(_t(est), _t(est) or "—")})
+                    "sucursal_id": suc, "estatus": _EST_PED.get(_t(est), _t(est) or "—"), "vendedor": _t(vend)})
     return out
 
 

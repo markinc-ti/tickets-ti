@@ -428,7 +428,7 @@ def api_avance(token: str):
     emp = _q("SELECT nombre FROM empresas WHERE id = %s", (ln["empresa_id"],), uno=True) or {}
     iso = lambda v: v.isoformat() if hasattr(v, "isoformat") else v
     out = {"empresa": emp.get("nombre", ""), "folio": p["folio"], "fecha": iso(p.get("fecha")), "cliente": p.get("cliente", ""),
-           "sucursal": suc, "total": p.get("total"), "pagado": p.get("pagado"), "porcentaje": p.get("porcentaje"), "saldo": p.get("saldo"),
+           "vendedor": p.get("vendedor", ""), "sucursal": suc, "total": p.get("total"), "pagado": p.get("pagado"), "porcentaje": p.get("porcentaje"), "saldo": p.get("saldo"),
            "entrega": p.get("entrega", ""), "semaforo": p.get("semaforo", ""), "tipo_pedido": p.get("tipo_pedido", ""),
            "etapas": etapas, "etapa_actual": ultimo, "avance": round(ultimo * 100 / (len(etapas) - 1)),
            "partidas": partidas,
