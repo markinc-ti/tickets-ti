@@ -5129,7 +5129,7 @@ function pintarPedidosPagos() {
   const verEst = tPed.columnas.some(c => c.clave === 'estatus');
   const nCol = 10 + (verSuc ? 1 : 0) + (verEst ? 1 : 0);
   const colSem = { 1: '#dc2626', 2: '#d97706', 3: '#16a34a', 4: '#9ca3af', 5: '#6b7280', 6: '#16a34a' };
-  const fondoSem = (x) => x.urgente_sin_oc ? 'background:rgba(220,38,38,.08);' : '';
+  const fondoSem = (x) => x.prioridad === 6 ? 'background:rgba(31,138,91,.16);' : (x.urgente_sin_oc ? 'background:rgba(220,38,38,.08);' : '');
   const fmt = (c) => c.formato === 'dinero' ? _ppagDinero(c.valor) : c.formato === 'porcentaje' ? `${c.valor}%` : escapeHtml(String(c.valor));
   const color = (p) => p >= 100 ? '#16a34a' : p > 0 ? '#d97706' : '#dc2626';
   const detalle = (folio) => {
