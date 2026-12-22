@@ -439,27 +439,50 @@ def _semaforo(p, hoy):
     return pr, dh, texto
 
 
-def _ordenes_compra(cur, claves, desde):
-    """{clave_pedido: [orden, ...]} buscando el folio del pedido en la descripción de la OC."""
-    out = {}
-    if not claves:
-        return out
-    cur.execute("""SELECT c.DOCTO_CM_ID, c.FOLIO, c.FECHA, c.ESTATUS, c.DESCRIPCION, c.PROVEEDOR_ID
-                   FROM DOCTOS_CM c WHERE c.TIPO_DOCTO = 'O' AND COALESCE(c.ESTATUS, '') <> 'C' AND c.FECHA >= ?""", (desde,))
+def _fecha_hora(v):
+    if isinstance(v, datetime):
+        return v.strftime("%Y-%m-%d %H:%M")
+    return _t(v)[:16].replace("T", " ") or None
+
+
+def _ordenes_compra(cur, claves, desde, folios_extra=()):
+    """({clave_pedido: [orden, ...]}, {clave_oc: orden}) buscando el folio del pedido en la descripción de la OC.
+
+    Cada orden trae si se mandó por correo al proveedor desde Microsip (DOCTOS_CM.ENVIADO = 'S',
+    FECHA_HORA_ENVIO, EMAIL_ENVIO): eso quiere decir que sí se le pidió al proveedor.
+    El segundo diccionario sirve para completar las OC que Compras captura en los datos particulares del pedido."""
+    out, por_folio = {}, {}
+    extra = {clave_folio(f) for f in folios_extra if f}
+    if not claves and not extra:
+        return out, por_folio
+    cols = _cols(cur, "DOCTOS_CM")
+    c_env = "c.ENVIADO" if "ENVIADO" in cols else "NULL"
+    c_fenv = "c.FECHA_HORA_ENVIO" if "FECHA_HORA_ENVIO" in cols else "NULL"
+    c_mail = "c.EMAIL_ENVIO" if "EMAIL_ENVIO" in cols else "NULL"
+    c_usr = "c.USUARIO_CREADOR" if "USUARIO_CREADOR" in cols else "NULL"
+    cur.execute(f"""SELECT c.DOCTO_CM_ID, c.FOLIO, c.FECHA, c.ESTATUS, c.DESCRIPCION, c.PROVEEDOR_ID, {c_env}, {c_fenv}, {c_mail}, {c_usr}
+                    FROM DOCTOS_CM c WHERE c.TIPO_DOCTO = 'O' AND COALESCE(c.ESTATUS, '') <> 'C' AND c.FECHA >= ?""", (desde,))
     filas = cur.fetchall()
     provs = {}
-    for _, _, _, _, desc, prov in filas:
-        if prov and claves_en_texto(desc) & claves:
+    for _, folio, _, _, desc, prov, *_ in filas:
+        if prov and (claves_en_texto(desc) & claves or clave_folio(folio) in extra):
             provs[prov] = None
     for lote in _lotes(provs):
         cur.execute(f"SELECT PROVEEDOR_ID, NOMBRE FROM PROVEEDORES WHERE PROVEEDOR_ID IN ({','.join('?' * len(lote))})", tuple(lote))
         for pid, nom in cur.fetchall():
             provs[pid] = _t(nom)
-    for did, folio, fecha, est, desc, prov in filas:
+    for did, folio, fecha, est, desc, prov, env, fenv, mail, usr in filas:
+        enviado = _t(env).upper() == "S" or bool(fenv)
+        correo = "; ".join(x.strip() for x in _t(mail).replace("\r", " ").replace("\n", " ").split(";") if x.strip())
+        oc = {"folio": folio_visible(folio), "fecha": _d(fecha), "estatus": _EST_OC.get(_t(est), _t(est) or "—"),
+              "proveedor": provs.get(prov) or "", "descripcion": _t(desc), "enviado": enviado,
+              "enviado_el": _fecha_hora(fenv) if enviado else None, "correo": correo if enviado else "", "creada_por": _t(usr)}
+        k_oc = clave_folio(folio)
+        if k_oc in extra:
+            por_folio[k_oc] = oc
         for k in claves_en_texto(desc) & claves:
-            out.setdefault(k, []).append({"folio": folio_visible(folio), "fecha": _d(fecha), "estatus": _EST_OC.get(_t(est), _t(est) or "—"),
-                                          "proveedor": provs.get(prov) or "", "descripcion": _t(desc)})
-    return out
+            out.setdefault(k, []).append(dict(oc))
+    return out, por_folio
 
 
 def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fecha_fin: str | None, dias_antes: int = DIAS_ANTES,
@@ -500,9 +523,10 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         except Exception as e:
             facts, errores["facturas/remisiones"] = {}, str(e)[-200:]
         try:
-            ocs = _ordenes_compra(cur, {p["clave"] for p in pedidos if p["clave"]}, desde - timedelta(days=30))
+            ocs, ocs_folio = _ordenes_compra(cur, {p["clave"] for p in pedidos if p["clave"]}, desde - timedelta(days=30),
+                                             [(p.get("_entrega") or {}).get("folio_oc") for p in pedidos])
         except Exception as e:
-            ocs, errores["ordenes_compra"] = {}, str(e)[-200:]
+            ocs, ocs_folio, errores["ordenes_compra"] = {}, {}, str(e)[-200:]
     finally:
         con.close()
 
@@ -554,11 +578,21 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         lista = list(ocs.get(p["clave"]) or [])
         e0 = p.get("_entrega") or {}
         if e0.get("folio_oc") and clave_folio(e0["folio_oc"]) not in {clave_folio(o["folio"]) for o in lista}:
-            lista.append({"folio": folio_visible(e0["folio_oc"]), "fecha": e0.get("fecha_oc"), "estatus": "Datos particulares",
-                          "proveedor": "", "descripcion": "Folio capturado por Compras en los datos particulares del pedido"})
+            en_ms = ocs_folio.get(clave_folio(e0["folio_oc"]))
+            if en_ms:
+                lista.append({**en_ms, "fecha": en_ms.get("fecha") or e0.get("fecha_oc"),
+                              "descripcion": "Folio capturado por Compras en los datos particulares del pedido"})
+            else:
+                lista.append({"folio": folio_visible(e0["folio_oc"]), "fecha": e0.get("fecha_oc"), "estatus": "Datos particulares",
+                              "proveedor": "", "descripcion": "Folio capturado por Compras en los datos particulares del pedido (no se encontró en Microsip)",
+                              "enviado": False, "enviado_el": None, "correo": "", "creada_por": ""})
         p["ordenes_compra"] = lista
         p["oc"] = ", ".join(f"{o['folio']} ({o['estatus']})" for o in lista) if lista else "Sin OC"
         p["tiene_oc"] = bool(lista)
+        env = [o for o in lista if o.get("enviado")]
+        p["oc_enviada"] = bool(env)
+        p["oc_envio"] = ("✉ Pedida al proveedor: " + ", ".join(f"{o['folio']} el {o['enviado_el'] or ''}".strip() for o in env)) if env else (
+            "Sin OC" if not lista else "⚠ OC sin enviar por correo al proveedor")
         fx = facts.get(p["docto_ve_id"]) or []
         p["facturas"] = fx
         p["tiene_factura"] = any(f["tipo"] == "Factura" for f in fx)

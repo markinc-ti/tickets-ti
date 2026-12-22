@@ -672,7 +672,7 @@ def _c_pedidos_pagos(cfg, p):
         except Exception:
             pass
     filas = [{"folio": x["folio"], "fecha": _iso(x["fecha"]), "cliente": x["cliente"], "total": x["total"], "pagado": x["pagado"],
-              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"], "facturacion": x["facturacion"],
+              "porcentaje": x["porcentaje"], "saldo": x["saldo"], "oc": x["oc"], "oc_envio": x.get("oc_envio", ""), "oc_enviada": x.get("oc_enviada", False), "facturacion": x["facturacion"],
               "semaforo": x["semaforo"], "prioridad": x["prioridad"], "entrega": x["entrega"], "fecha_entrega": _iso(x["fecha_entrega"]),
               "dias_habiles": x["dias_habiles"], "urgente_sin_oc": x["urgente_sin_oc"],
               "docto_ve_id": x["docto_ve_id"], "pospuesta": x["pospuesta"], "posposiciones": x["posposiciones"],
@@ -697,6 +697,8 @@ def _c_pedidos_pagos(cfg, p):
                         {"etiqueta": "Con abono parcial", "valor": sum(1 for x in ped if 0 < x["porcentaje"] < 100), "formato": "numero"},
                         {"etiqueta": "Sin pago", "valor": sum(1 for x in ped if x["pagado"] <= 0), "formato": "numero"},
                         {"etiqueta": "Con orden de compra", "valor": sum(1 for x in ped if x["tiene_oc"]), "formato": "numero"},
+                        {"etiqueta": "✉ OC enviada al proveedor por correo", "valor": sum(1 for x in ped if x.get("oc_enviada")), "formato": "numero"},
+                        {"etiqueta": "⚠ Con OC pero sin enviar por correo", "valor": sum(1 for x in ped if x["tiene_oc"] and not x.get("oc_enviada")), "formato": "numero"},
                         {"etiqueta": "Con factura", "valor": sum(1 for x in ped if x["tiene_factura"]), "formato": "numero"},
                         {"etiqueta": "Con remisión", "valor": sum(1 for x in ped if x["tiene_remision"]), "formato": "numero"},
                         {"etiqueta": "Total pedidos (con IVA)", "valor": total, "formato": "dinero"},
@@ -707,7 +709,8 @@ def _c_pedidos_pagos(cfg, p):
                                                            *([_col("sucursal", "Sucursal")] if todas else []),
                                                            _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
-                                                           _col("oc", "Orden de compra"), _col("facturacion", "Factura / remisión"),
+                                                           _col("oc", "Orden de compra"), _col("oc_envio", "¿Se pidió al proveedor?"),
+                                                           _col("facturacion", "Factura / remisión"),
                                                            *([] if solo_pend else [_col("estatus", "Estatus")])],
                         "filas": filas},
                        {"titulo": "Pagos (anticipos en Punto de Venta y Cuentas por Cobrar)", "columnas": [_col("pedido", "Pedido"), _col("cliente", "Cliente"),
@@ -718,8 +721,13 @@ def _c_pedidos_pagos(cfg, p):
                         "filas": [{**x, "fecha": _iso(x["fecha"])} for x in r["pagos"]]},
                        {"titulo": "Órdenes de compra encontradas", "columnas": [_col("pedido", "Pedido"), _col("oc", "Orden de compra"),
                                                                                _col("fecha", "Fecha", "fecha"), _col("estatus", "Estatus"),
-                                                                               _col("proveedor", "Proveedor")],
-                        "filas": [{"pedido": x["folio"], "oc": o["folio"], "fecha": _iso(o["fecha"]), "estatus": o["estatus"], "proveedor": o["proveedor"]}
+                                                                               _col("proveedor", "Proveedor"), _col("creada_por", "Creada por"),
+                                                                               _col("envio", "¿Se envió por correo al proveedor?"),
+                                                                               _col("enviado_el", "Enviada el"), _col("correo", "Correo(s)")],
+                        "filas": [{"pedido": x["folio"], "oc": o["folio"], "fecha": _iso(o["fecha"]), "estatus": o["estatus"], "proveedor": o["proveedor"],
+                                   "creada_por": o.get("creada_por", ""), "enviado": bool(o.get("enviado")),
+                                   "envio": "Sí, se pidió al proveedor" if o.get("enviado") else "No se ha enviado por correo",
+                                   "enviado_el": o.get("enviado_el") or "", "correo": o.get("correo", "")}
                                   for x in ped for o in x["ordenes_compra"]]},
                        {"titulo": "Facturas y remisiones", "columnas": [_col("pedido", "Pedido"), _col("tipo", "Tipo"), _col("folio", "Folio"),
                                                                         _col("fecha", "Fecha", "fecha"), _col("total", "Total", "dinero")],

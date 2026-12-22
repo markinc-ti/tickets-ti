@@ -5029,6 +5029,7 @@ async function abrirPedidosPagosDashboard() {
         <option value="urgsinoc">🔴 Urgentes sin orden de compra</option><option value="proxima">🟡 Próximos (21–30 días háb.)</option>
         <option value="100">Pagados al 100%</option><option value="parcial">Con abono parcial</option>
         <option value="cero">Sin pago</option><option value="sinoc">Sin orden de compra</option><option value="conoc">Con orden de compra</option>
+        <option value="ocenv">✉ OC enviada al proveedor (correo)</option><option value="ocnoenv">⚠ Con OC pero sin enviar por correo</option>
         <option value="confac">Con factura o remisión</option><option value="sinfac">Sin factura ni remisión</option>
         <option value="pagsinfac">Pagados al 100% sin factura ni remisión</option></select></div>
     <div class="row-2">
@@ -5066,6 +5067,7 @@ async function cargarPedidosPagos() {
   }
 }
 
+function _ppagDH(v) { if (!v) return ''; const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : escapeHtml(String(v)); }
 function _ppagDinero(v) { return '$' + Number(v || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function _ppagFecha(v) { return v ? v.split('-').reverse().join('/') : ''; }
 
@@ -5107,6 +5109,8 @@ function pintarPedidosPagos() {
     if (filtro === 'cero') return !x.pagado;
     if (filtro === 'sinoc') return x.oc === 'Sin OC';
     if (filtro === 'conoc') return x.oc !== 'Sin OC';
+    if (filtro === 'ocenv') return !!x.oc_enviada;
+    if (filtro === 'ocnoenv') return x.oc !== 'Sin OC' && !x.oc_enviada;
     if (filtro === 'urgente') return x.prioridad === 1;
     if (filtro === 'urgsinoc') return !!x.urgente_sin_oc;
     if (filtro === 'proxima') return x.prioridad === 2;
@@ -5149,8 +5153,10 @@ function pintarPedidosPagos() {
       <div style="margin-top:6px;"><b>Pagos aplicados</b></div>${pagos.length ? `<table style="width:100%; margin:4px 0 8px; font-size:12px;"><tr><th align="left">Origen</th><th align="left">Ticket / cobro</th><th align="left">Fecha</th><th align="left">Forma / concepto</th><th align="right">Aplicado</th></tr>
         ${pagos.map(p => `<tr><td>${escapeHtml(p.origen || 'Punto de venta')}</td><td>${escapeHtml(p.ticket)}</td><td>${_ppagFecha(p.fecha)}</td><td>${escapeHtml(p.forma)}</td><td align="right">${_ppagDinero(p.aplicado)}${p.importe > p.aplicado + 0.01 ? ` <span style="color:var(--muted);">(de ${_ppagDinero(p.importe)})</span>` : ''}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin:4px 0 8px;">Sin anticipos encontrados.</div>'}
-      <b>Órdenes de compra</b>${ocs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">OC</th><th align="left">Fecha</th><th align="left">Estatus</th><th align="left">Proveedor</th></tr>
-        ${ocs.map(o => `<tr><td>${escapeHtml(o.oc)}</td><td>${_ppagFecha(o.fecha)}</td><td>${escapeHtml(o.estatus)}</td><td>${escapeHtml(o.proveedor)}</td></tr>`).join('')}</table>`
+      <b>Órdenes de compra</b>${ocs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">OC</th><th align="left">Fecha</th><th align="left">Estatus</th><th align="left">Proveedor</th><th align="left">Creada por</th><th align="left">¿Se pidió al proveedor?</th></tr>
+        ${ocs.map(o => `<tr><td>${escapeHtml(o.oc)}</td><td>${_ppagFecha(o.fecha)}</td><td>${escapeHtml(o.estatus)}</td><td>${escapeHtml(o.proveedor)}</td><td>${escapeHtml(o.creada_por || '')}</td>
+          <td>${o.enviado ? `<span style="color:#16a34a; font-weight:600;">✉ Sí, enviada por correo</span> el ${_ppagDH(o.enviado_el)}${o.correo ? `<div style="font-size:11px; color:var(--muted);">a ${escapeHtml(o.correo)}</div>` : ''}`
+              : '<span style="color:#d97706; font-weight:600;">⚠ No se ha enviado por correo</span>'}</td></tr>`).join('')}</table>`
         : '<div style="color:var(--muted); margin-top:4px;">Ninguna orden de compra menciona este folio en su descripción.</div>'}
       <div style="margin-top:8px;"><b>Factura / remisión</b></div>${facs.length ? `<table style="width:100%; margin-top:4px; font-size:12px;"><tr><th align="left">Tipo</th><th align="left">Folio</th><th align="left">Fecha</th><th align="right">Total</th></tr>
         ${facs.map(f => `<tr><td>${escapeHtml(f.tipo)}</td><td>${escapeHtml(f.folio)}</td><td>${_ppagFecha(f.fecha)}</td><td align="right">${_ppagDinero(f.total)}</td></tr>`).join('')}</table>`
@@ -5181,7 +5187,9 @@ function pintarPedidosPagos() {
             <div style="width:${Math.min(100, x.porcentaje)}%; height:7px; border-radius:4px; background:${color(x.porcentaje)};"></div></div>
             <span style="color:${color(x.porcentaje)}; font-weight:600;">${x.porcentaje}%</span></div>
             ${x.saldo > 0 ? `<div style="font-size:10px; color:var(--muted);">Falta ${_ppagDinero(x.saldo)}</div>` : ''}</td>
-          <td>${x.oc === 'Sin OC' ? '<span style="color:var(--muted);">Sin OC</span>' : `✅ ${escapeHtml(x.oc)}`}</td>
+          <td>${x.oc === 'Sin OC' ? '<span style="color:var(--muted);">Sin OC</span>' : `✅ ${escapeHtml(x.oc)}${x.oc_enviada
+            ? '<div style="font-size:10px; color:#16a34a; font-weight:600;">✉ Pedida al proveedor</div>'
+            : '<div style="font-size:10px; color:#d97706; font-weight:600;">⚠ Sin enviar por correo</div>'}`}</td>
           <td>${!x.facturacion || x.facturacion.startsWith('Sin ') ? '<span style="color:var(--muted);">Sin factura ni remisión</span>' : `🧾 ${escapeHtml(x.facturacion)}`}</td>
           ${verEst ? `<td>${escapeHtml(x.estatus || '')}</td>` : ''}
         </tr>${PPAG.abierto === x.folio ? detalle(x.folio) : ''}`).join('')
@@ -5190,7 +5198,8 @@ function pintarPedidosPagos() {
     ${sinPedido.length ? `<p style="font-size:11px; color:var(--muted); margin-top:10px;">Hay ${sinPedido.length} anticipo(s) que sobran después de cubrir los pedidos de su cliente (saldo a favor).</p>` : ''}
     <p style="font-size:11px; color:var(--muted); margin-top:10px;">Regla: cuenta los anticipos del cliente (Punto de Venta y Cuentas por Cobrar) desde 15 días antes del pedido; si la descripción del anticipo trae el folio del pedido va directo a ese pedido; si no, con varios pedidos del cliente los pagos llenan primero el más antiguo. Factura / remisión: documentos de Ventas ligados al pedido.
       Prioridad por la fecha de entrega de los datos particulares del pedido${r.campo_entrega ? ` (${escapeHtml(r.campo_entrega)})` : ''}, en días hábiles (lunes a viernes sin festivos oficiales):
-      🔴 entrega inmediata, vencida o a 20 días hábiles o menos — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha; ✔ Entregado = ya tiene fecha en «Entrega al doctor». La orden de compra también se toma del folio que Compras captura en los datos particulares.</p>`;
+      🔴 entrega inmediata, vencida o a 20 días hábiles o menos — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha; ✔ Entregado = ya tiene fecha en «Entrega al doctor». La orden de compra también se toma del folio que Compras captura en los datos particulares.
+      ✉ Pedida al proveedor = la orden de compra se mandó por correo desde Microsip (Enviar por correo); ⚠ = existe la OC pero Microsip no tiene registrado que se haya enviado.</p>`;
 }
 
 function excelPedidosPagos() {
