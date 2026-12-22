@@ -1199,7 +1199,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
         # Firma como Dirección los pendientes de Soporte (botón "✍️ Firmas de Dirección").
         "firma_direccion_soporte": _puede_firmar_direccion(usuario),
         # Encargado de sucursal: botón "Mi pedido (Excel)" anclado a su sucursal.
-        "mi_pedido": usuario["rol"] == "encargado_sucursal" and bool(usuario.get("empresa_id")),
+        "mi_pedido": MI_PEDIDO_ACTIVO and usuario["rol"] == "encargado_sucursal" and bool(usuario.get("empresa_id")),
     }
 
 
@@ -2091,7 +2091,15 @@ def _almacen_de_sucursal(suc, almacenes):
     return (cands[0], True) if len(cands) == 1 else (None, False)
 
 
+# "📦 Mi pedido (Excel)" del encargado de sucursal: deshabilitado para todos (22 dic 2026, David: "aún no lo tenemos
+# bien controlado"). Con False desaparece el botón en la web y en la app, y el Excel ya no se descarga.
+# El ligado de almacenes (Compras → Sugerencia de compras) sigue funcionando. Para volver a activarlo: True.
+MI_PEDIDO_ACTIVO = False
+
+
 def requiere_encargado_sucursal(usuario: dict = Depends(requiere_empresa)) -> dict:
+    if not MI_PEDIDO_ACTIVO:
+        raise HTTPException(status_code=403, detail="Mi pedido (Excel) está deshabilitado por ahora.")
     if usuario["rol"] not in ("encargado_sucursal", "admin"):
         raise HTTPException(status_code=403, detail="Mi pedido es solo para el encargado de la sucursal")
     return usuario
