@@ -62,6 +62,12 @@
   .modal table { display: block; overflow-x: auto; }
   .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #16181d; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 30; font-weight: 600; }
   @media (max-width: 860px) { .ped { grid-template-columns: 1fr; } }
+  .barra-vista { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #fff; border-radius: 12px; padding: 8px 14px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); font-size: 12px; color: var(--gris); }
+  .barra-vista .plegar { border: none; background: none; color: var(--acento); font-weight: 800; padding: 4px 2px; font-size: 13px; }
+  .barra-vista .resumen-sel b { color: var(--tinta); }
+  .barra-vista .desliza { display: flex; align-items: center; gap: 8px; margin-left: auto; white-space: nowrap; }
+  .barra-vista input[type=range] { width: 170px; padding: 0; accent-color: var(--acento); border: none; }
+  #lista.caja { overflow-y: auto; border-radius: 12px; padding-right: 4px; scrollbar-color: var(--acento) #eceef1; }
 </style>
 </head>
 <body>
@@ -161,13 +167,38 @@ function filasFiltradas() {
   return M.r.tablas[0].filas.filter(x => f(x) && (!M.vend || (x.vendedor || '') === M.vend) && (!q || `${x.folio} ${x.cliente} ${x.vendedor || ''} ${x.sucursal || ''} ${x.oc || ''}`.toUpperCase().includes(q)));
 }
 
+const VISTA = (() => { try { return JSON.parse(localStorage.getItem('pm_vista') || '{}'); } catch (e) { return {}; } })();
+if (VISTA.oculto === undefined) VISTA.oculto = false;
+if (!VISTA.n) VISTA.n = 16;
+function guardarVista() { try { localStorage.setItem('pm_vista', JSON.stringify(VISTA)); } catch (e) {} }
+function plegar() { VISTA.oculto = !VISTA.oculto; guardarVista(); pintar(); }
+function cambiarN(v) { VISTA.n = +v; guardarVista(); $('nTxt').textContent = textoN(); ajustarCaja(); }
+const textoN = () => VISTA.n >= 16 ? 'Todos' : `${VISTA.n} a la vez`;
+function ajustarCaja() {
+  const L = $('lista'); if (!L) return;
+  const t = [...L.querySelectorAll('.ped')];
+  if (VISTA.n >= 16 || t.length <= VISTA.n) { L.classList.remove('caja'); L.style.maxHeight = ''; return; }
+  const top = t[0].offsetTop, fin = t[VISTA.n - 1];
+  L.classList.add('caja'); L.style.maxHeight = (fin.offsetTop + fin.offsetHeight - top + 4) + 'px';
+}
+function barraVista(r, filas) {
+  const sel = [(FILTROS.find(x => x[0] === M.filtro) || FILTROS[0])[1], M.vend ? '👤 ' + esc(M.vend) : '', M.q.trim() ? '🔍 “' + esc(M.q.trim()) + '”' : '',
+    M.f.suc !== 'todas' && !(M.meta && M.meta.sucursal_id) ? '🏬 ' + esc(((M.sucursales || []).find(s => String(s.sucursal_id) === String(M.f.suc)) || {}).nombre || '') : '',
+    M.f.estado === 'todos' ? 'Incluye surtidos' : '', M.f.desde ? 'Desde ' + M.f.desde : '', M.f.hasta ? 'Hasta ' + M.f.hasta : ''].filter(Boolean);
+  return `<div class="barra-vista">
+    <button class="plegar" onclick="plegar()">${VISTA.oculto ? '▼ Mostrar filtros' : '▲ Ocultar filtros'}</button>
+    <span class="resumen-sel"><b id="nPed">${filas.length}</b> pedido(s) · ${sel.join(' · ')}</span>
+    <label class="desliza">Pedidos en pantalla <input type="range" min="1" max="16" value="${VISTA.n}" oninput="cambiarN(this.value)"> <b id="nTxt" style="min-width:70px; color:var(--tinta);">${textoN()}</b></label>
+  </div>`;
+}
+
 function pintar() {
   if (M.tab !== 'pedidos') return;
   if (!M.r) return cargar();
   const r = M.r, todas = r.tablas[0].filas, filas = filasFiltradas();
   const fmt = c => c.formato === 'dinero' ? dinero(c.valor) : c.formato === 'porcentaje' ? `${c.valor}%` : esc(String(c.valor));
   const aviso = r.subtitulo && r.subtitulo.includes('Aviso') ? `<div class="tarjeta" style="color:var(--ambar); font-size:12px;">${esc(r.subtitulo)}</div>` : '';
-  $('main').innerHTML = `${filtrosHtml()}${aviso}
+  $('main').innerHTML = VISTA.oculto ? `${barraVista(r, filas)}<div id="fLista"></div><div id="lista"></div>` : `${filtrosHtml()}${aviso}
     <div class="kpis" style="margin-bottom:12px;">${r.resumen.map(c => `<div class="kpi"><div class="t">${esc(c.etiqueta)}</div><div class="v">${fmt(c)}</div></div>`).join('')}</div>
     <div class="tarjeta">
       <div class="fila" style="justify-content:space-between; margin-bottom:8px;">
@@ -178,6 +209,7 @@ function pintar() {
       </div>
       <div class="chips">${FILTROS.map(([k, n, fn]) => `<span class="chip ${M.filtro === k ? 'on' : ''}" onclick="M.filtro='${k}'; pintar()">${n}<b>${todas.filter(x => fn(x) && (!M.vend || (x.vendedor || '') === M.vend)).length}</b></span>`).join('')}</div>
     </div>
+    ${barraVista(r, filas)}
     <div id="fLista"></div>
     <div id="lista"></div>
     <p class="muted" style="margin-top:10px;">Prioridad por la fecha de entrega al cliente (días hábiles): 🔴 inmediata, vencida o ≤ 20 días — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.
@@ -187,7 +219,8 @@ function pintar() {
 
 function pintarLista() {
   const filas = filasFiltradas();
-  $('lista').innerHTML = `<div class="muted" style="margin:0 0 6px 4px;">${filas.length} pedido(s)</div>` + (filas.length ? filas.map(x => `
+  if ($('nPed')) $('nPed').textContent = filas.length;
+  $('lista').innerHTML = (filas.length ? filas.map(x => `
     <div class="tarjeta ped ${x.urgente_sin_oc ? 'urgsinoc' : ''} ${x.prioridad === 6 ? 'entregado' : ''}" onclick="ver(${esc(JSON.stringify(x.folio))})">
       <div><div class="folio">${esc(x.folio)}</div><div class="muted">${fecha(x.fecha)}</div><span class="sem s${x.prioridad || 4}">${esc(x.semaforo || '')}</span>${x.prioridad === 6 ? '<br><span class="listo">✔ ENTREGADO</span>' : ''}</div>
       <div><b>${esc(x.cliente)}</b>${x.sucursal ? `<div class="muted">${esc(x.sucursal)}</div>` : ''}${x.vendedor ? `<div class="muted">👤 Vendedor: ${esc(x.vendedor)}</div>` : ''}
@@ -201,7 +234,9 @@ function pintarLista() {
         <br>${sinFac(x) ? '<span class="tag no">Sin factura ni remisión</span>' : `<span class="tag ok">🧾 ${esc(x.facturacion)}</span>`}
         ${x.estatus && M.f.estado === 'todos' ? `<br><span class="tag no">${esc(x.estatus)}</span>` : ''}</div>
     </div>`).join('') : '<div class="tarjeta muted">Sin pedidos con este filtro.</div>');
+  $('lista').scrollTop = 0; ajustarCaja();
 }
+window.addEventListener('resize', () => ajustarCaja());
 
 function ocTags(x) {
   const ocs = M.r.tablas[2].filas.filter(o => o.pedido === x.folio);
