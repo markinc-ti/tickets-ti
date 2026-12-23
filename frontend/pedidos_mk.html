@@ -262,6 +262,7 @@ function pintarLista() {
         ${x.saldo > 0 ? `<div class="muted">Falta ${dinero(x.saldo)}</div>` : ''}</div>
       <div>${x.oc === 'Sin OC' ? '<span class="tag no">Sin orden de compra</span>' : ocTags(x)}
         <br>${sinFac(x) ? '<span class="tag no">Sin factura ni remisión</span>' : `<span class="tag ok">🧾 ${esc(x.facturacion)}</span>`}
+        ${x.pago_factura ? `<br><span class="tag ${x.fac_nivel === 'mal' ? 'mal' : x.fac_nivel === 'warn' ? 'warn' : 'ok'}">💳 ${esc(x.pago_factura)}</span>` : ''}
         ${x.estatus && M.f.estado === 'todos' ? `<br><span class="tag no">${esc(x.estatus)}</span>` : ''}</div>
     </div>`).join('') : '<div class="tarjeta muted">Sin pedidos con este filtro.</div>');
   $('lista').scrollTop = 0; ajustarCaja();
@@ -310,8 +311,13 @@ function ver(folio) {
         <td>${o.enviado ? `<span class="tag ok">✉ Sí, enviada por correo</span> ${fechaHora(o.enviado_el)}${o.correo ? `<div class="muted">a ${esc(o.correo)}</div>` : ''}`
           : o.es_mueble ? '<span class="muted">No aplica: la OC de mueble no se envía por correo</span>' : '<span class="tag warn">⚠ No se ha enviado por correo</span>'}</td></tr>`).join('')}</table>`
       : '<div class="muted">Ninguna orden de compra menciona este pedido.</div>'}
-    <h3>Factura / remisión</h3>${facs.length ? `<table><tr><th>Tipo</th><th>Folio</th><th>Fecha</th><th style="text-align:right;">Total</th></tr>
-      ${facs.map(f => `<tr><td>${esc(f.tipo)}</td><td>${esc(f.folio)}</td><td>${fecha(f.fecha)}</td><td style="text-align:right;">${dinero(f.total)}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no tiene factura ni remisión ligada.</div>'}`);
+    <h3>Factura / remisión</h3>${facs.length ? `<table><tr><th>Tipo</th><th>Folio</th><th>Fecha</th><th style="text-align:right;">Total</th><th>Método</th><th>Condición</th><th>Vence</th><th style="text-align:right;">Cobrado</th><th style="text-align:right;">Saldo</th><th>Pago</th></tr>
+      ${facs.map(f => `<tr><td>${esc(f.tipo)}</td><td>${esc(f.folio)}</td><td>${fecha(f.fecha)}</td><td style="text-align:right;">${dinero(f.total)}</td>
+        ${f.tipo === 'Factura' ? `<td><b>${esc(f.metodo || '')}</b></td><td>${esc(f.condicion || '')}</td><td>${f.vence ? fecha(f.vence) : '—'}</td>
+          <td style="text-align:right;">${dinero(f.cobrado)}</td><td style="text-align:right; font-weight:700;">${dinero(f.saldo)}</td>
+          <td><span class="tag ${f.pago_nivel === 'mal' ? 'mal' : f.pago_nivel === 'warn' ? 'warn' : 'ok'}">${esc(f.pago_estado || '')}</span></td>`
+          : '<td colspan="6" class="muted">Remisión (no genera cuenta por cobrar)</td>'}</tr>`).join('')}</table>
+      <div class="muted" style="margin-top:4px;">PUE = pagada en una sola exhibición (al momento) · PPD = pago en parcialidades o diferido (crédito). Cobrado y saldo vienen de Cuentas por Cobrar.</div>` : '<div class="muted">Todavía no tiene factura ni remisión ligada.</div>'}`);
 }
 
 async function linkAvance(folio) {

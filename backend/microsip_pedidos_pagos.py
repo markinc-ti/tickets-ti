@@ -322,13 +322,29 @@ def _facturacion(cur, pedido_ids):
     nivel1 = ligas(pedido_ids)
     nivel2 = ligas({d for _, d in nivel1})
     docs = {}
+    cv = _cols(cur, "DOCTOS_VE")
+    extra = ", ".join(c if c in cv else "NULL" for c in ("METODO_PAGO_SAT", "COND_PAGO_ID"))
+    conds = {}
+    try:
+        cur.execute("SELECT COND_PAGO_ID, NOMBRE FROM CONDICIONES_PAGO")
+        conds = {c: {"nombre": _texto(n), "dias": 0} for c, n in cur.fetchall()}
+        cur.execute("SELECT COND_PAGO_ID, MAX(DIAS_PLAZO) FROM PLAZOS_COND_PAG GROUP BY COND_PAGO_ID")
+        for c, d in cur.fetchall():
+            if c in conds:
+                conds[c]["dias"] = int(d or 0)
+    except Exception:
+        pass
     for lote in _lotes({d for _, d in nivel1} | {d for _, d in nivel2}):
-        cur.execute(f"""SELECT DOCTO_VE_ID, TIPO_DOCTO, FOLIO, FECHA, ESTATUS, IMPORTE_NETO, TOTAL_IMPUESTOS FROM DOCTOS_VE
+        cur.execute(f"""SELECT DOCTO_VE_ID, TIPO_DOCTO, FOLIO, FECHA, ESTATUS, IMPORTE_NETO, TOTAL_IMPUESTOS, {extra} FROM DOCTOS_VE
                         WHERE DOCTO_VE_ID IN ({','.join('?' * len(lote))})""", tuple(lote))
-        for did, tipo, folio, fecha, est, neto, imp in cur.fetchall():
+        for did, tipo, folio, fecha, est, neto, imp, metodo, cond in cur.fetchall():
             if _t(tipo) in ("F", "R") and _t(est) != "C":
-                docs[did] = {"id": did, "tipo": "Factura" if _t(tipo) == "F" else "Remisión", "folio": folio_visible(folio), "fecha": _d(fecha),
-                             "total": round(float(neto or 0) + float(imp or 0), 2)}
+                c = conds.get(cond) or {}
+                fch = _d(fecha)
+                docs[did] = {"id": did, "tipo": "Factura" if _t(tipo) == "F" else "Remisión", "folio": folio_visible(folio), "fecha": fch,
+                             "total": round(float(neto or 0) + float(imp or 0), 2), "metodo": _t(metodo).upper(),
+                             "condicion": c.get("nombre", ""), "dias_credito": c.get("dias", 0),
+                             "vence": (fch + timedelta(days=c["dias"])) if fch and c.get("dias") else None}
     hijos = {}
     for f, d in nivel2:
         hijos.setdefault(f, []).append(d)
@@ -368,12 +384,12 @@ def _cobros_facturas(cur, factura_ids):
                           AND i.DOCTO_CC_ID <> i.DOCTO_CC_ACR_ID AND COALESCE(c.CANCELADO, 'N') <> 'S'{canc_i}""", tuple(lote))
         for acr, cid, folio, fecha, concepto, importe in cur.fetchall():
             n = _t(concepto).upper()
-            if "ANTICIPO" in n or any(x in n for x in ("DEVOL", "NOTA DE CRED", "CANCEL", "BONIF")):
-                continue
             if float(importe or 0) <= 0:
                 continue
             out.setdefault(cargo_de[acr], []).append({"id": f"CC{cid}", "folio": folio_visible(folio), "fecha": _d(fecha),
-                                                      "importe": round(float(importe), 2), "concepto": _t(concepto) or "Cobro"})
+                                                      "importe": round(float(importe), 2), "concepto": _t(concepto) or "Cobro",
+                                                      # anticipo aplicado / nota de crédito: baja el saldo de la factura pero no es dinero nuevo
+                                                      "dinero": not ("ANTICIPO" in n or any(x in n for x in ("DEVOL", "NOTA DE CRED", "CANCEL", "BONIF")))})
     return out
 
 
@@ -706,10 +722,10 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
                             "importe": pago["importe"], "aplicado": round(resto, 2)})
 
     # Facturas cobradas (contado al facturar o cobro posterior en CxC): lo cobrado completa lo que falte del pedido.
-    resto_cobro = {c["id"]: c["importe"] for cs in cobros_fac.values() for c in cs}
+    resto_cobro = {c["id"]: c["importe"] for cs in cobros_fac.values() for c in cs if c.get("dinero")}
     for p in sorted(pedidos, key=lambda x: (x["fecha"] or date.min, x["docto_ve_id"])):
         for f in facts.get(p["docto_ve_id"]) or []:
-            for c in cobros_fac.get(f["id"], []):
+            for c in [c for c in cobros_fac.get(f["id"], []) if c.get("dinero")]:
                 falta = round(p["total"] - p["pagado"], 2)
                 aplica = min(resto_cobro.get(c["id"], 0), falta)
                 if aplica <= 0.004:
@@ -761,7 +777,29 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
             "⚠ OC sin enviar por correo al proveedor" if normales else ("" if oc_mueble else "Sin OC"))
         p["oc_envio"] = " · ".join(t for t in (base, f"🪑 OC de mueble {p['oc_mueble']} (no se envía por correo)" if oc_mueble else "") if t)
         fx = facts.get(p["docto_ve_id"]) or []
+        for f in fx:
+            if f["tipo"] != "Factura" or "pago_estado" in f:
+                continue
+            cs = cobros_fac.get(f["id"], [])
+            f["cobrado"] = round(sum(c["importe"] for c in cs), 2)
+            f["saldo"] = round(max(0.0, f["total"] - f["cobrado"]), 2)
+            credito = f["dias_credito"] > 0 or "CREDIT" in f["condicion"].upper()
+            f["metodo"] = f["metodo"] or ("PPD" if credito else "PUE")
+            pagada_al_momento = f["metodo"] == "PUE" and f["saldo"] <= 0.5 and any(c["fecha"] == f["fecha"] for c in cs)
+            if f["saldo"] <= 0.5:
+                f["pago_estado"] = "Pagada al momento (PUE)" if pagada_al_momento else "Pagada"
+                f["pago_nivel"] = "ok"
+            elif f["vence"] and f["vence"] < hoy:
+                f["pago_estado"] = f"{f['metodo']} · crédito vencido hace {(hoy - f['vence']).days} días (venció {f['vence'].strftime('%d/%m/%Y')})"
+                f["pago_nivel"] = "mal"
+            elif f["vence"]:
+                f["pago_estado"] = f"{f['metodo']} · a crédito, vence {f['vence'].strftime('%d/%m/%Y')}"
+                f["pago_nivel"] = "warn"
+            else:
+                f["pago_estado"] = f"{f['metodo']} · pendiente de cobro"
+                f["pago_nivel"] = "warn"
         p["facturas"] = fx
+        p["pago_factura"] = " · ".join(f"{f['folio']}: {f['pago_estado']}" for f in fx if f.get("pago_estado"))
         p["tiene_factura"] = any(f["tipo"] == "Factura" for f in fx)
         p["tiene_remision"] = any(f["tipo"] == "Remisión" for f in fx)
         p["facturacion"] = ", ".join(f"{f['tipo']} {f['folio']}" for f in fx) if fx else "Sin factura ni remisión"

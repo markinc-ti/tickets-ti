@@ -684,6 +684,8 @@ def _c_pedidos_pagos(cfg, p):
               "tapiceria": x.get("tapiceria", ""), "observaciones": x.get("observaciones", ""), "obs_entrega": x.get("obs_entrega", ""),
               "faltan": ", ".join(f"{l['falta']:g} × {l['nombre']}" for l in x.get("faltan_det", [])) if x.get("surtido_parcial") else "",
               "color_unidad": " · ".join(u["color"] for u in x.get("unidades_det", []) if u["color"]),
+              "pago_factura": x.get("pago_factura", ""),
+              "fac_nivel": "mal" if any(f.get("pago_nivel") == "mal" for f in x.get("facturas", [])) else "warn" if any(f.get("pago_nivel") == "warn" for f in x.get("facturas", [])) else "ok",
               "modelo_mueble": " · ".join(m["modelo"] or m["nombre"] for m in x.get("muebles_det", []))} for x in ped]
     et = et if solo_pend else f"{et} · incluye pedidos ya surtidos"
     # Lo más urgente arriba: urgentes sin OC, urgentes con OC, próximos… y por días hábiles que faltan.
@@ -720,7 +722,7 @@ def _c_pedidos_pagos(cfg, p):
                                                            _col("total", "Total con IVA", "dinero"), _col("pagado", "Pagado", "dinero"),
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
                                                            _col("oc", "Orden de compra"), _col("oc_envio", "¿Se pidió al proveedor?"),
-                                                           _col("facturacion", "Factura / remisión"),
+                                                           _col("facturacion", "Factura / remisión"), _col("pago_factura", "Pago de la factura"),
                                                            _col("faltan", "Falta por surtir"), _col("color_unidad", "Color de la unidad"),
                                                            _col("modelo_mueble", "Modelo del mueble"), _col("obs_entrega", "Observaciones (entregas)"),
                                                            *([] if solo_pend else [_col("estatus", "Estatus")])],
@@ -744,8 +746,13 @@ def _c_pedidos_pagos(cfg, p):
                                    "enviado_el": o.get("enviado_el") or "", "correo": o.get("correo", "")}
                                   for x in ped for o in x["ordenes_compra"]]},
                        {"titulo": "Facturas y remisiones", "columnas": [_col("pedido", "Pedido"), _col("tipo", "Tipo"), _col("folio", "Folio"),
-                                                                        _col("fecha", "Fecha", "fecha"), _col("total", "Total", "dinero")],
-                        "filas": [{"pedido": x["folio"], "tipo": f["tipo"], "folio": f["folio"], "fecha": _iso(f["fecha"]), "total": f["total"]}
+                                                                        _col("fecha", "Fecha", "fecha"), _col("total", "Total", "dinero"),
+                                                                        _col("metodo", "Método (PUE/PPD)"), _col("condicion", "Condición de pago"),
+                                                                        _col("vence", "Vence", "fecha"), _col("cobrado", "Cobrado", "dinero"),
+                                                                        _col("saldo", "Saldo", "dinero"), _col("pago_estado", "Estado de pago")],
+                        "filas": [{"pedido": x["folio"], "tipo": f["tipo"], "folio": f["folio"], "fecha": _iso(f["fecha"]), "total": f["total"],
+                                   "metodo": f.get("metodo", ""), "condicion": f.get("condicion", ""), "vence": _iso(f["vence"]) if f.get("vence") else None,
+                                   "cobrado": f.get("cobrado"), "saldo": f.get("saldo"), "pago_estado": f.get("pago_estado", ""), "pago_nivel": f.get("pago_nivel", "")}
                                   for x in ped for f in x["facturas"]]}]}
 
 
