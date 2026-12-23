@@ -393,11 +393,24 @@ FILTROS = {
     "ocnoenv": ("⚠ OC sin enviar", lambda p: p.get("tiene_oc") and not p.get("oc_enviada") and not p.get("oc_solo_mueble")),
     "sinfac": ("Sin factura ni remisión", lambda p: str(p.get("facturacion") or "").startswith("Sin ")),
     "pagsinfac": ("Pagados 100% sin factura", lambda p: str(p.get("facturacion") or "").startswith("Sin ") and (p.get("porcentaje") or 0) >= 100),
+    "incompleto": ("⚠ Surtido incompleto", lambda p: bool(p.get("surtido_parcial"))),
+    "obsent": ("📝 Entregas en observaciones", lambda p: bool(p.get("obs_entrega"))),
 }
 
 
+def filtro_combinado(clave):
+    """'unidades,obsent' → (título, fn) con todos los filtros a la vez. None si alguna clave no existe."""
+    ks = [k for k in str(clave or "").split(",") if k]
+    if any(k not in FILTROS for k in ks):
+        return None
+    if not ks:
+        return FILTROS[""]
+    fns = [FILTROS[k][1] for k in ks]
+    return " + ".join(FILTROS[k][0] for k in ks), (lambda p: all(f(p) for f in fns))
+
+
 class LinkListaIn(BaseModel):
-    filtro: str = ""
+    filtro: str = Field(default="", max_length=200)
     sucursal_id: Optional[int] = None
     estado: str = "pendientes"
     desde: Optional[str] = None
@@ -407,7 +420,7 @@ class LinkListaIn(BaseModel):
 
 @router.post("/api/pm/links-lista")
 def api_crear_link_lista(datos: LinkListaIn, u: dict = Depends(cualquiera)):
-    if datos.filtro not in FILTROS:
+    if filtro_combinado(datos.filtro) is None:
         raise HTTPException(status_code=400, detail="Filtro no válido.")
     suc = u.get("sucursal_pm") or datos.sucursal_id or None
     for v in (datos.desde, datos.hasta):
@@ -426,7 +439,7 @@ def api_crear_link_lista(datos: LinkListaIn, u: dict = Depends(cualquiera)):
     token = secrets.token_urlsafe(16)
     _q("""INSERT INTO pm_links (token, empresa_id, docto_ve_id, folio, sucursal_id, tipo, filtros, creado_por)
           VALUES (%s,%s,0,%s,%s,'lista',%s,%s)""",
-       (token, u["empresa_id"], FILTROS[datos.filtro][0][:40], suc, filtros, u.get("nombre") or u.get("username") or ""), commit=True)
+       (token, u["empresa_id"], filtro_combinado(datos.filtro)[0][:40], suc, filtros, u.get("nombre") or u.get("username") or ""), commit=True)
     return {"token": token, "ruta": f"/avance/{token}"}
 
 
@@ -454,7 +467,7 @@ def _partidas_tipo(cfg, ids):
 def _avance_lista(ln, cfg):
     import microsip_pedidos_pagos as mpp
     fl = json.loads(ln.get("filtros") or "{}")
-    titulo, fn = FILTROS.get(fl.get("filtro", ""), FILTROS[""])
+    titulo, fn = filtro_combinado(fl.get("filtro", "")) or FILTROS[""]
     try:
         posp = pedidos_posponer.por_pedido(ln["empresa_id"])
     except Exception:

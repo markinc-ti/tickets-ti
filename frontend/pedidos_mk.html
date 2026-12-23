@@ -100,7 +100,7 @@ const fecha = iso => { if (!iso) return ''; const m = String(iso).match(/^(\d{4}
 const fechaHora = v => { if (!v) return ''; const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/); return m ? `${fecha(v)} ${m[4]}` : fecha(v); };
 let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
 if (!SES || !SES.token) location.href = '/';
-const M = { meta: null, tab: 'pedidos', filtro: '', q: '', vend: '', r: null, sucursales: null, f: { suc: 'todas', estado: 'pendientes', desde: '', hasta: '' }, acc: null };
+const M = { meta: null, tab: 'pedidos', fs: [], q: '', vend: '', r: null, sucursales: null, f: { suc: 'todas', estado: 'pendientes', desde: '', hasta: '' }, acc: null };
 
 async function api(ruta, opts = {}) {
   const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
@@ -174,11 +174,17 @@ function filtrosHtml() {
   </div></div>`;
 }
 
+const fnDe = k => (FILTROS.find(x => x[0] === k) || FILTROS[0])[2];
+const pasaChips = (x, extra) => [...M.fs, ...(extra ? [extra] : [])].every(k => fnDe(k)(x));
+const nombreFiltros = () => M.fs.length ? M.fs.map(k => (FILTROS.find(x => x[0] === k) || FILTROS[0])[1]).join(' + ') : 'Todos';
+function chip(k) {
+  if (!k) M.fs = []; else M.fs = M.fs.includes(k) ? M.fs.filter(x => x !== k) : [...M.fs, k];
+  pintar();
+}
 function filasFiltradas() {
   if (!M.r) return [];
-  const f = (FILTROS.find(x => x[0] === M.filtro) || FILTROS[0])[2];
   const q = M.q.trim().toUpperCase();
-  return M.r.tablas[0].filas.filter(x => f(x) && (!M.vend || (x.vendedor || '') === M.vend) && (!q || `${x.folio} ${x.cliente} ${x.vendedor || ''} ${x.sucursal || ''} ${x.oc || ''}`.toUpperCase().includes(q)));
+  return M.r.tablas[0].filas.filter(x => pasaChips(x) && (!M.vend || (x.vendedor || '') === M.vend) && (!q || `${x.folio} ${x.cliente} ${x.vendedor || ''} ${x.sucursal || ''} ${x.oc || ''}`.toUpperCase().includes(q)));
 }
 
 const VISTA = (() => { try { return JSON.parse(localStorage.getItem('pm_vista') || '{}'); } catch (e) { return {}; } })();
@@ -196,7 +202,7 @@ function ajustarCaja() {
   L.classList.add('caja'); L.style.maxHeight = (fin.offsetTop + fin.offsetHeight - top + 4) + 'px';
 }
 function barraVista(r, filas) {
-  const sel = [(FILTROS.find(x => x[0] === M.filtro) || FILTROS[0])[1], M.vend ? '👤 ' + esc(M.vend) : '', M.q.trim() ? '🔍 “' + esc(M.q.trim()) + '”' : '',
+  const sel = [nombreFiltros(), M.vend ? '👤 ' + esc(M.vend) : '', M.q.trim() ? '🔍 “' + esc(M.q.trim()) + '”' : '',
     M.f.suc !== 'todas' && !(M.meta && M.meta.sucursal_id) ? '🏬 ' + esc(((M.sucursales || []).find(s => String(s.sucursal_id) === String(M.f.suc)) || {}).nombre || '') : '',
     M.f.estado === 'todos' ? 'Incluye surtidos' : '', M.f.desde ? 'Desde ' + M.f.desde : '', M.f.hasta ? 'Hasta ' + M.f.hasta : ''].filter(Boolean);
   return `<div class="barra-vista">
@@ -212,7 +218,7 @@ function pintar() {
   const r = M.r, todas = r.tablas[0].filas, filas = filasFiltradas();
   const fmt = c => c.formato === 'dinero' ? dinero(c.valor) : c.formato === 'porcentaje' ? `${c.valor}%` : esc(String(c.valor));
   const aviso = r.subtitulo && r.subtitulo.includes('Aviso') ? `<div class="tarjeta" style="color:var(--ambar); font-size:12px;">${esc(r.subtitulo)}</div>` : '';
-  $('main').innerHTML = VISTA.oculto ? `${barraVista(r, filas)}<div id="fLista"></div><div id="lista"></div>` : `${filtrosHtml()}${aviso}
+  $('main').innerHTML = VISTA.oculto ? `${barraVista(r, filas)}<div id="fLista"></div><div id="lista"></div>` : `${barraVista(r, filas)}${filtrosHtml()}${aviso}
     <div class="kpis" style="margin-bottom:12px;">${r.resumen.map(c => `<div class="kpi"><div class="t">${esc(c.etiqueta)}</div><div class="v">${fmt(c)}</div></div>`).join('')}</div>
     <div class="tarjeta">
       <div class="fila" style="justify-content:space-between; margin-bottom:8px;">
@@ -221,9 +227,10 @@ function pintar() {
           ${[...new Set(todas.map(x => x.vendedor).filter(Boolean))].sort().map(v => `<option ${M.vend === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></div>
         <div class="fila"><button onclick="linkLista()">🔗 Link de esta lista para Dirección</button><button onclick="excel()">⬇️ Excel</button></div>
       </div>
-      <div class="chips">${FILTROS.map(([k, n, fn]) => `<span class="chip ${M.filtro === k ? 'on' : ''}" onclick="M.filtro='${k}'; pintar()">${n}<b>${todas.filter(x => fn(x) && (!M.vend || (x.vendedor || '') === M.vend)).length}</b></span>`).join('')}</div>
+      <div class="chips">${FILTROS.map(([k, n]) => { const on = k ? M.fs.includes(k) : !M.fs.length;
+        return `<span class="chip ${on ? 'on' : ''}" onclick="chip('${k}')">${on && k ? '✓ ' : ''}${n}<b>${todas.filter(x => (k ? pasaChips(x, k) : true) && (!M.vend || (x.vendedor || '') === M.vend)).length}</b></span>`; }).join('')}</div>
+      <div class="muted" style="margin-top:6px;">Puedes elegir varios filtros a la vez (ej. 🦷 Unidades + 📝 Entregas en observaciones); «Todos» los quita.</div>
     </div>
-    ${barraVista(r, filas)}
     <div id="fLista"></div>
     <div id="lista"></div>
     <p class="muted" style="margin-top:10px;">Prioridad por la fecha de entrega al cliente (días hábiles): 🔴 inmediata, vencida o ≤ 20 días — ya debería tener orden de compra; 🟡 21 a 30; 🟢 más de 30; ⚪ sin fecha.
@@ -325,11 +332,11 @@ async function linkAvance(folio) {
   } catch (e) { $('fLink').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 }
 async function linkLista() {
-  const nombre = (FILTROS.find(x => x[0] === M.filtro) || FILTROS[0])[1];
+  const nombre = nombreFiltros();
   const n = filasFiltradas().length;
   $('fLista').innerHTML = '<div class="tarjeta muted">Creando link…</div>';
   try {
-    const r = await api('/api/pm/links-lista', { method: 'POST', body: JSON.stringify({ filtro: M.filtro, sucursal_id: M.f.suc && M.f.suc !== 'todas' ? parseInt(M.f.suc, 10) : null,
+    const r = await api('/api/pm/links-lista', { method: 'POST', body: JSON.stringify({ filtro: M.fs.join(','), sucursal_id: M.f.suc && M.f.suc !== 'todas' ? parseInt(M.f.suc, 10) : null,
       estado: M.f.estado, desde: M.f.desde || null, hasta: M.f.hasta || null, vendedor: M.vend || '' }) });
     const url = location.origin + r.ruta;
     const msg = `Avance de pedidos — ${nombre}${M.vend ? ' · ' + M.vend : ''}: ${url}`;
