@@ -133,16 +133,65 @@ def _pedidos(cur, sucursal_id, ini, fin, solo_pendientes=True):
     if fin:
         cond.append("p.FECHA < ?")
         par.append(fin)
+    cols = _cols(cur, "DOCTOS_VE")
+    extra = ", ".join(f"p.{c}" if c in cols else "NULL" for c in ("USUARIO_CREADOR", "FECHA_HORA_CREACION", "USUARIO_ULT_MODIF", "FECHA_HORA_ULT_MODIF"))
     cur.execute(f"""SELECT p.DOCTO_VE_ID, p.FOLIO, p.FECHA, p.CLIENTE_ID, p.IMPORTE_NETO, p.TOTAL_IMPUESTOS, p.DESCRIPCION, p.SUCURSAL_ID,
-                           p.ESTATUS, v.NOMBRE FROM DOCTOS_VE p LEFT JOIN VENDEDORES v ON v.VENDEDOR_ID = p.VENDEDOR_ID
+                           p.ESTATUS, v.NOMBRE, {extra} FROM DOCTOS_VE p LEFT JOIN VENDEDORES v ON v.VENDEDOR_ID = p.VENDEDOR_ID
                     WHERE {' AND '.join(cond)}""", tuple(par))
     out = []
-    for did, folio, fecha, cid, neto, imp, desc, suc, est, vend in cur.fetchall():
+    for did, folio, fecha, cid, neto, imp, desc, suc, est, vend, ucre, fcre, umod, fmod in cur.fetchall():
         neto, imp = float(neto or 0), float(imp or 0)
         out.append({"docto_ve_id": did, "folio": folio_visible(folio), "clave": clave_folio(folio), "fecha": _d(fecha),
                     "cliente_id": cid, "total": round(neto + imp if imp > 0 else neto * IVA, 2), "descripcion": _t(desc),
-                    "sucursal_id": suc, "estatus": _EST_PED.get(_t(est), _t(est) or "—"), "vendedor": _t(vend)})
+                    "sucursal_id": suc, "estatus": _EST_PED.get(_t(est), _t(est) or "—"), "vendedor": _t(vend),
+                    "creado_por": _t(ucre), "creado_el": _fecha_hora(fcre), "modificado_por": _t(umod), "modificado_el": _fecha_hora(fmod)})
     return out
+
+
+def _texto(v):
+    if isinstance(v, bytes):
+        v = v.decode("latin-1", "replace")
+    return " ".join(_t(v).replace("\r", " ").replace("\n", " ").split())
+
+
+_RE_ENTREGA_OBS = re.compile(r"ENTREG|SE LLEV|LLEVO|LLEVÓ|RECOGI|SE DIO|SE LE DIO|PENDIENTE DE ENTREGAR|FALTA", re.I)
+
+
+def partidas(cur, pedido_ids):
+    """{pedido_id: [{clave, nombre, tipo, unidades, surtidas, falta, notas}]} con lo pedido y lo ya surtido
+    (UNIDADES_SURT_DEV: lo que ya salió en remisión / factura). tipo: unidad | mueble | tapiceria | piecera | ''."""
+    out = {}
+    cd = _cols(cur, "DOCTOS_VE_DET")
+    surt = "d.UNIDADES_SURT_DEV" if "UNIDADES_SURT_DEV" in cd else "0"
+    notas = "d.NOTAS" if "NOTAS" in cd else "NULL"
+    pos = "d.POSICION" if "POSICION" in cd else "d.DOCTO_VE_DET_ID"
+    for lote in _lotes(pedido_ids):
+        cur.execute(f"""SELECT d.DOCTO_VE_ID, d.CLAVE_ARTICULO, a.NOMBRE, d.UNIDADES, {surt}, {notas} FROM DOCTOS_VE_DET d
+                        LEFT JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
+                        WHERE d.DOCTO_VE_ID IN ({','.join('?' * len(lote))}) ORDER BY d.DOCTO_VE_ID, {pos}""", tuple(lote))
+        for did, clave, nom, uni, su, nt in cur.fetchall():
+            n = _texto(nom)
+            u = n.upper()
+            tipo = "unidad" if u.startswith("UNIDAD DENTAL") else "mueble" if u.startswith("MUEBLE") else \
+                "tapiceria" if u.startswith("TAPI") else "piecera" if u.startswith("PIECER") else ""
+            uni, su = float(uni or 0), float(su or 0)
+            out.setdefault(did, []).append({"clave": _texto(clave), "nombre": n, "tipo": tipo, "unidades": uni, "surtidas": su,
+                                            "falta": round(max(0.0, uni - su), 4), "notas": _texto(nt)})
+    return out
+
+
+def detalle_partidas(lineas):
+    """Lo que el módulo muestra de las partidas: color de la unidad, modelo del mueble y si el surtido va incompleto."""
+    unidades = [{"nombre": l["nombre"], "unidades": l["unidades"], "color": l["notas"]} for l in lineas if l["tipo"] == "unidad"]
+    tap = [l["notas"] for l in lineas if l["tipo"] in ("tapiceria", "piecera") and l["notas"]]
+    muebles = [{"nombre": l["nombre"], "unidades": l["unidades"], "modelo": l["notas"]} for l in lineas if l["tipo"] == "mueble"]
+    surtidas = [l for l in lineas if l["surtidas"] > 0]
+    faltan = [l for l in lineas if l["falta"] > 0]
+    return {"unidades_det": unidades, "tapiceria": " · ".join(tap), "muebles_det": muebles,
+            "surtido_parcial": bool(surtidas) and bool(faltan),
+            "entregado_det": [{"nombre": l["nombre"], "clave": l["clave"], "unidades": l["unidades"], "surtidas": l["surtidas"]} for l in surtidas],
+            "faltan_det": [{"nombre": l["nombre"], "clave": l["clave"], "unidades": l["unidades"], "surtidas": l["surtidas"], "falta": l["falta"]} for l in faltan],
+            "articulos_total": len(lineas)}
 
 
 def _pagos(cur, cliente_ids, desde):
@@ -408,11 +457,14 @@ def _entregas(cur, pedido_ids):
     if not todas:
         return out, tabla
     nombres = [n for n, _ in todas]
+    etq = {n: d for n, d in todas}
     for lote in _lotes(pedido_ids):
         cur.execute(f"""SELECT DOCTO_VE_ID, {', '.join(f'"{c}"' for c in nombres)} FROM "{tabla}"
                         WHERE DOCTO_VE_ID IN ({','.join('?' * len(lote))})""", tuple(lote))
         for fila in cur.fetchall():
-            e = {"fecha": None, "inmediata": False, "texto": "", "entregado": None, "folio_oc": "", "fecha_oc": None}
+            e = {"fecha": None, "inmediata": False, "texto": "", "entregado": None, "folio_oc": "", "fecha_oc": None,
+                 "datos": {(etq.get(c) or c): (_valor_fecha(v).isoformat() if isinstance(v, (date, datetime)) else _texto(v))
+                           for c, v in zip(nombres, fila[1:]) if v not in (None, "")}}
             for col, v in zip(nombres, fila[1:]):
                 if v is None or v == "":
                     continue
@@ -561,6 +613,10 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         except Exception as e:
             facts, errores["facturas/remisiones"] = {}, str(e)[-200:]
         try:
+            parts = partidas(cur, {p["docto_ve_id"] for p in pedidos})
+        except Exception as e:
+            parts, errores["artículos surtidos"] = {}, str(e)[-200:]
+        try:
             tipos_ped = tipos_articulos(cur, "DOCTOS_VE_DET", "DOCTO_VE_ID", {p["docto_ve_id"] for p in pedidos})
         except Exception as e:
             tipos_ped, errores["unidades/muebles"] = {}, str(e)[-200:]
@@ -649,6 +705,12 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         p["tiene_remision"] = any(f["tipo"] == "Remisión" for f in fx)
         p["facturacion"] = ", ".join(f"{f['tipo']} {f['folio']}" for f in fx) if fx else "Sin factura ni remisión"
         e = p.pop("_entrega", None) or {}
+        p["partidas"] = parts.get(p["docto_ve_id"]) or []
+        p.update(detalle_partidas(p["partidas"]))
+        p["datos_particulares"] = e.get("datos") or {}
+        obs = _texto(p.get("descripcion"))
+        p["observaciones"] = obs
+        p["obs_entrega"] = obs if obs and _RE_ENTREGA_OBS.search(obs) else ""
         p["fecha_entrega"] = e.get("fecha")
         p["fecha_entrega_microsip"] = e.get("fecha_microsip", e.get("fecha"))
         p["pospuesta"] = bool(e.get("pospuesta"))

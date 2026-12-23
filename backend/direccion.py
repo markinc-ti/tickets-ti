@@ -678,7 +678,13 @@ def _c_pedidos_pagos(cfg, p):
               "dias_habiles": x["dias_habiles"], "urgente_sin_oc": x["urgente_sin_oc"],
               "docto_ve_id": x["docto_ve_id"], "pospuesta": x["pospuesta"], "posposiciones": x["posposiciones"],
               "fecha_entrega_microsip": _iso(x["fecha_entrega_microsip"]),
-              "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), ""), "sucursal_id": x.get("sucursal_id")} for x in ped]
+              "estatus": x.get("estatus", ""), "sucursal": nombres_suc.get(x.get("sucursal_id"), ""), "sucursal_id": x.get("sucursal_id"),
+              "surtido_parcial": x.get("surtido_parcial", False), "faltan_det": x.get("faltan_det", []), "entregado_det": x.get("entregado_det", []),
+              "articulos_total": x.get("articulos_total", 0), "unidades_det": x.get("unidades_det", []), "muebles_det": x.get("muebles_det", []),
+              "tapiceria": x.get("tapiceria", ""), "observaciones": x.get("observaciones", ""), "obs_entrega": x.get("obs_entrega", ""),
+              "faltan": ", ".join(f"{l['falta']:g} × {l['nombre']}" for l in x.get("faltan_det", [])) if x.get("surtido_parcial") else "",
+              "color_unidad": " · ".join(u["color"] for u in x.get("unidades_det", []) if u["color"]),
+              "modelo_mueble": " · ".join(m["modelo"] or m["nombre"] for m in x.get("muebles_det", []))} for x in ped]
     et = et if solo_pend else f"{et} · incluye pedidos ya surtidos"
     # Lo más urgente arriba: urgentes sin OC, urgentes con OC, próximos… y por días hábiles que faltan.
     filas.sort(key=lambda f: (f["prioridad"], not f["urgente_sin_oc"], f["dias_habiles"] if f["dias_habiles"] is not None else 99999))
@@ -702,6 +708,7 @@ def _c_pedidos_pagos(cfg, p):
                         {"etiqueta": "⚠ Con OC pero sin enviar por correo", "valor": sum(1 for x in ped if x["tiene_oc"] and not x.get("oc_enviada") and not x.get("oc_solo_mueble")), "formato": "numero"},
                         {"etiqueta": "🦷 Pedidos con unidad dental", "valor": sum(1 for x in ped if x.get("unidades")), "formato": "numero"},
                         {"etiqueta": "🪑 Pedidos con mueble", "valor": sum(1 for x in ped if x.get("muebles")), "formato": "numero"},
+                        {"etiqueta": "⚠ Surtido incompleto (falta entregar algo)", "valor": sum(1 for x in ped if x.get("surtido_parcial")), "formato": "numero"},
                         {"etiqueta": "Con factura", "valor": sum(1 for x in ped if x["tiene_factura"]), "formato": "numero"},
                         {"etiqueta": "Con remisión", "valor": sum(1 for x in ped if x["tiene_remision"]), "formato": "numero"},
                         {"etiqueta": "Total pedidos (con IVA)", "valor": total, "formato": "dinero"},
@@ -714,6 +721,8 @@ def _c_pedidos_pagos(cfg, p):
                                                            _col("porcentaje", "% pagado", "porcentaje"), _col("saldo", "Falta", "dinero"),
                                                            _col("oc", "Orden de compra"), _col("oc_envio", "¿Se pidió al proveedor?"),
                                                            _col("facturacion", "Factura / remisión"),
+                                                           _col("faltan", "Falta por surtir"), _col("color_unidad", "Color de la unidad"),
+                                                           _col("modelo_mueble", "Modelo del mueble"), _col("obs_entrega", "Observaciones (entregas)"),
                                                            *([] if solo_pend else [_col("estatus", "Estatus")])],
                         "filas": filas},
                        {"titulo": "Pagos (anticipos en Punto de Venta y Cuentas por Cobrar)", "columnas": [_col("pedido", "Pedido"), _col("cliente", "Cliente"),

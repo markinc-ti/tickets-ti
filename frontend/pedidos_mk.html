@@ -56,6 +56,18 @@
   .tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 7px; padding: 2px 7px; margin: 2px 4px 0 0; }
   .tag.ok { background: #e8f0fe; color: var(--pagado); } .tag.warn { background: #fff3e0; color: var(--ambar); } .tag.no { background: #eef0f3; color: var(--gris); } .tag.mal { background: #fdecec; color: var(--rojo); }
   .tag.uni { background: #e8f0fe; color: #1a56c4; } .tag.mue { background: #f6ede4; color: #7c4a1e; }
+  .det { font-size: 12px; margin-top: 2px; }
+  .aviso-surt { margin-top: 4px; font-size: 12px; font-weight: 800; color: #b26a00; background: #fff3e0; border-radius: 7px; padding: 3px 8px; display: inline-block; }
+  .obs { margin-top: 4px; font-size: 12px; color: #5b3a00; background: #fffbe8; border-left: 3px solid #e0b400; padding: 3px 8px; border-radius: 4px; }
+  .mov-dia { font-size: 12px; font-weight: 800; color: var(--acento-osc); text-transform: uppercase; margin: 14px 0 6px; }
+  .mov { display: grid; grid-template-columns: 52px 130px 120px 1fr; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--linea); font-size: 13px; align-items: start; }
+  .mov .hora { color: var(--gris); font-weight: 700; }
+  .mov .antes { color: var(--gris); text-decoration: line-through; }
+  .mov .desp { font-weight: 700; }
+  .mov .tipo { display: inline-block; font-size: 10px; font-weight: 800; border-radius: 6px; padding: 1px 6px; margin-right: 4px; background: #eef0f3; color: var(--gris); text-transform: uppercase; }
+  .tipo.datos { background: #e8f0fe; color: #1a56c4; } .tipo.surtido { background: #fff3e0; color: #b26a00; } .tipo.oc { background: #f3e8fd; color: #6a1b9a; }
+  .tipo.factura { background: #e6f5ec; color: #1f8a5b; } .tipo.nuevo { background: #fdecec; color: var(--acento); } .tipo.posposicion { background: #fff3e0; color: #b26a00; }
+  @media (max-width: 860px) { .mov { grid-template-columns: 1fr; gap: 2px; } }
   .err { color: var(--rojo); font-weight: 600; min-height: 16px; font-size: 13px; margin-top: 6px; }
   .modal-fondo { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: flex; align-items: flex-start; justify-content: center; padding: 30px 12px; overflow: auto; z-index: 20; }
   .modal { background: #fff; border-radius: 14px; padding: 18px; width: 100%; max-width: 820px; border-top: 5px solid var(--acento); }
@@ -119,14 +131,16 @@ const FILTROS = [
   ['ocnoenv', '⚠ OC sin enviar', x => x.oc !== 'Sin OC' && !x.oc_enviada && !x.oc_solo_mueble],
   ['sinfac', 'Sin factura ni remisión', x => sinFac(x)],
   ['pagsinfac', 'Pagados 100% sin factura', x => sinFac(x) && x.porcentaje >= 100],
+  ['incompleto', '⚠ Surtido incompleto', x => !!x.surtido_parcial],
+  ['obsent', '📝 Entregas en observaciones', x => !!x.obs_entrega],
 ];
 const sinFac = x => !x.facturacion || x.facturacion.startsWith('Sin ');
 
 function tabs() {
-  const t = [['pedidos', '📦 Pedidos'], ...(esAdmin() ? [['accesos', '🔑 Accesos']] : [])];
+  const t = [['pedidos', '📦 Pedidos'], ...(esAdmin() ? [['movs', '🕒 Movimientos'], ['accesos', '🔑 Accesos']] : [])];
   $('tabs').innerHTML = t.map(([k, n]) => `<div class="tab ${M.tab === k ? 'on' : ''}" onclick="irTab('${k}')">${n}</div>`).join('');
 }
-function irTab(k) { M.tab = k; tabs(); k === 'accesos' ? cargarAccesos() : pintar(); }
+function irTab(k) { M.tab = k; tabs(); k === 'accesos' ? cargarAccesos() : k === 'movs' ? cargarMovs() : pintar(); }
 
 async function iniciar() {
   try { M.meta = await api('/api/pm/meta'); }
@@ -217,6 +231,13 @@ function pintar() {
   pintarLista();
 }
 
+function detalleArts(x) {
+  const u = (x.unidades_det || []).map(a => `<div class="det">🦷 ${a.unidades > 1 ? `<b>${a.unidades}</b> × ` : ''}${esc(a.nombre)}${a.color ? ` · <b>Color: ${esc(a.color)}</b>` : ' · <span class="muted">sin color en notas</span>'}</div>`);
+  if (x.tapiceria && u.length) u.push(`<div class="det muted">Tapicería / piecera: ${esc(x.tapiceria)}</div>`);
+  const m = (x.muebles_det || []).map(a => `<div class="det">🪑 ${a.unidades > 1 ? `<b>${a.unidades}</b> × ` : ''}${esc(a.nombre)}${a.modelo ? ` · <b>Modelo: ${esc(a.modelo)}</b>` : ''}</div>`);
+  return u.concat(m).join('');
+}
+
 function pintarLista() {
   const filas = filasFiltradas();
   if ($('nPed')) $('nPed').textContent = filas.length;
@@ -225,7 +246,9 @@ function pintarLista() {
       <div><div class="folio">${esc(x.folio)}</div><div class="muted">${fecha(x.fecha)}</div><span class="sem s${x.prioridad || 4}">${esc(x.semaforo || '')}</span>${x.prioridad === 6 ? '<br><span class="listo">✔ ENTREGADO</span>' : ''}</div>
       <div><b>${esc(x.cliente)}</b>${x.sucursal ? `<div class="muted">${esc(x.sucursal)}</div>` : ''}${x.vendedor ? `<div class="muted">👤 Vendedor: ${esc(x.vendedor)}</div>` : ''}
         ${x.unidades ? `<span class="tag uni">🦷 ${x.unidades} unidad${x.unidades == 1 ? '' : 'es'} dental${x.unidades == 1 ? '' : 'es'}</span>` : ''}${x.muebles ? `<span class="tag mue">🪑 ${x.muebles} mueble${x.muebles == 1 ? '' : 's'}</span>` : ''}
-        <div class="muted">Entrega: ${esc(x.entrega || 'Sin fecha')}</div>${x.urgente_sin_oc ? '<div style="color:var(--rojo); font-size:12px; font-weight:700;">⚠ Ya debería tener orden de compra</div>' : ''}</div>
+        ${detalleArts(x)}
+        <div class="muted">Entrega: ${esc(x.entrega || 'Sin fecha')}</div>${x.surtido_parcial ? `<div class="aviso-surt">⚠ Surtido incompleto: falta${x.faltan_det.length === 1 ? '' : 'n'} ${x.faltan_det.length} de ${x.articulos_total} artículo(s)</div>` : ''}
+        ${x.obs_entrega ? `<div class="obs">📝 ${esc(x.obs_entrega.length > 140 ? x.obs_entrega.slice(0, 140) + '…' : x.obs_entrega)}</div>` : ''}${x.urgente_sin_oc ? '<div style="color:var(--rojo); font-size:12px; font-weight:700;">⚠ Ya debería tener orden de compra</div>' : ''}</div>
       <div><div class="fila" style="justify-content:space-between;"><span class="muted">${dinero(x.pagado)} de ${dinero(x.total)}</span>
         <b style="color:${colorPct(x.porcentaje)};">${x.porcentaje}%</b></div>
         <div class="barra"><div style="width:${Math.min(100, x.porcentaje)}%; background:${colorPct(x.porcentaje)};"></div></div>
@@ -265,6 +288,12 @@ function ver(folio) {
     <div class="fila" style="margin-top:10px;">${puedePosponer() && x.docto_ve_id ? `<button class="mini" onclick="formPosponer(${esc(JSON.stringify(folio))})">📅 Posponer entrega</button>` : ''}
       ${x.docto_ve_id ? `<button class="mini" onclick="linkAvance(${esc(JSON.stringify(folio))})">🔗 Link de avance para Dirección</button>` : ''}</div>
     <div id="fPosp"></div><div id="fLink"></div>
+    ${(x.unidades_det || []).length || (x.muebles_det || []).length ? `<h3>Unidades y muebles</h3>${detalleArts(x)}` : ''}
+    ${x.observaciones ? `<h3>Observaciones del pedido</h3><div class="obs" style="font-size:13px;">${esc(x.observaciones)}</div>` : ''}
+    ${(x.entregado_det || []).length ? `<h3>${x.surtido_parcial ? '⚠ Surtido incompleto — qué se entregó y qué falta' : 'Lo que ya se surtió'}</h3>
+      <table><tr><th>Artículo</th><th style="text-align:right;">Pedido</th><th style="text-align:right;">Entregado</th><th style="text-align:right;">Falta</th></tr>
+      ${[...x.faltan_det, ...x.entregado_det.filter(e => !x.faltan_det.some(f => f.clave === e.clave && f.nombre === e.nombre))].map(l => `<tr style="${l.falta ? 'background:#fff7ec;' : ''}"><td>${esc(l.nombre)}<div class="muted">${esc(l.clave)}</div></td>
+        <td style="text-align:right;">${l.unidades}</td><td style="text-align:right;">${l.surtidas}</td><td style="text-align:right; font-weight:800; color:${l.falta ? '#b26a00' : 'var(--ok)'};">${l.falta ? l.falta : '✔'}</td></tr>`).join('')}</table>` : ''}
     ${posp.length ? `<h3>Posposiciones</h3><table><tr><th>Cuándo</th><th>De</th><th>A</th><th>Motivo</th><th>Quién</th></tr>
       ${posp.slice().reverse().map(h => `<tr><td>${fecha(String(h.creado_en || '').slice(0, 10))}</td><td>${h.fecha_anterior ? fecha(h.fecha_anterior) : 'Sin fecha'}</td><td>${fecha(h.fecha_nueva)}</td><td>${esc(h.motivo || '')}</td><td>${esc(h.usuario || '')}</td></tr>`).join('')}</table>` : ''}
     <h3>Pagos aplicados</h3>${pagos.length ? `<table><tr><th>Origen</th><th>Ticket / cobro</th><th>Fecha</th><th>Forma / concepto</th><th style="text-align:right;">Aplicado</th></tr>
@@ -355,6 +384,61 @@ async function cargarAccesos() {
   try { M.acc = await api('/api/pm/accesos'); } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
   pintarAccesos();
 }
+async function cargarMovs(actualizar) {
+  $('main').innerHTML = `<div class="tarjeta">${actualizar ? 'Revisando Microsip…' : 'Cargando movimientos de la semana…'}</div>`;
+  try { M.mv = await api('/api/pm/movimientos' + (actualizar ? '?actualizar=true' : '')); }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  M.mvf = M.mvf || { tipo: '', usr: '', q: '' };
+  pintarMovs();
+}
+const TIPOS_MOV = { datos: 'Datos / fecha de entrega', articulos: 'Artículos', surtido: 'Surtido', oc: 'Orden de compra', factura: 'Factura / remisión',
+  pago: 'Pago', estatus: 'Estatus', nuevo: 'Pedido nuevo', modificado: 'Modificado', posposicion: 'Posposición' };
+function pintarMovs() {
+  if (M.tab !== 'movs') return;
+  const D = M.mv, F = M.mvf, q = F.q.trim().toUpperCase();
+  const lista = D.movimientos.filter(m => (!F.tipo || m.tipo === F.tipo) && (!F.usr || (m.usuario || '—') === F.usr)
+    && (!q || `${m.folio} ${m.cliente} ${m.campo} ${m.antes} ${m.despues}`.toUpperCase().includes(q)));
+  const usuarios = [...new Set(D.movimientos.map(m => m.usuario || '—'))].sort();
+  const dias = {}; lista.forEach(m => (dias[m.cuando.slice(0, 10)] = dias[m.cuando.slice(0, 10)] || []).push(m));
+  const nomDia = d => { const [a, b, c] = d.split('-').map(Number); return new Date(a, b - 1, c).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' }); };
+  $('main').innerHTML = `<div class="tarjeta">
+      <div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">🕒 Movimientos de la semana</h2>
+        <div class="muted">Del lunes ${fecha(D.desde)} a hoy · última revisión de Microsip: ${esc(D.ultima_revision || '—')}</div></div>
+        <button class="mini" onclick="cargarMovs(true)">🔄 Revisar ahora</button></div>
+      ${D.aviso ? `<div class="err">${esc(D.aviso)}</div>` : ''}
+      <div class="fila" style="margin-top:10px;"><input style="max-width:280px;" placeholder="Buscar pedido, cliente o cambio…" value="${esc(F.q)}" oninput="M.mvf.q=this.value; pintarMovsLista()" id="mvq">
+        <select style="max-width:220px;" onchange="M.mvf.tipo=this.value; pintarMovs()"><option value="">Todo tipo de cambio</option>
+          ${Object.entries(TIPOS_MOV).map(([k, n]) => `<option value="${k}" ${F.tipo === k ? 'selected' : ''}>${n} (${D.movimientos.filter(m => m.tipo === k).length})</option>`).join('')}</select>
+        <select style="max-width:220px;" onchange="M.mvf.usr=this.value; pintarMovs()"><option value="">👤 Todos los usuarios</option>
+          ${usuarios.map(u => `<option ${F.usr === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select></div>
+      <div class="muted" style="margin-top:8px;">Microsip no guarda el historial de cambios del pedido: el módulo revisa los pedidos cada 30 minutos y anota qué cambió
+        (datos adicionales como la fecha de entrega, artículos, surtido, notas, OC, facturas, pagos)${D.registro_desde ? ` — registrando el detalle desde ${esc(D.registro_desde)}` : ''}.
+        «Quién» es el usuario de Microsip que guardó el pedido; si sale «—», el cambio no actualizó la última modificación del pedido.</div>
+    </div><div class="tarjeta" id="mvLista"></div>`;
+  pintarMovsLista(lista, dias, nomDia);
+}
+function pintarMovsLista(lista, dias, nomDia) {
+  if (!lista) return pintarMovsBusqueda();
+  $('mvLista').innerHTML = lista.length ? Object.entries(dias).map(([d, ms]) => `<div class="mov-dia">${nomDia(d)} · ${ms.length}</div>` + ms.map(m => `
+    <div class="mov"><div class="hora">${esc(m.cuando.slice(11, 16))}</div><div>👤 ${esc(m.usuario || '—')}</div>
+      <div><a href="#" onclick="abrirDesdeMov(${esc(JSON.stringify(m.folio))}); return false;" class="folio" style="font-size:13px;">${esc(m.folio || '')}</a><div class="muted">${esc(m.cliente || '')}</div></div>
+      <div><span class="tipo ${esc(m.tipo)}">${esc(TIPOS_MOV[m.tipo] || m.tipo)}</span><b>${esc(m.campo)}</b>
+        ${m.antes || m.despues ? `<div>${m.antes ? `<span class="antes">${esc(m.antes)}</span> → ` : ''}<span class="desp">${esc(m.despues || '(vacío)')}</span></div>` : ''}</div></div>`).join('')).join('')
+    : '<div class="muted">Sin movimientos esta semana con este filtro.</div>';
+}
+function pintarMovsBusqueda() {
+  const D = M.mv, F = M.mvf, q = F.q.trim().toUpperCase();
+  const lista = D.movimientos.filter(m => (!F.tipo || m.tipo === F.tipo) && (!F.usr || (m.usuario || '—') === F.usr)
+    && (!q || `${m.folio} ${m.cliente} ${m.campo} ${m.antes} ${m.despues}`.toUpperCase().includes(q)));
+  const dias = {}; lista.forEach(m => (dias[m.cuando.slice(0, 10)] = dias[m.cuando.slice(0, 10)] || []).push(m));
+  const nomDia = d => { const [a, b, c] = d.split('-').map(Number); return new Date(a, b - 1, c).toLocaleDateString('es-MX', { weekday: 'long', day: 'numeric', month: 'long' }); };
+  pintarMovsLista(lista, dias, nomDia);
+}
+async function abrirDesdeMov(folio) {
+  if (!M.r) { toast('Cargando pedidos…'); M.tab = 'pedidos'; tabs(); await cargar(); }
+  if (M.r && M.r.tablas[0].filas.some(p => p.folio === folio)) ver(folio); else toast('Ese pedido ya no está en la lista de pendientes');
+}
+
 function pintarAccesos() {
   const a = M.acc, nomP = { ver: 'Solo consulta', posponer: 'Consulta y posponer entregas' };
   const optsP = p => `<option value="ver" ${p === 'ver' ? 'selected' : ''}>${nomP.ver}</option><option value="posponer" ${p === 'posponer' ? 'selected' : ''}>${nomP.posponer}</option>`;

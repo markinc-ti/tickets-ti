@@ -21,6 +21,12 @@ distribuidor pero en el rojo de Mark·Inc.
   Tabla pm_links; se puede desactivar. Los datos se leen de Microsip al abrir el link (caché de 10 min).
 - Link de lista (tipo 'lista'): el mismo /avance/{token} con todos los pedidos del filtro que estaba elegido
   (ej. 🦷 Unidades) — cada uno con su silla, etapa, vendedor y las unidades/muebles que lleva.
+- Movimientos (23 dic 2026, solo administradores): Microsip no guarda historial de cambios del pedido, así que
+  cada revisión (cada 30 min, y al abrir la pestaña si la última tiene más de 10 min) toma una "foto" de cada pedido
+  (tabla pm_snap: estatus, observaciones, datos adicionales como la fecha de entrega, artículos con cantidades,
+  surtido y notas, OC, facturas/remisiones y % pagado) y anota en pm_mov lo que cambió contra la foto anterior.
+  Quién: el usuario de Microsip de la última modificación del pedido (USUARIO_ULT_MODIF) o el que creó la OC.
+  También se anotan los pedidos creados en la semana y las posposiciones hechas en el módulo.
 """
 import json
 import os
@@ -89,7 +95,34 @@ def _asegurar():
                 creado_en TIMESTAMP DEFAULT NOW()
             );
             ALTER TABLE pm_links ADD COLUMN IF NOT EXISTS tipo TEXT NOT NULL DEFAULT 'pedido';
-            ALTER TABLE pm_links ADD COLUMN IF NOT EXISTS filtros TEXT;""")
+            ALTER TABLE pm_links ADD COLUMN IF NOT EXISTS filtros TEXT;
+            CREATE TABLE IF NOT EXISTS pm_snap (
+                empresa_id INTEGER NOT NULL,
+                docto_ve_id INTEGER NOT NULL,
+                folio TEXT,
+                datos TEXT NOT NULL,
+                visto_en TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (empresa_id, docto_ve_id)
+            );
+            CREATE TABLE IF NOT EXISTS pm_snap_corridas (
+                empresa_id INTEGER PRIMARY KEY,
+                corrido_en TIMESTAMP NOT NULL,
+                primera_en TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS pm_mov (
+                id SERIAL PRIMARY KEY,
+                empresa_id INTEGER NOT NULL,
+                docto_ve_id INTEGER NOT NULL,
+                folio TEXT,
+                cliente TEXT,
+                cuando TIMESTAMP NOT NULL,
+                usuario TEXT,
+                tipo TEXT,                       -- datos | articulos | surtido | oc | factura | pago | estatus | nuevo | modificado | posposicion
+                campo TEXT,
+                antes TEXT,
+                despues TEXT
+            );
+            CREATE INDEX IF NOT EXISTS pm_mov_emp_cuando ON pm_mov (empresa_id, cuando);""")
         conn.commit()
         cur.close(); conn.close()
         _LISTO = True
@@ -405,13 +438,14 @@ def _partidas_tipo(cfg, ids):
     try:
         cur = con.cursor()
         for lote in mpp._lotes(ids):
-            cur.execute(f"""SELECT d.DOCTO_VE_ID, d.CLAVE_ARTICULO, a.NOMBRE, d.UNIDADES FROM DOCTOS_VE_DET d
+            cur.execute(f"""SELECT d.DOCTO_VE_ID, d.CLAVE_ARTICULO, a.NOMBRE, d.UNIDADES, d.NOTAS FROM DOCTOS_VE_DET d
                             JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID WHERE d.DOCTO_VE_ID IN ({','.join('?' * len(lote))})
                               AND (UPPER(a.NOMBRE) STARTING WITH 'UNIDAD DENTAL' OR UPPER(a.NOMBRE) STARTING WITH 'MUEBLE')""", tuple(lote))
-            for did, clave, nombre, uni in cur.fetchall():
+            for did, clave, nombre, uni, notas in cur.fetchall():
                 n = (nombre.decode("latin-1", "replace") if isinstance(nombre, bytes) else (nombre or "")).strip()
                 out.setdefault(did, []).append({"clave": (clave or "").strip() if isinstance(clave, str) else "", "nombre": n,
-                                                "unidades": float(uni or 0), "tipo": "unidad" if n.upper().startswith("UNIDAD") else "mueble"})
+                                                "unidades": float(uni or 0), "tipo": "unidad" if n.upper().startswith("UNIDAD") else "mueble",
+                                                "notas": mpp._texto(notas)})
         return out
     finally:
         con.close()
@@ -470,12 +504,14 @@ def _partidas(cfg, docto_ve_id):
     con = microsip._conectar(cfg)
     try:
         cur = con.cursor()
-        cur.execute("""SELECT d.CLAVE_ARTICULO, a.NOMBRE, d.UNIDADES FROM DOCTOS_VE_DET d
+        cur.execute("""SELECT d.CLAVE_ARTICULO, a.NOMBRE, d.UNIDADES, d.NOTAS FROM DOCTOS_VE_DET d
                        LEFT JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID WHERE d.DOCTO_VE_ID = ? ORDER BY d.POSICION""", (docto_ve_id,))
         out = []
-        for clave, nombre, uni in cur.fetchall():
+        import microsip_pedidos_pagos as mpp
+        for clave, nombre, uni, notas in cur.fetchall():
             n = (nombre.decode("latin-1", "replace") if isinstance(nombre, bytes) else (nombre or "")).strip()
             out.append({"clave": (clave or "").strip() if isinstance(clave, str) else "", "nombre": n, "unidades": float(uni or 0),
+                        "notas": mpp._texto(notas),
                         "tipo": "unidad" if n.upper().startswith("UNIDAD DENTAL") else ("mueble" if n.upper().startswith("MUEBLE") else "")})
         return out
     finally:
@@ -602,18 +638,22 @@ def _dinero(v):
     return "${:,.2f}".format(float(v or 0))
 
 
-def revisar_avisos_empresa(eid, cfg, hoy=None):
-    """Manda los avisos nuevos de una empresa. Regresa cuántos avisos salieron."""
+def _reporte_revision(eid, cfg, hoy=None):
     import microsip_pedidos_pagos as mpp
-    dest = destinatarios(eid)
-    if not dest:
-        return 0
     hoy = hoy or db.ahora().date()
     try:
         posp = pedidos_posponer.por_pedido(eid)
     except Exception:
         posp = {}
-    r = mpp.reporte(cfg, None, (hoy - timedelta(days=180)).isoformat(), None, solo_pendientes=False, pospuestas=posp)
+    return mpp.reporte(cfg, None, (hoy - timedelta(days=180)).isoformat(), None, solo_pendientes=False, pospuestas=posp)
+
+
+def revisar_avisos_empresa(eid, cfg, hoy=None, r=None):
+    """Manda los avisos nuevos de una empresa. Regresa cuántos avisos salieron."""
+    dest = destinatarios(eid)
+    if not dest:
+        return 0
+    r = r or _reporte_revision(eid, cfg, hoy)
     primera = _marcar(eid, 0, "inicio", "")     # primera revisión: solo marca lo que ya estaba
     mandados = 0
     for p in r["pedidos"]:
@@ -646,7 +686,12 @@ def revisar_avisos():
         try:
             cfg = _config(x["empresa_id"])
             if cfg:
-                revisar_avisos_empresa(x["empresa_id"], cfg)
+                r = _reporte_revision(x["empresa_id"], cfg)
+                try:
+                    registrar_movimientos(x["empresa_id"], r)
+                except Exception as e:
+                    print(f"[pedidos-movimientos] empresa {x['empresa_id']}: {e}")
+                revisar_avisos_empresa(x["empresa_id"], cfg, r=r)
         except Exception as e:
             print(f"[pedidos-avisos] empresa {x['empresa_id']}: {e}")
 
@@ -661,3 +706,187 @@ def _iniciar_avisos():
     sched.add_job(revisar_avisos, "interval", minutes=30, id="pedidos_mk_avisos",
                   next_run_time=db.ahora() + timedelta(minutes=4), max_instances=1, coalesce=True)
     sched.start()
+
+
+# ---------------------------------------------------------------- movimientos (solo administradores)
+
+def _num(v):
+    try:
+        return f"{float(v):g}"
+    except Exception:
+        return str(v or "")
+
+
+def foto(p):
+    """Lo que se compara de un pedido entre una revisión y la siguiente."""
+    arts, vistos = {}, {}
+    for l in p.get("partidas") or []:
+        base = l.get("clave") or l.get("nombre") or "?"
+        vistos[base] = vistos.get(base, 0) + 1
+        k = base if vistos[base] == 1 else f"{base} #{vistos[base]}"
+        arts[k] = {"nombre": l.get("nombre", ""), "unidades": l.get("unidades", 0), "surtidas": l.get("surtidas", 0), "notas": l.get("notas", "")}
+    return {"folio": p.get("folio"), "cliente": p.get("cliente", ""), "estatus": p.get("estatus", ""), "vendedor": p.get("vendedor", ""),
+            "observaciones": p.get("observaciones", ""), "total": round(float(p.get("total") or 0), 2),
+            "porcentaje": p.get("porcentaje", 0), "datos": p.get("datos_particulares") or {}, "articulos": arts,
+            "ocs": {o["folio"]: {"estatus": o.get("estatus", ""), "enviado": bool(o.get("enviado")), "creada_por": o.get("creada_por", "")}
+                    for o in p.get("ordenes_compra") or [] if o.get("folio")},
+            "facturas": sorted(f"{f['tipo']} {f['folio']}" for f in p.get("facturas") or []),
+            "creado_por": p.get("creado_por", ""), "creado_el": p.get("creado_el"),
+            "modificado_por": p.get("modificado_por", ""), "modificado_el": p.get("modificado_el")}
+
+
+def diferencias(a, b, usr=""):
+    """[(tipo, campo, antes, despues, usuario)] entre la foto anterior `a` y la actual `b`. `usr`: quién modificó el
+    pedido en Microsip, si la fecha de última modificación cambió entre las dos fotos."""
+    out = []
+    for campo, tipo in (("estatus", "estatus"), ("vendedor", "datos"), ("observaciones", "datos")):
+        if (a.get(campo) or "") != (b.get(campo) or ""):
+            out.append((tipo, {"estatus": "Estatus del pedido", "vendedor": "Vendedor", "observaciones": "Observaciones"}[campo],
+                        a.get(campo) or "", b.get(campo) or "", usr))
+    if abs(float(a.get("total") or 0) - float(b.get("total") or 0)) > 0.009:
+        out.append(("articulos", "Total del pedido", "${:,.2f}".format(a.get("total") or 0), "${:,.2f}".format(b.get("total") or 0), usr))
+    da, db_ = a.get("datos") or {}, b.get("datos") or {}
+    for k in sorted(set(da) | set(db_)):
+        if (da.get(k) or "") != (db_.get(k) or ""):
+            out.append(("datos", f"Datos adicionales · {k}", da.get(k) or "", db_.get(k) or "", usr))
+    aa, ab = a.get("articulos") or {}, b.get("articulos") or {}
+    for k in ab:
+        x = ab[k]
+        if k not in aa:
+            out.append(("articulos", f"Artículo agregado · {x['nombre']}", "", f"{_num(x['unidades'])} pza(s)", usr))
+            continue
+        y = aa[k]
+        if float(y["unidades"]) != float(x["unidades"]):
+            out.append(("articulos", f"Cantidad · {x['nombre']}", _num(y["unidades"]), _num(x["unidades"]), usr))
+        if float(y["surtidas"]) != float(x["surtidas"]):
+            out.append(("surtido", f"Surtido (entregado) · {x['nombre']}", f"{_num(y['surtidas'])} de {_num(y['unidades'])}",
+                        f"{_num(x['surtidas'])} de {_num(x['unidades'])}", usr))
+        if (y.get("notas") or "") != (x.get("notas") or ""):
+            out.append(("articulos", f"Notas del artículo · {x['nombre']}", y.get("notas") or "", x.get("notas") or "", usr))
+    for k in aa:
+        if k not in ab:
+            out.append(("articulos", f"Artículo quitado · {aa[k]['nombre']}", f"{_num(aa[k]['unidades'])} pza(s)", "", usr))
+    oa, ob = a.get("ocs") or {}, b.get("ocs") or {}
+    for f, o in ob.items():
+        if f not in oa:
+            out.append(("oc", "Orden de compra nueva", "", f"{f} ({o['estatus']})", o.get("creada_por") or ""))
+        else:
+            if oa[f]["estatus"] != o["estatus"]:
+                out.append(("oc", f"Estatus de la OC {f}", oa[f]["estatus"], o["estatus"], o.get("creada_por") or ""))
+            if o["enviado"] and not oa[f]["enviado"]:
+                out.append(("oc", f"OC {f} enviada por correo al proveedor", "No", "Sí", o.get("creada_por") or ""))
+    nuevas = [f for f in b.get("facturas") or [] if f not in (a.get("facturas") or [])]
+    if nuevas:
+        out.append(("factura", "Factura / remisión", ", ".join(a.get("facturas") or []), ", ".join(b.get("facturas") or []), ""))
+    if float(a.get("porcentaje") or 0) != float(b.get("porcentaje") or 0):
+        out.append(("pago", "% pagado", f"{_num(a.get('porcentaje'))}%", f"{_num(b.get('porcentaje'))}%", ""))
+    return out
+
+
+def _cuando(texto, ahora):
+    from datetime import datetime
+    try:
+        return datetime.strptime(str(texto)[:16], "%Y-%m-%d %H:%M")
+    except Exception:
+        return ahora
+
+
+def _lunes(ahora):
+    from datetime import datetime
+    d = ahora.date() - timedelta(days=ahora.weekday())
+    return datetime(d.year, d.month, d.day)
+
+
+def registrar_movimientos(eid, r):
+    """Compara cada pedido del reporte con su foto anterior y anota lo que cambió. Regresa cuántos movimientos anotó."""
+    ahora = db.ahora()
+    lunes = _lunes(ahora)
+    previas = {x["docto_ve_id"]: json.loads(x["datos"]) for x in
+               (_q("SELECT docto_ve_id, datos FROM pm_snap WHERE empresa_id = %s", (eid,), todos=True) or [])}
+    primera = not previas
+    filas = []
+    for p in r.get("pedidos") or []:
+        did = int(p["docto_ve_id"])
+        b = foto(p)
+        a = previas.get(did)
+        base = (eid, did, b["folio"], b["cliente"])
+        creado = _cuando(b.get("creado_el"), None) if b.get("creado_el") else None
+        if a is None:
+            if creado and creado >= lunes:
+                filas.append(base + (creado, b.get("creado_por") or "", "nuevo", "Pedido nuevo", "", ""))
+            if primera:
+                mod = _cuando(b.get("modificado_el"), None) if b.get("modificado_el") else None
+                if mod and mod >= lunes and (not creado or mod > creado + timedelta(minutes=2)):
+                    filas.append(base + (mod, b.get("modificado_por") or "", "modificado",
+                                         "Pedido modificado en Microsip (antes de empezar a registrar el detalle)", "", ""))
+        else:
+            cambio_ms = (a.get("modificado_el") or "") != (b.get("modificado_el") or "")
+            cuando = _cuando(b.get("modificado_el"), ahora) if cambio_ms else ahora
+            difs = diferencias(a, b, (b.get("modificado_por") or "") if cambio_ms else "")
+            for tipo, campo, antes, despues, usr in difs:
+                filas.append(base + (cuando if tipo not in ("oc", "factura", "pago") else ahora, usr, tipo, campo, str(antes)[:1000], str(despues)[:1000]))
+            if cambio_ms and not difs:
+                filas.append(base + (cuando, b.get("modificado_por") or "", "modificado", "Pedido modificado en Microsip", "", ""))
+    if filas:
+        _asegurar()
+        conn = db.get_connection()
+        cur = conn.cursor()
+        try:
+            cur.executemany("""INSERT INTO pm_mov (empresa_id, docto_ve_id, folio, cliente, cuando, usuario, tipo, campo, antes, despues)
+                               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", filas)
+            conn.commit()
+        finally:
+            cur.close(); conn.close()
+    conn = db.get_connection()
+    cur = conn.cursor()
+    try:
+        for p in r.get("pedidos") or []:
+            cur.execute("""INSERT INTO pm_snap (empresa_id, docto_ve_id, folio, datos, visto_en) VALUES (%s,%s,%s,%s,%s)
+                           ON CONFLICT (empresa_id, docto_ve_id) DO UPDATE SET folio = EXCLUDED.folio, datos = EXCLUDED.datos,
+                           visto_en = EXCLUDED.visto_en""", (eid, int(p["docto_ve_id"]), p.get("folio"), json.dumps(foto(p), default=str), ahora))
+        cur.execute("""INSERT INTO pm_snap_corridas (empresa_id, corrido_en, primera_en) VALUES (%s,%s,%s)
+                       ON CONFLICT (empresa_id) DO UPDATE SET corrido_en = EXCLUDED.corrido_en""", (eid, ahora, ahora))
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+    return len(filas)
+
+
+_CANDADO_MOV = threading.Lock()
+
+
+@router.get("/api/pm/movimientos")
+def api_movimientos(actualizar: bool = False, u: dict = Depends(admin)):
+    eid = u["empresa_id"]
+    ahora = db.ahora()
+    lunes = _lunes(ahora)
+    ult = _q("SELECT corrido_en, primera_en FROM pm_snap_corridas WHERE empresa_id = %s", (eid,), uno=True)
+    aviso = ""
+    if actualizar or not ult or ult["corrido_en"] < ahora - timedelta(minutes=10):
+        cfg = _config(eid)
+        if cfg and _CANDADO_MOV.acquire(blocking=False):
+            try:
+                registrar_movimientos(eid, _reporte_revision(eid, cfg))
+                ult = _q("SELECT corrido_en, primera_en FROM pm_snap_corridas WHERE empresa_id = %s", (eid,), uno=True)
+            except Exception as e:
+                aviso = f"No se pudo revisar Microsip ahora: {str(e)[-160:]}"
+            finally:
+                _CANDADO_MOV.release()
+    movs = _q("""SELECT id, docto_ve_id, folio, cliente, cuando, usuario, tipo, campo, antes, despues FROM pm_mov
+                 WHERE empresa_id = %s AND cuando >= %s ORDER BY cuando DESC, id DESC LIMIT 3000""", (eid, lunes), todos=True) or []
+    try:
+        posp = _q("""SELECT docto_ve_id, folio, fecha_anterior, fecha_nueva, motivo, usuario_nombre, creado_en
+                     FROM pedido_entrega_posposiciones WHERE empresa_id = %s AND creado_en >= %s""", (eid, lunes), todos=True) or []
+    except Exception:
+        posp = []
+    for x in posp:
+        movs.append({"id": f"p{x['docto_ve_id']}{x['creado_en']}", "docto_ve_id": x["docto_ve_id"], "folio": x["folio"], "cliente": "",
+                     "cuando": x["creado_en"], "usuario": x.get("usuario_nombre") or "", "tipo": "posposicion",
+                     "campo": "Posposición de entrega (módulo Pedidos)", "antes": str(x.get("fecha_anterior") or "Sin fecha"),
+                     "despues": f"{x.get('fecha_nueva')} · {x.get('motivo') or ''}"})
+    movs.sort(key=lambda m: m["cuando"], reverse=True)
+    for m in movs:
+        m["cuando"] = m["cuando"].strftime("%Y-%m-%d %H:%M") if hasattr(m["cuando"], "strftime") else str(m["cuando"])
+    return {"desde": lunes.date().isoformat(), "hasta": ahora.strftime("%Y-%m-%d %H:%M"), "movimientos": movs, "aviso": aviso,
+            "ultima_revision": ult["corrido_en"].strftime("%Y-%m-%d %H:%M") if ult and hasattr(ult["corrido_en"], "strftime") else None,
+            "registro_desde": ult["primera_en"].strftime("%Y-%m-%d %H:%M") if ult and ult.get("primera_en") else None}

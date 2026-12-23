@@ -118,9 +118,9 @@ async function cargar() {
         <div><div class="n">${esc(e.nombre)}</div>${e.detalle || e.fecha ? `<div class="muted">${esc(e.detalle)}${e.fecha ? (e.detalle ? ' · ' : '') + fecha(e.fecha) : ''}</div>` : ''}</div></div>`).join('')}
     </div>
     ${unid.length ? `<div class="tarjeta"><h2>Unidades y muebles</h2><table><tr><th>Cant.</th><th>Artículo</th></tr>
-      ${unid.map(x => `<tr><td>${x.unidades}</td><td>${x.tipo === 'unidad' ? '🦷 ' : '🪑 '}${esc(x.nombre)}<div class="muted">${esc(x.clave)}</div></td></tr>`).join('')}</table></div>` : ''}
+      ${unid.map(x => `<tr><td>${x.unidades}</td><td>${x.tipo === 'unidad' ? '🦷 ' : '🪑 '}${esc(x.nombre)}${x.notas ? ` <b>· ${x.tipo === 'unidad' ? 'Color' : 'Modelo'}: ${esc(x.notas)}</b>` : ''}<div class="muted">${esc(x.clave)}</div></td></tr>`).join('')}</table></div>` : ''}
     <div class="tarjeta"><h2>Todo el pedido</h2><table><tr><th>Cant.</th><th>Artículo</th></tr>
-      ${D.partidas.map(x => `<tr><td>${x.unidades}</td><td>${esc(x.nombre)}<div class="muted">${esc(x.clave)}</div></td></tr>`).join('') || '<tr><td colspan="2" class="muted">—</td></tr>'}</table></div>
+      ${D.partidas.map(x => `<tr><td>${x.unidades}</td><td>${esc(x.nombre)}${x.tipo && x.notas ? ` <b>· ${x.tipo === 'unidad' ? 'Color' : 'Modelo'}: ${esc(x.notas)}</b>` : ''}<div class="muted">${esc(x.clave)}</div></td></tr>`).join('') || '<tr><td colspan="2" class="muted">—</td></tr>'}</table></div>
     ${D.ordenes_compra.length ? `<div class="tarjeta"><h2>Órdenes de compra</h2><table><tr><th>OC</th><th>Proveedor</th><th>Estatus</th></tr>
       ${D.ordenes_compra.map(o => `<tr><td><b>${esc(o.folio)}</b>${o.tipo === 'Mueble' ? '<div class="muted">🪑 Mueble</div>' : ''}</td><td>${esc(o.proveedor)}${o.enviado_el ? `<div class="muted">✉ enviada ${esc(o.enviado_el)}</div>` : ''}</td><td>${esc(o.estatus)}</td></tr>`).join('')}</table></div>` : ''}
     ${D.posposiciones.length ? `<div class="tarjeta"><h2>Cambios de fecha de entrega</h2>${D.posposiciones.map(h => `<div class="muted" style="padding:4px 0;">${fecha(h.fecha_nueva)} — ${esc(h.motivo)}</div>`).join('')}</div>` : ''}
@@ -193,7 +193,7 @@ function pintarPedidos() {
       <div style="display:flex; justify-content:space-between; gap:8px; align-items:baseline;"><span class="folio" style="font-size:17px;">${esc(p.folio)}${fin ? ' <span class="listo">✔ ENTREGADO</span>' : ''}</span><span class="muted">${fecha(p.fecha)}</span></div>
       <div style="font-weight:700;">${esc(p.cliente)}</div>
       <div class="muted">${[p.sucursal, p.vendedor ? '👤 ' + p.vendedor : '', 'Entrega: ' + (p.entrega || 'Sin fecha')].filter(Boolean).map(esc).join(' · ')}</div>
-      ${p.articulos.map(x => `<div class="art">${x.tipo === 'unidad' ? '🦷' : '🪑'} <b>${x.unidades}</b> × ${esc(x.nombre)}</div>`).join('')}
+      ${p.articulos.map(x => `<div class="art">${x.tipo === 'unidad' ? '🦷' : '🪑'} <b>${x.unidades}</b> × ${esc(x.nombre)}${x.notas ? ` · <b>${x.tipo === 'unidad' ? 'Color' : 'Modelo'}: ${esc(x.notas)}</b>` : ''}</div>`).join('')}
       <div class="barra ${fin ? 'quieta' : ''}" data-pct="${p.avance}"><div class="riel"></div><div class="avance"></div><div class="silla">${SILLA}</div></div>
       <div class="paso">${esc(p.etapas[p.etapa_actual].nombre)} <span class="muted" style="font-weight:400;">· ${p.porcentaje}% pagado</span></div>
       ${ab ? `<div style="margin-top:10px;">${p.etapas.map((e, j) => `<div class="etapa ${e.hecho ? 'ok' : ''} ${!e.hecho && j === p.etapa_actual + 1 ? 'ahora' : ''}">
