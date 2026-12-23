@@ -16,6 +16,9 @@ Cómo se calcula (lo mismo que se hace hoy a mano en Microsip):
      (IMPORTES_DOCTOS_CC de cobros no cancelados que acreditan al anticipo). Si el
      anticipo se capturó directamente como crédito, cuenta su propio importe.
      No se cuentan "Aplicación de anticipo" ni devoluciones (no es dinero nuevo).
+  3. *Factura cobrada:* si el pedido ya tiene factura y la factura se cobró en Cuentas por Cobrar (factura de
+     contado cobrada al facturar, o cobro posterior), ese cobro completa lo que le falte al pedido. No cuenta la
+     aplicación de anticipos (el anticipo ya se contó) ni devoluciones / notas de crédito.
 * **A qué pedido va cada pago:** si la descripción del pago menciona el folio de
   un pedido del mismo cliente (ej. "ANTICIPO P370"), va primero a ese pedido.
   Si no, cuenta para un pedido si se hizo desde DIAS_ANTES días antes del
@@ -324,7 +327,7 @@ def _facturacion(cur, pedido_ids):
                         WHERE DOCTO_VE_ID IN ({','.join('?' * len(lote))})""", tuple(lote))
         for did, tipo, folio, fecha, est, neto, imp in cur.fetchall():
             if _t(tipo) in ("F", "R") and _t(est) != "C":
-                docs[did] = {"tipo": "Factura" if _t(tipo) == "F" else "Remisión", "folio": folio_visible(folio), "fecha": _d(fecha),
+                docs[did] = {"id": did, "tipo": "Factura" if _t(tipo) == "F" else "Remisión", "folio": folio_visible(folio), "fecha": _d(fecha),
                              "total": round(float(neto or 0) + float(imp or 0), 2)}
     hijos = {}
     for f, d in nivel2:
@@ -333,6 +336,44 @@ def _facturacion(cur, pedido_ids):
         for x in [d, *hijos.get(d, [])]:
             if x in docs and docs[x] not in out.setdefault(ped, []):
                 out[ped].append(docs[x])
+    return out
+
+
+def _cobros_facturas(cur, factura_ids):
+    """{factura_ve_id: [{id, folio, fecha, importe, concepto}]}: lo cobrado a cada factura en Cuentas por Cobrar
+    (factura de contado cobrada al facturar, o cobros posteriores). La factura de Ventas genera un cargo en CxC
+    (DOCTOS_ENTRE_SIS VE→CC, TIPO_DOCTO 'C'); los cobros son IMPORTES_DOCTOS_CC tipo 'R' que acreditan a ese cargo.
+    No cuenta la aplicación de anticipos (ya se contó el anticipo) ni devoluciones / notas de crédito."""
+    out = {}
+    if not factura_ids or not (_cols(cur, "DOCTOS_ENTRE_SIS") >= {"CLAVE_SIS_FTE", "CLAVE_SIS_DEST", "DOCTO_FTE_ID", "DOCTO_DEST_ID"}):
+        return out
+    ce = _cols(cur, "DOCTOS_ENTRE_SIS")
+    tipo = " AND TIPO_DOCTO = 'C'" if "TIPO_DOCTO" in ce else ""
+    cargo_de = {}
+    for lote in _lotes(factura_ids):
+        cur.execute(f"""SELECT DOCTO_FTE_ID, DOCTO_DEST_ID FROM DOCTOS_ENTRE_SIS WHERE CLAVE_SIS_FTE = 'VE' AND CLAVE_SIS_DEST = 'CC'{tipo}
+                        AND DOCTO_FTE_ID IN ({','.join('?' * len(lote))})""", tuple(lote))
+        for f, c in cur.fetchall():
+            cargo_de[c] = f
+    if not cargo_de:
+        return out
+    ci = _cols(cur, "IMPORTES_DOCTOS_CC")
+    imp = "COALESCE(i.IMPORTE, 0) + COALESCE(i.IMPUESTO, 0)" if "IMPUESTO" in ci else "COALESCE(i.IMPORTE, 0)"
+    canc_i = " AND COALESCE(i.CANCELADO, 'N') <> 'S'" if "CANCELADO" in ci else ""
+    for lote in _lotes(cargo_de):
+        cur.execute(f"""SELECT i.DOCTO_CC_ACR_ID, c.DOCTO_CC_ID, c.FOLIO, c.FECHA, k.NOMBRE, {imp}
+                        FROM IMPORTES_DOCTOS_CC i JOIN DOCTOS_CC c ON c.DOCTO_CC_ID = i.DOCTO_CC_ID
+                        LEFT JOIN CONCEPTOS_CC k ON k.CONCEPTO_CC_ID = c.CONCEPTO_CC_ID
+                        WHERE i.DOCTO_CC_ACR_ID IN ({','.join('?' * len(lote))}) AND i.TIPO_IMPTE = 'R'
+                          AND i.DOCTO_CC_ID <> i.DOCTO_CC_ACR_ID AND COALESCE(c.CANCELADO, 'N') <> 'S'{canc_i}""", tuple(lote))
+        for acr, cid, folio, fecha, concepto, importe in cur.fetchall():
+            n = _t(concepto).upper()
+            if "ANTICIPO" in n or any(x in n for x in ("DEVOL", "NOTA DE CRED", "CANCEL", "BONIF")):
+                continue
+            if float(importe or 0) <= 0:
+                continue
+            out.setdefault(cargo_de[acr], []).append({"id": f"CC{cid}", "folio": folio_visible(folio), "fecha": _d(fecha),
+                                                      "importe": round(float(importe), 2), "concepto": _t(concepto) or "Cobro"})
     return out
 
 
@@ -613,6 +654,10 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         except Exception as e:
             facts, errores["facturas/remisiones"] = {}, str(e)[-200:]
         try:
+            cobros_fac = _cobros_facturas(cur, {f["id"] for fx in facts.values() for f in fx if f["tipo"] == "Factura"})
+        except Exception as e:
+            cobros_fac, errores["cobros de facturas"] = {}, str(e)[-200:]
+        try:
             parts = partidas(cur, {p["docto_ve_id"] for p in pedidos})
         except Exception as e:
             parts, errores["artículos surtidos"] = {}, str(e)[-200:]
@@ -659,6 +704,22 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
             detalle.append({"pedido": "Sin pedido (saldo a favor)", "cliente": nombres.get(pago["cliente_id"], ""), "ticket": pago["folio"],
                             "fecha": pago["fecha"], "origen": pago["origen"], "forma": ", ".join(pago["formas"]) or "—",
                             "importe": pago["importe"], "aplicado": round(resto, 2)})
+
+    # Facturas cobradas (contado al facturar o cobro posterior en CxC): lo cobrado completa lo que falte del pedido.
+    resto_cobro = {c["id"]: c["importe"] for cs in cobros_fac.values() for c in cs}
+    for p in sorted(pedidos, key=lambda x: (x["fecha"] or date.min, x["docto_ve_id"])):
+        for f in facts.get(p["docto_ve_id"]) or []:
+            for c in cobros_fac.get(f["id"], []):
+                falta = round(p["total"] - p["pagado"], 2)
+                aplica = min(resto_cobro.get(c["id"], 0), falta)
+                if aplica <= 0.004:
+                    continue
+                resto_cobro[c["id"]] = round(resto_cobro[c["id"]] - aplica, 2)
+                p["pagado"] = round(p["pagado"] + aplica, 2)
+                p["pagos"].append(c["folio"])
+                detalle.append({"pedido": p["folio"], "cliente": p["cliente"], "ticket": f"Factura {f['folio']}" if c["folio"] == f["folio"] else f"{c['folio']} (factura {f['folio']})",
+                                "fecha": c["fecha"], "origen": "Cobro de factura (CxC)", "forma": c["concepto"],
+                                "importe": c["importe"], "aplicado": round(aplica, 2)})
 
     hoy = _hoy()
     pospuestas = pospuestas or {}
