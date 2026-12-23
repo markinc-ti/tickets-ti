@@ -8,9 +8,13 @@ Cómo se calcula (lo mismo que se hace hoy a mano en Microsip):
   viene en 0 se usa IMPORTE_NETO × 1.16 (P370: 76,034.48 × 1.16 = 88,200).
 * **Pagos — dos caminos:**
   1. *Punto de Venta:* el cliente deposita / paga en sucursal y se captura un
-     ticket con la línea "ANTICIPO" (no cancelado), en cualquier sucursal. El
-     importe es lo cobrado en el ticket (FORMAS_COBRO_DOCTOS) o, si no tiene
-     forma de cobro, IMPORTE_NETO + TOTAL_IMPUESTOS.
+     ticket de venta con la línea "ANTICIPO" (no cancelado), en cualquier sucursal,
+     a nombre del cliente; en las notas adicionales de la línea ponen a qué pedido
+     pertenece (ej. "P548", "LIQUIDACION MII24") — con eso va directo a ese pedido,
+     aunque el ticket esté a nombre de otro cliente. Si el ticket generó un cargo en
+     Cuentas por Cobrar, cuenta lo cobrado a ese cargo (cobros fiscales con CFDI y no
+     fiscales de caja); si no, lo cobrado en el ticket (FORMAS_COBRO_DOCTOS) o
+     IMPORTE_NETO + TOTAL_IMPUESTOS.
   2. *Cuentas por Cobrar (contabilidad):* se crea un documento con concepto
      "Anticipo…" y se le aplica un cobro. Cuenta lo cobrado a ese anticipo
      (IMPORTES_DOCTOS_CC de cobros no cancelados que acreditan al anticipo). Si el
@@ -239,38 +243,95 @@ def detalle_partidas(lineas):
             "articulos_total": len(lineas)}
 
 
-def _pagos(cur, cliente_ids, desde):
-    """Anticipos en Punto de Venta de esos clientes desde `desde`."""
+def _cobros_de_cargos(cur, cargo_de):
+    """{fuente: total cobrado} sumando los cobros (fiscales o no) que acreditan a cada cargo de CxC.
+    `cargo_de`: {cargo_cc_id: fuente}. No cuenta aplicación de anticipos, devoluciones ni notas de crédito."""
+    out = {}
+    if not cargo_de:
+        return out
+    ci = _cols(cur, "IMPORTES_DOCTOS_CC")
+    imp = "COALESCE(i.IMPORTE, 0) + COALESCE(i.IMPUESTO, 0)" if "IMPUESTO" in ci else "COALESCE(i.IMPORTE, 0)"
+    canc_i = " AND COALESCE(i.CANCELADO, 'N') <> 'S'" if "CANCELADO" in ci else ""
+    for lote in _lotes(cargo_de):
+        cur.execute(f"""SELECT i.DOCTO_CC_ACR_ID, k.NOMBRE, {imp} FROM IMPORTES_DOCTOS_CC i
+                        JOIN DOCTOS_CC c ON c.DOCTO_CC_ID = i.DOCTO_CC_ID LEFT JOIN CONCEPTOS_CC k ON k.CONCEPTO_CC_ID = c.CONCEPTO_CC_ID
+                        WHERE i.DOCTO_CC_ACR_ID IN ({','.join('?' * len(lote))}) AND i.TIPO_IMPTE = 'R'
+                          AND i.DOCTO_CC_ID <> i.DOCTO_CC_ACR_ID AND COALESCE(c.CANCELADO, 'N') <> 'S'{canc_i}""", tuple(lote))
+        for acr, concepto, monto in cur.fetchall():
+            n = _t(concepto).upper()
+            if "ANTICIPO" in n or any(x in n for x in ("DEVOL", "NOTA DE CRED", "CANCEL", "BONIF")):
+                continue
+            f = cargo_de[acr]
+            out[f] = round(out.get(f, 0.0) + float(monto or 0), 2)
+    return out
+
+
+def _pagos(cur, cliente_ids, desde, claves_pedidos=frozenset()):
+    """Anticipos en Punto de Venta: tickets de venta (no cancelados) con la línea "ANTICIPO" desde `desde`.
+    Se toman los del cliente del pedido y también los de cualquier cliente cuyas notas adicionales (o la
+    descripción del ticket) digan a qué pedido pertenecen (ej. "P548", "LIQUIDACION MII24").
+    Importe: si el ticket generó un cargo en Cuentas por Cobrar (contado o crédito), lo que se le ha cobrado a ese
+    cargo — cobros fiscales (con CFDI) y no fiscales (de caja); si no, lo cobrado en el ticket (FORMAS_COBRO_DOCTOS)."""
+    cur.execute("SELECT ARTICULO_ID FROM ARTICULOS WHERE NOMBRE = 'ANTICIPO'")
+    arts = [r[0] for r in cur.fetchall()]
+    if not arts:
+        return []
+    cp = _cols(cur, "DOCTOS_PV")
+    tipo = " AND p.TIPO_DOCTO = 'V'" if "TIPO_DOCTO" in cp else ""
+    desc = "p.DESCRIPCION" if "DESCRIPCION" in cp else "NULL"
+    cur.execute(f"""SELECT p.DOCTO_PV_ID, p.CLIENTE_ID, d.NOTAS, {desc} FROM DOCTOS_PV p JOIN DOCTOS_PV_DET d ON d.DOCTO_PV_ID = p.DOCTO_PV_ID
+                    WHERE d.ARTICULO_ID IN ({','.join('?' * len(arts))}) AND p.FECHA >= ? AND p.FECHA_HORA_CANCELACION IS NULL
+                      AND d.UNIDADES > 0{tipo}""", (*arts, desde))
+    tickets = {}
+    for did, cli, notas, ds in cur.fetchall():
+        claves = claves_en_texto(f"{_texto(notas)} {_texto(ds)}")
+        if cli in cliente_ids or claves & claves_pedidos:
+            t = tickets.setdefault(did, {"claves": set(), "notas": []})
+            t["claves"] |= claves
+            if _texto(notas):
+                t["notas"].append(_texto(notas))
     pagos = {}
-    for lote in _lotes(cliente_ids):
-        ph = ",".join("?" * len(lote))
-        cur.execute(f"""SELECT DISTINCT p.DOCTO_PV_ID FROM DOCTOS_PV p
-                        JOIN DOCTOS_PV_DET d ON d.DOCTO_PV_ID = p.DOCTO_PV_ID
-                        JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
-                        WHERE p.CLIENTE_ID IN ({ph}) AND p.FECHA >= ? AND p.FECHA_HORA_CANCELACION IS NULL
-                          AND a.NOMBRE = 'ANTICIPO' AND d.UNIDADES > 0""", (*lote, desde))
-        ids = [r[0] for r in cur.fetchall()]
-        for lt in _lotes(ids):
-            ph2 = ",".join("?" * len(lt))
-            cur.execute(f"""SELECT p.DOCTO_PV_ID, p.FOLIO, p.FECHA, p.CLIENTE_ID, p.IMPORTE_NETO, p.TOTAL_IMPUESTOS,
-                                   fc.NOMBRE, fcd.IMPORTE
-                            FROM DOCTOS_PV p
-                            LEFT JOIN FORMAS_COBRO_DOCTOS fcd ON fcd.DOCTO_ID = p.DOCTO_PV_ID AND fcd.NOM_TABLA_DOCTOS = 'DOCTOS_PV'
-                            LEFT JOIN FORMAS_COBRO fc ON fc.FORMA_COBRO_ID = fcd.FORMA_COBRO_ID
-                            WHERE p.DOCTO_PV_ID IN ({ph2})""", tuple(lt))
-            for did, folio, fecha, cid, neto, imp, forma, importe in cur.fetchall():
-                x = pagos.setdefault(did, {"id": f"PV{did}", "folio": folio_visible(folio), "fecha": _d(fecha), "cliente_id": cid,
-                                           "origen": "Punto de venta", "claves": set(),
-                                           "importe": 0.0, "formas": [], "_respaldo": float(neto or 0) + float(imp or 0)})
-                if importe is not None:
-                    x["importe"] += float(importe)
-                    f = _t(forma) or "Sin especificar"
-                    if f not in x["formas"]:
-                        x["formas"].append(f)
-    for x in pagos.values():
+    for lt in _lotes(tickets):
+        ph2 = ",".join("?" * len(lt))
+        cur.execute(f"""SELECT p.DOCTO_PV_ID, p.FOLIO, p.FECHA, p.CLIENTE_ID, p.IMPORTE_NETO, p.TOTAL_IMPUESTOS,
+                               fc.NOMBRE, fcd.IMPORTE
+                        FROM DOCTOS_PV p
+                        LEFT JOIN FORMAS_COBRO_DOCTOS fcd ON fcd.DOCTO_ID = p.DOCTO_PV_ID AND fcd.NOM_TABLA_DOCTOS = 'DOCTOS_PV'
+                        LEFT JOIN FORMAS_COBRO fc ON fc.FORMA_COBRO_ID = fcd.FORMA_COBRO_ID
+                        WHERE p.DOCTO_PV_ID IN ({ph2})""", tuple(lt))
+        for did, folio, fecha, cid, neto, imp, forma, importe in cur.fetchall():
+            x = pagos.setdefault(did, {"id": f"PV{did}", "folio": folio_visible(folio), "fecha": _d(fecha), "cliente_id": cid,
+                                       "origen": "Punto de venta", "claves": tickets[did]["claves"], "notas": " · ".join(tickets[did]["notas"]),
+                                       "importe": 0.0, "formas": [], "_respaldo": float(neto or 0) + float(imp or 0)})
+            if importe is not None:
+                x["importe"] += float(importe)
+                f = _t(forma) or "Sin especificar"
+                if f not in x["formas"]:
+                    x["formas"].append(f)
+    # Ticket que generó cargo en CxC: cuenta lo cobrado a ese cargo (si es a crédito y no se ha cobrado, no cuenta).
+    cobrado = {}
+    try:
+        if pagos and _cols(cur, "DOCTOS_ENTRE_SIS") >= {"CLAVE_SIS_FTE", "CLAVE_SIS_DEST", "DOCTO_FTE_ID", "DOCTO_DEST_ID"}:
+            cargo_de = {}
+            for lt in _lotes(pagos):
+                cur.execute(f"""SELECT e.DOCTO_FTE_ID, e.DOCTO_DEST_ID FROM DOCTOS_ENTRE_SIS e JOIN DOCTOS_CC c ON c.DOCTO_CC_ID = e.DOCTO_DEST_ID
+                                WHERE e.CLAVE_SIS_FTE = 'PV' AND e.CLAVE_SIS_DEST = 'CC' AND c.NATURALEZA_CONCEPTO = 'C'
+                                  AND e.DOCTO_FTE_ID IN ({','.join('?' * len(lt))})""", tuple(lt))
+                for f, c in cur.fetchall():
+                    cargo_de[c] = f
+            cobrado = _cobros_de_cargos(cur, cargo_de)
+            for f in set(cargo_de.values()):
+                cobrado.setdefault(f, 0.0)
+    except Exception:
+        cobrado = {}
+    for did, x in pagos.items():
         respaldo = x.pop("_respaldo")
-        x["importe"] = round(x["importe"] or respaldo, 2)
-    return list(pagos.values())
+        if did in cobrado:
+            x["importe"] = cobrado[did]
+            x["formas"] = x["formas"] + ["cobrado en CxC"]
+        else:
+            x["importe"] = round(x["importe"] or respaldo, 2)
+    return [x for x in pagos.values() if x["importe"] > 0.004]
 
 
 _NO_ANTICIPO = ("APLIC", "DEVOL", "CANCEL", "NOTA DE CRED")
@@ -692,7 +753,7 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         desde = primero - timedelta(days=dias_antes)
         pagos = []
         try:
-            pagos += _pagos(cur, clientes, desde)
+            pagos += _pagos(cur, clientes, desde, {p["clave"] for p in pedidos})
         except Exception as e:
             errores["pagos de punto de venta"] = str(e)[-200:]
         try:
@@ -738,10 +799,15 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         p.update(pagado=0.0, pagos=[], cliente=nombres.get(p["cliente_id"], ""))
         por_cliente.setdefault(p["cliente_id"], []).append(p)
     detalle = []
+    por_clave = {}
+    for p in pedidos:
+        por_clave.setdefault(p["clave"], []).append(p)
     for pago in pagos:
         resto = pago["importe"]
         lista = por_cliente.get(pago["cliente_id"], [])
-        marcados = [p for p in lista if p["clave"] in pago.get("claves", ())]
+        # el pago dice a qué pedido es (notas / descripción): va primero ahí, aunque esté a nombre de otro cliente
+        marcados = [p for k in sorted(pago.get("claves", ())) for p in por_clave.get(k, [])
+                    if p["cliente_id"] == pago["cliente_id"] or pago["origen"] == "Punto de venta"]
         orden = marcados + [p for p in lista if p not in marcados]
         for p in orden:
             if resto <= 0.004:
