@@ -237,6 +237,23 @@ def api_sucursales(u: dict = Depends(cualquiera)):
         raise HTTPException(status_code=400, detail=f"Error consultando Microsip: {e}")
 
 
+@router.get("/api/pm/series/{docto_ve_id}")
+def api_series(docto_ve_id: int, u: dict = Depends(cualquiera)):
+    """Trazabilidad de números de serie del pedido (OC → recepción → inventario → remisión/factura) y si alguna serie
+    se usó en otro pedido o venta."""
+    import series_pedido
+    cfg = _config(u["empresa_id"])
+    if not cfg:
+        raise HTTPException(status_code=400, detail="La empresa no tiene Microsip configurado.")
+    try:
+        r = series_pedido.trazabilidad(cfg, docto_ve_id)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"No se pudo leer Microsip: {str(e)[-200:]}")
+    if r.get("error"):
+        raise HTTPException(status_code=404, detail=r["error"])
+    return r
+
+
 @router.get("/api/pm/pedidos")
 def api_pedidos(request: Request, u: dict = Depends(cualquiera)):
     params = {k: v for k, v in request.query_params.items() if k in ("sucursal_venta", "estado", "periodo")}

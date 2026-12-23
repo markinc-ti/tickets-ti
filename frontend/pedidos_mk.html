@@ -57,6 +57,9 @@
   .tag.ok { background: #e8f0fe; color: var(--pagado); } .tag.warn { background: #fff3e0; color: var(--ambar); } .tag.no { background: #eef0f3; color: var(--gris); } .tag.mal { background: #fdecec; color: var(--rojo); }
   .tag.uni { background: #e8f0fe; color: #1a56c4; } .tag.mue { background: #f6ede4; color: #7c4a1e; }
   .det { font-size: 12px; margin-top: 2px; }
+  .serie { border: 1px solid var(--linea); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+  .serie.conf { border: 2px solid var(--rojo); background: #fffafa; }
+  .aviso-serie { background: #fdecec; color: var(--rojo); font-weight: 800; border-radius: 9px; padding: 8px 12px; margin-bottom: 10px; }
   .aviso-surt { margin-top: 4px; font-size: 12px; font-weight: 800; color: #b26a00; background: #fff3e0; border-radius: 7px; padding: 3px 8px; display: inline-block; }
   .obs { margin-top: 4px; font-size: 12px; color: #5b3a00; background: #fffbe8; border-left: 3px solid #e0b400; padding: 3px 8px; border-radius: 4px; }
   .mov-dia { font-size: 12px; font-weight: 800; color: var(--acento-osc); text-transform: uppercase; margin: 14px 0 6px; }
@@ -317,7 +320,28 @@ function ver(folio) {
           <td style="text-align:right;">${dinero(f.cobrado)}</td><td style="text-align:right; font-weight:700;">${dinero(f.saldo)}</td>
           <td><span class="tag ${f.pago_nivel === 'mal' ? 'mal' : f.pago_nivel === 'warn' ? 'warn' : 'ok'}">${esc(f.pago_estado || '')}</span></td>`
           : '<td colspan="6" class="muted">Remisión (no genera cuenta por cobrar)</td>'}</tr>`).join('')}</table>
-      <div class="muted" style="margin-top:4px;">PUE = pagada en una sola exhibición (al momento) · PPD = pago en parcialidades o diferido (crédito). Cobrado y saldo vienen de Cuentas por Cobrar.</div>` : '<div class="muted">Todavía no tiene factura ni remisión ligada.</div>'}`);
+      <div class="muted" style="margin-top:4px;">PUE = pagada en una sola exhibición (al momento) · PPD = pago en parcialidades o diferido (crédito). Cobrado y saldo vienen de Cuentas por Cobrar.</div>` : '<div class="muted">Todavía no tiene factura ni remisión ligada.</div>'}
+    <h3>🔢 Números de serie</h3><div id="fSeries" class="muted">Buscando las series en Microsip…</div>`);
+  cargarSeries(x.docto_ve_id, x.folio);
+}
+async function cargarSeries(id, folio) {
+  let D;
+  try { D = await api('/api/pm/series/' + id); }
+  catch (e) { if ($('fSeries')) $('fSeries').innerHTML = `<span class="err">${esc(e.message)}</span>`; return; }
+  const caja = $('fSeries'); if (!caja) return;
+  caja.className = '';
+  if (!D.series.length) { caja.innerHTML = '<div class="muted">Este pedido todavía no tiene números de serie capturados (se capturan al recibir la mercancía de la OC, en la salida de inventario o al remisionar / facturar).</div>'; return; }
+  caja.innerHTML = (D.conflictos ? `<div class="aviso-serie">⚠ ${D.conflictos === 1 ? 'Una serie de este pedido aparece' : D.conflictos + ' usos de series de este pedido aparecen'} también en OTRO pedido o venta. Revisa abajo.</div>` : '')
+    + D.series.map(s => `<div class="serie ${s.conflictos.length ? 'conf' : ''}">
+      <div class="fila" style="justify-content:space-between;"><div><b style="font-size:15px;">Serie ${esc(s.serie)}</b> <span class="muted">· ${esc(s.articulo)}</span></div>
+        <span class="tag ${s.conflictos.length ? 'mal' : s.en_factura ? 'ok' : 'warn'}">${s.conflictos.length ? '⚠ Usada en otro pedido' : s.en_factura ? '✔ En la remisión / factura de este pedido' : 'Aún no sale en remisión / factura'}</span></div>
+      ${s.conflictos.length ? `<div class="err" style="margin:4px 0;">También se usó en: ${s.conflictos.map(esc).join(' · ')}</div>` : ''}
+      <table><tr><th>Fecha</th><th>Dónde</th><th>Documento</th><th>Folio</th><th>Cliente / proveedor / almacén</th><th></th></tr>
+      ${s.movimientos.map(m => `<tr style="${m.conflicto ? 'background:#fdecec;' : m.cancelado ? 'opacity:.5;' : ''}"><td>${m.fecha ? fecha(m.fecha) : '—'}</td><td>${esc(m.sistema)}</td>
+        <td>${esc(m.tipo)}${m.cancelado ? ' <span class="muted">(cancelado)</span>' : ''}</td><td><b>${esc(m.folio)}</b></td>
+        <td>${esc(m.detalle || '')}${m.otro_pedido ? ` <b>· pedido ${esc(m.otro_pedido)}</b>` : ''}</td>
+        <td>${m.conflicto ? '<b style="color:var(--rojo);">⚠ otro pedido</b>' : m.de_este_pedido ? `<span style="color:var(--ok);">✔ ${esc(folio)}</span>` : ''}</td></tr>`).join('')}</table></div>`).join('')
+    + '<div class="muted" style="margin-top:4px;">Se juntan las series de la cadena del pedido: OC → recepción → entradas / salidas de inventario → remisión / factura. De cada serie se muestra todo lo que tiene en Microsip; en rojo, si se usó en otro pedido o venta.</div>';
 }
 
 async function linkAvance(folio) {
