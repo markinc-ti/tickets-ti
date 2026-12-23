@@ -192,6 +192,14 @@ _MARCAS = ("CINGOL", "PEYMAR", "JAMEC", "MARK INC", "AIPPO")
 _RE_COLOR_NOMBRE = re.compile(r"\b((?:LDP|ASK)-?\d+\s+[A-Z][A-Z ]*|P\d{1,2}\s+[A-Z][A-Z ]*)$")
 
 
+_RE_PREFIJO = re.compile(r"^\s*(COLOR|TAPIZ|TAPICERIA|TAPICERÍA|PIECERA)(\s*[:.\-]\s*|\s+)", re.I)
+
+
+def sin_prefijo(texto):
+    """'COLOR: ALMENDRA' → 'ALMENDRA' (para no mostrar 'Color: COLOR: ALMENDRA')."""
+    return _RE_PREFIJO.sub("", _t(texto)).strip()
+
+
 def color_en_nombre(nombre):
     m = _RE_COLOR_NOMBRE.search(_t(nombre).upper())
     return m.group(1).strip() if m and "RETAP" not in _t(nombre).upper() else ""
@@ -201,7 +209,7 @@ def color_de_tapiz(l):
     """Color de un artículo de tapiz / piecera: sus notas, o lo que dice el nombre ("TAPIZ CINGOL 605 GRIS" → "605 GRIS"),
     o la clave ("PIE-GRIS" → "GRIS")."""
     if l.get("notas"):
-        return l["notas"]
+        return sin_prefijo(l["notas"])
     n = re.sub(r"^(TAPIZ|TAPICERIA|PIECERA)\s*", "", _t(l.get("nombre")).upper())
     for m in _MARCAS:
         n = n.replace(m, " ")
@@ -227,7 +235,7 @@ def detalle_partidas(lineas):
         if not color and colores_tapiz and not any(t.get("notas") for t in tapices):
             color, uso_tapiz = " / ".join(colores_tapiz), True
         if not color:
-            color, nota = l["notas"], ""
+            color, nota = sin_prefijo(l["notas"]), ""
         else:
             nota = l["notas"]
         unidades.append({"nombre": l["nombre"], "unidades": l["unidades"], "color": color, "nota": nota})
