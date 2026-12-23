@@ -458,7 +458,7 @@ def _partidas_tipo(cfg, ids):
                 n = (nombre.decode("latin-1", "replace") if isinstance(nombre, bytes) else (nombre or "")).strip()
                 out.setdefault(did, []).append({"clave": (clave or "").strip() if isinstance(clave, str) else "", "nombre": n,
                                                 "unidades": float(uni or 0), "tipo": "unidad" if n.upper().startswith("UNIDAD") else "mueble",
-                                                "notas": mpp._texto(notas)})
+                                                "notas": " · ".join(t for t in (mpp.color_en_nombre(n), mpp._texto(notas)) if t)})
         return out
     finally:
         con.close()
@@ -524,7 +524,7 @@ def _partidas(cfg, docto_ve_id):
         for clave, nombre, uni, notas in cur.fetchall():
             n = (nombre.decode("latin-1", "replace") if isinstance(nombre, bytes) else (nombre or "")).strip()
             out.append({"clave": (clave or "").strip() if isinstance(clave, str) else "", "nombre": n, "unidades": float(uni or 0),
-                        "notas": mpp._texto(notas),
+                        "notas": " · ".join(t for t in (mpp.color_en_nombre(n) if n.upper().startswith("UNIDAD DENTAL") else "", mpp._texto(notas)) if t),
                         "tipo": "unidad" if n.upper().startswith("UNIDAD DENTAL") else ("mueble" if n.upper().startswith("MUEBLE") else "")})
         return out
     finally:

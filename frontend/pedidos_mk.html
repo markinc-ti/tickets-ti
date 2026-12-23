@@ -239,8 +239,8 @@ function pintar() {
 }
 
 function detalleArts(x) {
-  const u = (x.unidades_det || []).map(a => `<div class="det">🦷 ${a.unidades > 1 ? `<b>${a.unidades}</b> × ` : ''}${esc(a.nombre)}${a.color ? ` · <b>Color: ${esc(a.color)}</b>` : ' · <span class="muted">sin color en notas</span>'}</div>`);
-  if (x.tapiceria && u.length) u.push(`<div class="det muted">Tapicería / piecera: ${esc(x.tapiceria)}</div>`);
+  const u = (x.unidades_det || []).map(a => `<div class="det">🦷 ${a.unidades > 1 ? `<b>${a.unidades}</b> × ` : ''}${esc(a.nombre)}${a.color ? ` · <b>Color: ${esc(a.color)}</b>` : ' · <span class="muted">sin color capturado</span>'}${a.nota ? ` <span class="muted">· ${esc(a.nota)}</span>` : ''}</div>`);
+  if (x.tapiceria && u.length) u.push(`<div class="det muted">${esc(x.tapiceria)}</div>`);
   const m = (x.muebles_det || []).map(a => `<div class="det">🪑 ${a.unidades > 1 ? `<b>${a.unidades}</b> × ` : ''}${esc(a.nombre)}${a.modelo ? ` · <b>Modelo: ${esc(a.modelo)}</b>` : ''}</div>`);
   return u.concat(m).join('');
 }

@@ -183,10 +183,52 @@ def partidas(cur, pedido_ids):
     return out
 
 
+_MARCAS = ("CINGOL", "PEYMAR", "JAMEC", "MARK INC", "AIPPO")
+# Color dentro del nombre del artículo: JAMEC "…L500 LDP-03 GEM ORCHID", "…JMC-3068 P15 BLACK"; AIPPO "…A001 ASK002 AZUL".
+_RE_COLOR_NOMBRE = re.compile(r"\b((?:LDP|ASK)-?\d+\s+[A-Z][A-Z ]*|P\d{1,2}\s+[A-Z][A-Z ]*)$")
+
+
+def color_en_nombre(nombre):
+    m = _RE_COLOR_NOMBRE.search(_t(nombre).upper())
+    return m.group(1).strip() if m and "RETAP" not in _t(nombre).upper() else ""
+
+
+def color_de_tapiz(l):
+    """Color de un artículo de tapiz / piecera: sus notas, o lo que dice el nombre ("TAPIZ CINGOL 605 GRIS" → "605 GRIS"),
+    o la clave ("PIE-GRIS" → "GRIS")."""
+    if l.get("notas"):
+        return l["notas"]
+    n = re.sub(r"^(TAPIZ|TAPICERIA|PIECERA)\s*", "", _t(l.get("nombre")).upper())
+    for m in _MARCAS:
+        n = n.replace(m, " ")
+    n = " ".join(n.split())
+    if n and "VARIOS COLORES" not in n and not n.startswith("P/"):
+        return n
+    c = _t(l.get("clave")).upper()
+    return c.split("-", 1)[1] if "-" in c and c.split("-", 1)[0] in ("PIE", "TA", "TAP") and c.split("-", 1)[1] not in ("PEY",) else ""
+
+
 def detalle_partidas(lineas):
-    """Lo que el módulo muestra de las partidas: color de la unidad, modelo del mueble y si el surtido va incompleto."""
-    unidades = [{"nombre": l["nombre"], "unidades": l["unidades"], "color": l["notas"]} for l in lineas if l["tipo"] == "unidad"]
-    tap = [l["notas"] for l in lineas if l["tipo"] in ("tapiceria", "piecera") and l["notas"]]
+    """Lo que el módulo muestra de las partidas: color de la unidad, modelo del mueble y si el surtido va incompleto.
+    Color de la unidad (en este orden): el que trae el nombre (JAMEC L500 / JMC-3068, AIPPO ASK…), el tapiz que va como
+    artículo aparte (CINGOL: "TAPIZ CINGOL 605 GRIS") y las notas del artículo de la unidad."""
+    tapices = [l for l in lineas if l["tipo"] == "tapiceria"]
+    pieceras = [l for l in lineas if l["tipo"] == "piecera"]
+    colores_tapiz = [c for c in (color_de_tapiz(l) for l in tapices) if c]
+    unidades, uso_tapiz = [], False
+    for l in lineas:
+        if l["tipo"] != "unidad":
+            continue
+        color = color_en_nombre(l["nombre"])
+        if not color and colores_tapiz and not any(t.get("notas") for t in tapices):
+            color, uso_tapiz = " / ".join(colores_tapiz), True
+        if not color:
+            color, nota = l["notas"], ""
+        else:
+            nota = l["notas"]
+        unidades.append({"nombre": l["nombre"], "unidades": l["unidades"], "color": color, "nota": nota})
+    tap = ([] if uso_tapiz else [f"Tapiz: {c}" for c in colores_tapiz]) + \
+        [f"Piecera: {c}" for c in (color_de_tapiz(l) for l in pieceras) if c]
     muebles = [{"nombre": l["nombre"], "unidades": l["unidades"], "modelo": l["notas"]} for l in lineas if l["tipo"] == "mueble"]
     surtidas = [l for l in lineas if l["surtidas"] > 0]
     faltan = [l for l in lineas if l["falta"] > 0]
