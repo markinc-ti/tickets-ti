@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Inventarios</title>
+<style>
+  :root { --acento: #D8192F; --acento-osc: #A81222; --acento-suave: rgba(216,25,47,.09); --tinta: #16181d; --gris: #5b5d62; --linea: #e3e6ec; --fondo: #f6f4f4; --ok: #1f8a5b; --rojo: #c62828; --ambar: #b26a00; --pagado: #1a56c4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--fondo); color: var(--tinta); font-size: 14px; }
+  header { background: #fff; border-bottom: 3px solid var(--acento); padding: 12px 18px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { font-size: 12px; color: var(--gris); }
+  header .esp { flex: 1; }
+  nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab { border: 1px solid var(--linea); background: #fff; border-radius: 9px; padding: 7px 12px; cursor: pointer; font-weight: 600; color: var(--gris); }
+  .tab.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  main { max-width: 1150px; margin: 0 auto; padding: 16px; }
+  .tarjeta { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 14px; margin: 0 0 10px; color: var(--acento); text-transform: uppercase; letter-spacing: .03em; }
+  h3 { font-size: 12px; margin: 14px 0 6px; color: var(--acento-osc); text-transform: uppercase; letter-spacing: .03em; }
+  button { font-family: inherit; font-size: 13px; border-radius: 9px; padding: 8px 13px; cursor: pointer; border: 1px solid var(--linea); background: #fff; color: var(--tinta); font-weight: 600; }
+  button.pri { background: var(--acento); color: #fff; border-color: var(--acento); }
+  button.mini { padding: 4px 9px; font-size: 12px; }
+  button.peligro { color: var(--rojo); border-color: #f0c4c4; }
+  button:disabled { opacity: .55; cursor: default; }
+  input, select, textarea { font-family: inherit; font-size: 13px; padding: 8px 9px; border: 1px solid #cfd4dc; border-radius: 8px; background: #fff; width: 100%; }
+  label.c { display: block; font-size: 11px; color: var(--gris); text-transform: uppercase; margin: 8px 0 3px; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; }
+  th { font-size: 11px; color: var(--gris); text-transform: uppercase; text-align: left; padding: 6px 5px; border-bottom: 1px solid var(--linea); }
+  td { padding: 6px 5px; border-bottom: 1px solid var(--linea); vertical-align: top; }
+  .fila { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 12px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--linea); background: #fff; border-radius: 20px; padding: 5px 11px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--gris); }
+  .chip.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  .chip b { margin-left: 4px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .kpi { background: #fff; border-radius: 10px; padding: 9px 11px; border-left: 4px solid var(--acento); box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .kpi .t { font-size: 11px; color: var(--gris); }
+  .kpi .v { font-size: 17px; font-weight: 800; margin-top: 2px; }
+  .muted { color: var(--gris); font-size: 12px; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 7px; padding: 2px 7px; margin: 2px 4px 0 0; }
+  .tag.ok { background: #e6f5ec; color: var(--ok); } .tag.warn { background: #fff3e0; color: var(--ambar); } .tag.no { background: #eef0f3; color: var(--gris); } .tag.mal { background: #fdecec; color: var(--rojo); }
+  .err { color: var(--rojo); font-weight: 600; min-height: 16px; font-size: 13px; margin-top: 6px; }
+  .base { border-radius: 10px; padding: 9px 13px; font-weight: 700; margin-bottom: 12px; font-size: 13px; }
+  .base.pruebas { background: #e8f0fe; color: #1a56c4; border: 1px solid #c7d8fb; }
+  .base.real { background: #e6f5ec; color: var(--ok); border: 1px solid #bfe3cd; }
+  .base.bloq { background: #fff3e0; color: var(--ambar); border: 1px solid #f3d6a8; }
+  #scan { font-size: 16px; font-family: ui-monospace, Menlo, monospace; min-height: 46px; }
+  .cajas div.it { padding: 8px 6px; border-bottom: 1px solid var(--linea); cursor: pointer; }
+  .cajas div.it:hover { background: var(--acento-suave); }
+  .flecha { font-size: 26px; text-align: center; color: var(--acento); font-weight: 900; }
+  .par { display: grid; grid-template-columns: 1fr 60px 1fr; gap: 10px; align-items: center; }
+  .caja-art { border: 1px solid var(--linea); border-radius: 10px; padding: 10px 12px; }
+  .caja-art .n { font-weight: 800; }
+  .num { font-size: 20px; font-weight: 900; }
+  .resul { border: 2px solid var(--ok); border-radius: 12px; padding: 12px 14px; background: #f3fbf6; }
+  .resul.prueba { border-color: #1a56c4; background: #f2f6ff; }
+  .resul.mal { border-color: var(--rojo); background: #fff6f6; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #16181d; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 30; font-weight: 600; }
+  @media (max-width: 700px) { .par { grid-template-columns: 1fr; } .flecha { transform: rotate(90deg); } }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>📦 Inventarios</h1><div class="sub" id="subt">Cargando…</div></div>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="esp"></div>
+  <button onclick="location.href='/'">← Menú principal</button>
+</header>
+<main id="main"><div class="tarjeta">Cargando…</div></main>
+
+<script>
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = id => document.getElementById(id);
+const dinero = v => Number(v || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const num = v => Number(v || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
+let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
+if (!SES || !SES.token) location.href = '/';
+const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null };
+
+async function api(ruta, opts = {}) {
+  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 401) { location.href = '/'; throw new Error('Sesión expirada'); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === 'string' ? e.detail : (Array.isArray(e.detail) ? e.detail.map(x => x.msg).join('; ') : 'No se pudo completar.')); }
+  return r.json();
+}
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2800); }
+const esAdmin = () => S.meta && S.meta.permiso === 'admin';
+
+function tabs() {
+  const t = [['pp', '📦 Paquete a piezas'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
+  $('tabs').innerHTML = t.map(([k, n]) => `<div class="tab ${S.tab === k ? 'on' : ''}" onclick="irTab('${k}')">${n}</div>`).join('');
+}
+function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : pintar(); }
+
+async function iniciar() {
+  try { S.meta = await api('/api/inventarios/paquete-piezas/meta'); }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  $('subt').textContent = `Paquete a piezas · ${S.meta.almacen || 'sin almacén'}`;
+  tabs(); pintar(); buscarCajas();
+}
+
+function banner() {
+  const m = S.meta;
+  if (m.base === 'pruebas') return `<div class="base pruebas">🧪 Estás en la BASE DE PRUEBAS de Microsip${m.ruta_pruebas ? ` (${esc(m.ruta_pruebas)})` : ''}: lo que conviertas aquí no toca la base real.</div>`;
+  if (m.real_activo) return `<div class="base real">✅ Base REAL de Microsip · almacén ${esc(m.almacen)}. Lo que conviertas se guarda en Microsip.</div>`;
+  return `<div class="base bloq">🔒 Base real todavía no activada: solo puedes «Probar sin guardar». ${esAdmin() ? 'Actívala en ⚙ Configuración cuando ya esté probado en MARK INC SALDOS.' : ''}</div>`;
+}
+
+function pintar() {
+  if (S.tab !== 'pp') return;
+  const c = S.caja;
+  $('main').innerHTML = banner() + `<div class="tarjeta">
+      <h2>1. Escanea el QR del lote o busca la caja</h2>
+      <textarea id="scan" rows="1" placeholder="Escanea aquí el QR (clave + lote) o escribe para buscar…"></textarea>
+      <div class="muted" style="margin-top:4px;">Sirven los mismos QR de lote que ya usan en Microsip (clave TAB 1 ENTER lote… o clave ENTER 1 ENTER lote…).</div>
+      <div id="lista" class="cajas" style="max-height:320px; overflow:auto; margin-top:8px;"></div>
+    </div>
+    <div id="panel">${c ? panelCaja() : ''}</div><div id="resul">${S.res ? resultado(S.res) : ''}</div>`;
+  const t = $('scan'); let tm = null;
+  t.addEventListener('keydown', e => {
+    if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); const p = t.selectionStart; t.value = t.value.slice(0, p) + (e.key === 'Tab' ? '\t' : '\n') + t.value.slice(t.selectionEnd); t.selectionStart = t.selectionEnd = p + 1; }
+    clearTimeout(tm); tm = setTimeout(() => procesarScan(t.value), 450);
+  });
+  t.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => procesarScan(t.value), 450); });
+  if (!c) t.focus();
+  pintarLista();
+}
+
+async function procesarScan(v) {
+  if (/[\t\n]/.test(v.trim()) || /[\t\n]/.test(v)) {
+    $('scan').value = '';
+    try {
+      const r = await api('/api/inventarios/paquete-piezas/escanear', { method: 'POST', body: JSON.stringify({ texto: v }) });
+      await abrirCaja(r.caja_id, r.es_pieza ? null : r.lote);
+      toast(r.lote ? `Caja ${r.clave} · lote ${r.lote}` : `Caja ${r.clave}`);
+    } catch (e) { toast(e.message); }
+    return;
+  }
+  S.q = v.trim(); pintarLista();
+}
+
+async function buscarCajas() {
+  try { S.cajas = (await api('/api/inventarios/paquete-piezas/cajas')).cajas; } catch (e) { S.cajas = []; if ($('lista')) $('lista').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  pintarLista();
+}
+function pintarLista() {
+  const l = $('lista'); if (!l) return;
+  if (S.cajas === null) { l.innerHTML = '<div class="muted">Cargando cajas con existencia…</div>'; return; }
+  const w = S.q.toUpperCase().split(/\s+/).filter(Boolean);
+  const f = S.cajas.filter(x => w.every(p => `${x.caja} ${x.clave_caja} ${x.pieza} ${x.clave_pieza}`.toUpperCase().includes(p)));
+  if (S.caja && !S.q) { l.innerHTML = ''; return; }
+  l.innerHTML = f.slice(0, 60).map(x => `<div class="it" onclick="abrirCaja(${x.caja_id})"><b>${esc(x.caja)}</b> <span class="muted">${esc(x.clave_caja || '')}</span>
+      <div class="muted">${num(x.existencia)} caja(s) en ${esc(S.meta.almacen)} → ${x.piezas} pzas c/u de ${esc(x.pieza)} (${esc(x.clave_pieza || '')}) · hay ${num(x.existencia_pieza)} pzas</div></div>`).join('')
+    || '<div class="muted">No hay cajas con pieza ligada y existencia en este almacén' + (S.q ? ' que coincidan' : '') + '. Las parejas caja → pieza se ligan en Dashboard → Sugerencia → 📦 Cajas y piezas.</div>';
+}
+
+async function abrirCaja(id, lote) {
+  S.res = null; S.q = '';
+  if ($('panel')) $('panel').innerHTML = '<div class="tarjeta muted">Leyendo la caja en Microsip…</div>';
+  try { S.caja = await api('/api/inventarios/paquete-piezas/caja/' + id); }
+  catch (e) { toast(e.message); S.caja = null; pintar(); return; }
+  S.n = 1; S.lotes = {}; S.lotePieza = '';
+  const ls = S.caja.caja.lotes || [];
+  if (ls.length) {
+    const elegido = lote ? ls.find(x => x.lote.toUpperCase() === String(lote).toUpperCase()) : ls[0];
+    if (lote && !elegido) toast(`El lote ${lote} no tiene existencia de la caja; elige otro.`);
+    if (elegido) S.lotes[elegido.lote] = 1;
+  }
+  pintar();
+}
+
+function panelCaja() {
+  const d = S.caja, c = d.caja, p = d.pieza, n = d.piezas_por_caja;
+  const tot = Object.values(S.lotes).reduce((a, b) => a + (+b || 0), 0);
+  const cajas = c.seguimiento === 'L' ? tot : S.n;
+  return `<div class="tarjeta"><h2>2. Cuántas cajas se abren</h2>
+    <div class="par">
+      <div class="caja-art"><div class="muted">SALE (caja)</div><div class="n">${esc(c.nombre)}</div><div class="muted">${esc(c.clave)} · ${esc(c.unidad)} · hay <b>${num(c.existencia)}</b> en ${esc(S.meta.almacen)}</div>
+        <div class="muted">Costo: ${dinero(c.costo)} por caja</div></div>
+      <div class="flecha">➜</div>
+      <div class="caja-art"><div class="muted">ENTRA (piezas)</div><div class="n">${esc(p.nombre)}</div><div class="muted">${esc(p.clave)} · ${esc(p.unidad)} · hay <b>${num(p.existencia)}</b></div>
+        <div class="muted">${n} piezas por caja · costo ${dinero(d.costo_pieza)} c/u</div></div>
+    </div>
+    ${c.seguimiento === 'L' ? `<h3>Lote de la caja (de dónde salen)</h3>${c.lotes.length ? `<table><tr><th>Lote</th><th>Caducidad</th><th style="text-align:right;">Existencia</th><th style="width:120px;">Cajas a abrir</th></tr>
+        ${c.lotes.map(l => `<tr><td><b>${esc(l.lote)}</b></td><td>${esc(l.caducidad || '—')}</td><td style="text-align:right;">${num(l.existencia)}</td>
+          <td><input type="number" min="0" max="${l.existencia}" value="${S.lotes[l.lote] || 0}" oninput="S.lotes[${esc(JSON.stringify(l.lote))}]=+this.value; resumen()"></td></tr>`).join('')}</table>`
+        : '<div class="err">La caja lleva lote pero ningún lote tiene existencia en este almacén.</div>'}`
+      : `<label class="c">Cajas a abrir</label><input type="number" min="1" max="${c.existencia}" value="${S.n}" style="max-width:160px;" oninput="S.n=+this.value; resumen()">`}
+    ${p.seguimiento === 'L' ? `<h3>Lote de las piezas</h3><input id="lp" placeholder="Vacío = el mismo lote de la caja" value="${esc(S.lotePieza)}" oninput="S.lotePieza=this.value.trim(); resumen()" style="max-width:340px;">
+      <div class="muted">La pieza lleva lote en Microsip. Si no escribes nada, las piezas entran con el mismo lote y caducidad de la caja (si ese lote no existe para la pieza, se da de alta).</div>` : ''}
+    <label class="c">Nota (opcional)</label><input id="nota" maxlength="200" placeholder="Ej. para traspaso a 13 Sur">
+    <div id="resumen" style="margin-top:12px;">${textoResumen(cajas)}</div>
+    <div class="fila" style="margin-top:12px;">
+      <button onclick="convertir(true)">🧪 Probar sin guardar</button>
+      <button class="pri" onclick="convertir(false)" ${S.meta.puede_guardar ? '' : 'disabled title="La base real no está activada"'}>✅ Convertir en Microsip</button>
+      <button onclick="S.caja=null; S.res=null; pintar()">Cancelar</button>
+    </div><div class="err" id="err"></div></div>`;
+}
+function textoResumen(cajas) {
+  const d = S.caja; if (!d) return '';
+  return `<div class="kpis" style="display:grid; grid-template-columns: repeat(auto-fit,minmax(160px,1fr)); gap:8px;">
+    <div class="caja-art"><div class="muted">Salida DESENSAMBLE PARA PIEZA</div><div class="num">${num(cajas)} caja(s)</div></div>
+    <div class="caja-art"><div class="muted">Entrada ENSAMBLE PARA PIEZA</div><div class="num">${num(cajas * d.piezas_por_caja)} pzas</div></div>
+    <div class="caja-art"><div class="muted">Valor que se mueve</div><div class="num">${dinero(cajas * d.caja.costo)}</div></div></div>`;
+}
+function resumen() {
+  const d = S.caja; const cajas = d.caja.seguimiento === 'L' ? Object.values(S.lotes).reduce((a, b) => a + (+b || 0), 0) : S.n;
+  $('resumen').innerHTML = textoResumen(cajas);
+}
+
+async function convertir(probar) {
+  const d = S.caja; const c = d.caja;
+  const lotes = Object.entries(S.lotes).filter(([, v]) => +v > 0).map(([lote, cajas]) => ({ lote, cajas: +cajas }));
+  const cajas = c.seguimiento === 'L' ? lotes.reduce((a, x) => a + x.cajas, 0) : S.n;
+  if (!cajas || cajas < 1) { $('err').textContent = 'Indica cuántas cajas se abren.'; return; }
+  if (!probar && !confirm(`¿Convertir ${cajas} caja(s) de ${c.nombre} en ${cajas * d.piezas_por_caja} piezas en Microsip${S.meta.base === 'pruebas' ? ' (BASE DE PRUEBAS)' : ' (BASE REAL)'}?`)) return;
+  $('err').textContent = '';
+  const btns = [...document.querySelectorAll('#panel button')]; btns.forEach(b => b.disabled = true);
+  try {
+    S.res = await api('/api/inventarios/paquete-piezas/convertir', { method: 'POST', body: JSON.stringify({
+      caja_id: c.articulo_id, cajas, lotes, lote_pieza: S.lotePieza || null, descripcion: ($('nota') || {}).value || '', probar }) });
+    if (S.res.guardado) { toast(`Listo: ${S.res.salida.folio} y ${S.res.entrada.folio}`); S.caja = null; buscarCajas(); }
+    pintar(); $('resul').scrollIntoView({ behavior: 'smooth' });
+  } catch (e) { $('err').textContent = e.message; btns.forEach(b => b.disabled = false); if (!S.meta.puede_guardar) btns[1].disabled = true; }
+}
+
+function resultado(r) {
+  const mal = !!r.error, prueba = !r.guardado && !mal;
+  const e = r.existencias || {};
+  return `<div class="tarjeta"><div class="resul ${mal ? 'mal' : prueba ? 'prueba' : ''}">
+    <h2 style="color:inherit;">${mal ? '⚠ No se guardó' : prueba ? '🧪 Prueba (no se guardó nada)' : '✅ Guardado en Microsip'}${r.base_pruebas ? ' · base de pruebas' : ''}</h2>
+    ${mal ? `<div class="err">${esc(r.error)}</div>` : ''}
+    <table><tr><th></th><th>Folio</th><th>Artículo</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Costo unitario</th><th style="text-align:right;">Total</th><th>Lote</th></tr>
+      <tr><td><span class="tag mal">Salida</span></td><td><b>${esc(r.salida.folio)}</b></td><td>${esc(r.salida.articulo)} <span class="muted">${esc(r.salida.clave)}</span></td>
+        <td style="text-align:right;">${num(r.salida.unidades)}</td><td style="text-align:right;">${dinero(r.salida.costo_unitario)}</td><td style="text-align:right;">${dinero(r.salida.costo_total)}</td>
+        <td>${(r.salida.lotes || []).map(l => `${esc(l.lote)} (${l.cajas})`).join(', ') || '—'}</td></tr>
+      <tr><td><span class="tag ok">Entrada</span></td><td><b>${esc(r.entrada.folio)}</b></td><td>${esc(r.entrada.articulo)} <span class="muted">${esc(r.entrada.clave)}</span></td>
+        <td style="text-align:right;">${num(r.entrada.unidades)}</td><td style="text-align:right;">${dinero(r.entrada.costo_unitario)}</td><td style="text-align:right;">${dinero(r.entrada.costo_total)}</td>
+        <td>${esc(r.entrada.lote || '—')}${r.entrada.lote_nuevo ? ' <span class="tag warn">lote nuevo</span>' : ''}</td></tr></table>
+    <div class="muted" style="margin-top:8px;">Existencia en ${esc(S.meta.almacen)}: caja ${num(e.caja_antes)} → <b>${num(e.caja_despues)}</b> · pieza ${num(e.pieza_antes)} → <b>${num(e.pieza_despues)}</b>
+      ${prueba ? ' (lo que quedaría; se deshizo)' : ''}</div>
+    ${r.guardado ? '<div class="muted" style="margin-top:6px;">Ya puedes hacer el traspaso de las piezas a las sucursales.</div>' : ''}
+  </div></div>`;
+}
+
+async function historial() {
+  $('main').innerHTML = banner() + '<div class="tarjeta">Cargando…</div>';
+  let h; try { h = (await api('/api/inventarios/paquete-piezas/historial')).conversiones; } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Conversiones hechas desde tickets-ti</h2>${h.length ? `<table><tr><th>Cuándo</th><th>Quién</th><th>Base</th><th>Caja</th><th style="text-align:right;">Cajas</th><th>Pieza</th><th style="text-align:right;">Piezas</th><th style="text-align:right;">Valor</th><th>Folios</th></tr>
+    ${h.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
+      <td>${esc(x.caja)}<div class="muted">${(x.lotes.caja || []).map(l => esc(l.lote)).join(', ')}</div></td><td style="text-align:right;">${num(x.cajas)}</td><td>${esc(x.pieza)}</td>
+      <td style="text-align:right;">${num(x.piezas)}</td><td style="text-align:right;">${dinero(x.costo_total)}</td><td>${esc(x.folio_salida)} → ${esc(x.folio_entrada)}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no hay conversiones.</div>'}</div>`;
+}
+
+async function admin() {
+  $('main').innerHTML = '<div class="tarjeta">Cargando…</div>';
+  try { S.adm = await api('/api/inventarios/paquete-piezas/admin'); } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  const a = S.adm, cfg = a.config;
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Almacén y base</h2>
+      <label class="c">Almacén donde se convierte (CEDIS)</label>
+      <select id="alm" style="max-width:380px;">${a.almacenes.map(x => `<option value="${x.almacen_id}" ${x.almacen_id === cfg.almacen_id ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
+      <div class="fila" style="margin-top:8px;"><button class="pri" onclick="guardarCfg({almacen_id:+$('alm').value, almacen_nombre:$('alm').selectedOptions[0].text})">Guardar almacén</button></div>
+      <h3>Base real</h3>
+      <div>${cfg.real_activo ? '<span class="tag ok">Activada: se guarda en la base REAL</span>' : '<span class="tag warn">Desactivada: en la base real solo «Probar sin guardar»</span>'}</div>
+      <div class="muted" style="margin:6px 0;">Primero pruébalo con la base de pruebas (MARK INC SALDOS): en Administración → Microsip → Base de pruebas, marca a quien prueba en «Inventarios». Cuando las salidas DCD y entradas ENC se vean bien en Microsip, activa la base real.</div>
+      <button class="${cfg.real_activo ? 'peligro' : 'pri'}" onclick="if(confirm('${cfg.real_activo ? '¿Desactivar la base real?' : '¿Activar la base REAL? A partir de ahora las conversiones se guardan en Microsip.'}')) guardarCfg({real_activo:${!cfg.real_activo}})">${cfg.real_activo ? 'Desactivar base real' : 'Activar base real'}</button>
+    </div>
+    <div class="tarjeta"><h2>🔑 Quién puede usar Paquete a piezas</h2>
+      <div class="muted">Los administradores siempre pueden. Agrega departamentos o usuarios (por ejemplo, Almacén / CEDIS).</div>
+      <div class="fila" style="margin-top:8px;">
+        <select id="dep" style="max-width:260px;"><option value="">— Departamento —</option>${a.departamentos.map(d => `<option>${esc(d)}</option>`).join('')}</select>
+        <button onclick="if($('dep').value) acceso('depto', $('dep').value)">➕ Dar acceso al departamento</button></div>
+      <div class="fila" style="margin-top:8px;">
+        <select id="usr" style="max-width:320px;"><option value="">— Usuario —</option>${a.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
+        <button onclick="if($('usr').value) acceso('usuario', $('usr').value)">➕ Dar acceso al usuario</button></div>
+      <table style="margin-top:10px;"><tr><th>Tipo</th><th>Quién</th><th>Desde</th><th></th></tr>
+        ${a.accesos.map(x => `<tr><td>${x.tipo === 'depto' ? 'Departamento' : 'Usuario'}</td><td><b>${esc(x.nombre)}</b></td><td class="muted">${esc((x.creado_en || '').slice(0, 10))} ${esc(x.creado_por || '')}</td>
+          <td><button class="mini peligro" onclick="acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, true)">Quitar</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nadie más que los administradores.</td></tr>'}</table>
+    </div>`;
+}
+async function guardarCfg(d) {
+  try { await api('/api/inventarios/paquete-piezas/config', { method: 'PUT', body: JSON.stringify(d) }); toast('Guardado'); S.meta = await api('/api/inventarios/paquete-piezas/meta'); $('subt').textContent = `Paquete a piezas · ${S.meta.almacen || 'sin almacén'}`; admin(); }
+  catch (e) { toast(e.message); }
+}
+async function acceso(tipo, valor, quitar = false) {
+  try { await api('/api/inventarios/paquete-piezas/accesos', { method: 'PUT', body: JSON.stringify({ tipo, valor, quitar }) }); toast(quitar ? 'Acceso quitado' : 'Acceso dado'); admin(); }
+  catch (e) { toast(e.message); }
+}
+iniciar();
+</script>
+</body>
+</html>
