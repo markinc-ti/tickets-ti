@@ -1110,10 +1110,19 @@ def articulos_para_cajas(config):
         cur = con.cursor()
         cur.execute("SELECT ARTICULO_ID, NOMBRE, UNIDAD_VENTA FROM ARTICULOS WHERE COALESCE(ESTATUS, 'A') <> 'B'")
         arts = {a: {"nombre": _t(n) or f"Artículo {a}", "unidad": (_t(u) or "").strip().capitalize(), "clave": ""} for a, n, u in cur.fetchall()}
-        cur.execute("SELECT ARTICULO_ID, CLAVE_ARTICULO FROM CLAVES_ARTICULOS")
-        for a, c in cur.fetchall():
-            if a in arts and not arts[a]["clave"] and c:
-                arts[a]["clave"] = _t(c)
+        # La clave que se muestra es la PRINCIPAL (rol con ES_PPAL = 'S'); se guardan todas para buscar.
+        try:
+            cur.execute("""SELECT c.ARTICULO_ID, c.CLAVE_ARTICULO, CASE WHEN r.ES_PPAL = 'S' THEN 0 ELSE 1 END
+                           FROM CLAVES_ARTICULOS c LEFT JOIN ROLES_CLAVES_ARTICULOS r ON r.ROL_CLAVE_ART_ID = c.ROL_CLAVE_ART_ID
+                           ORDER BY c.ARTICULO_ID, 3, c.CLAVE_ARTICULO_ID""")
+        except Exception:
+            cur.execute("SELECT ARTICULO_ID, CLAVE_ARTICULO, 0 FROM CLAVES_ARTICULOS ORDER BY ARTICULO_ID, CLAVE_ARTICULO_ID")
+        for a, c, _ppal in cur.fetchall():
+            c = _t(c)
+            if a in arts and c:
+                arts[a].setdefault("claves", []).append(c)
+                if not arts[a]["clave"]:
+                    arts[a]["clave"] = c
     finally:
         con.close()
     _ARTS_CP[k] = (time.time(), arts)

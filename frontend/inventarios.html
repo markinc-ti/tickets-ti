@@ -149,8 +149,23 @@ function pintar() {
 }
 
 // QR 1: solo la clave (o el QR combinado de antes); sin ENTER es búsqueda por texto.
+function claveExactaUnica(v) {
+  const q = String(v || '').trim().toUpperCase();
+  if (q.length < 2 || !S.cajas) return null;
+  const m = S.cajas.filter(x => [...(x.claves_caja || [x.clave_caja]), ...(x.claves_pieza || [x.clave_pieza])].some(c => String(c || '').toUpperCase() === q));
+  return m.length === 1 ? q : null;
+}
+
+let TM_EXACTA = null;
 async function procesarScan(v) {
-  if (!/[\t\n]/.test(v)) { S.q = v.trim(); pintarLista(); return; }
+  if (!/[\t\n]/.test(v)) {
+    S.q = v.trim(); pintarLista();
+    // Lector que no manda ENTER: si es una clave exacta (principal o alterna) de una sola caja, se toma sola.
+    clearTimeout(TM_EXACTA);
+    if (claveExactaUnica(v)) TM_EXACTA = setTimeout(() => { const t = $('scan'); if (t && claveExactaUnica(t.value)) procesarScan(t.value + '\n'); }, 700);
+    return;
+  }
+  clearTimeout(TM_EXACTA);
   const partes = v.split(/[\t\r\n]+/).map(x => x.trim()).filter(Boolean);
   $('scan').value = ''; S.q = '';
   if (!partes.length) return;
@@ -197,9 +212,13 @@ function pintarLista() {
   const l = $('lista'); if (!l) return;
   if (S.cajas === null) { l.innerHTML = '<div class="muted">Cargando cajas con existencia…</div>'; return; }
   const w = S.q.toUpperCase().split(/\s+/).filter(Boolean);
-  const f = S.cajas.filter(x => w.every(p => `${x.caja} ${x.clave_caja} ${x.pieza} ${x.clave_pieza}`.toUpperCase().includes(p)));
+  const claves = x => [...(x.claves_caja || [x.clave_caja]), ...(x.claves_pieza || [x.clave_pieza])].filter(Boolean).map(c => String(c).toUpperCase());
+  const q1 = S.q.trim().toUpperCase();
+  const exacta = x => !!q1 && claves(x).includes(q1);
+  const f = S.cajas.filter(x => exacta(x) || w.every(p => `${x.caja} ${claves(x).join(' ')} ${x.pieza}`.toUpperCase().includes(p)))
+    .sort((a, b) => exacta(b) - exacta(a));
   if (S.caja && !S.q) { l.innerHTML = ''; return; }
-  l.innerHTML = f.slice(0, 60).map(x => `<div class="it" onclick="abrirCaja(${x.caja_id})"><b>${esc(x.caja)}</b> <span class="muted">${esc(x.clave_caja || '')}</span>
+  l.innerHTML = f.slice(0, 60).map(x => `<div class="it" onclick="abrirCaja(${x.caja_id})" ${exacta(x) ? 'style="border-color:var(--ok,#2e7d4f); background:#eef8f1;"' : ''}>${exacta(x) ? '<span class="tag ok">✓ clave exacta</span> ' : ''}<b>${esc(x.caja)}</b> <span class="muted">${esc(x.clave_caja || '')}</span>
       <div class="muted">${num(x.existencia)} caja(s) en ${esc(S.meta.almacen)} → ${x.piezas} pzas c/u de ${esc(x.pieza)} (${esc(x.clave_pieza || '')}) · hay ${num(x.existencia_pieza)} pzas</div></div>`).join('')
     || '<div class="muted">No hay cajas con pieza ligada y existencia en este almacén' + (S.q ? ' que coincidan' : '') + '. Las parejas caja → pieza se ligan en Dashboard → Sugerencia → 📦 Cajas y piezas.</div>';
 }

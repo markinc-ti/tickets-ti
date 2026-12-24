@@ -214,13 +214,16 @@ def api_cajas(q: str = "", u: dict = Depends(usar)):
         if exis.get(c, 0) <= 0:
             continue
         ca, pa = arts.get(c) or {}, arts.get(p) or {}
-        texto = _norm(f"{ca.get('nombre')} {ca.get('clave')} {pa.get('nombre')} {pa.get('clave')}")
-        if qq and not all(w in texto for w in qq.split()):
+        cc = ca.get("claves") or ([ca["clave"]] if ca.get("clave") else [])
+        cp = pa.get("claves") or ([pa["clave"]] if pa.get("clave") else [])
+        texto = _norm(f"{ca.get('nombre')} {' '.join(cc)} {pa.get('nombre')} {' '.join(cp)}")
+        exacta = bool(qq) and any(_norm(x) == qq for x in cc + cp)
+        if qq and not exacta and not all(w in texto for w in qq.split()):
             continue
-        out.append({"caja_id": c, "caja": ca.get("nombre"), "clave_caja": ca.get("clave"), "existencia": exis.get(c, 0),
-                    "pieza_id": p, "pieza": pa.get("nombre"), "clave_pieza": pa.get("clave"), "piezas": n,
-                    "existencia_pieza": exis.get(p, 0)})
-    out.sort(key=lambda x: x["caja"] or "")
+        out.append({"caja_id": c, "caja": ca.get("nombre"), "clave_caja": ca.get("clave"), "claves_caja": cc, "existencia": exis.get(c, 0),
+                    "pieza_id": p, "pieza": pa.get("nombre"), "clave_pieza": pa.get("clave"), "claves_pieza": cp, "piezas": n,
+                    "existencia_pieza": exis.get(p, 0), "exacta": exacta})
+    out.sort(key=lambda x: (not x["exacta"], x["caja"] or ""))
     return {"cajas": out[:300], "total": len(out)}
 
 

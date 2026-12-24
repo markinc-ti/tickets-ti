@@ -50,7 +50,12 @@ def _articulo(cur, articulo_id):
     r = cur.fetchone()
     if not r:
         return None
-    cur.execute("SELECT FIRST 1 CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID = ? ORDER BY CLAVE_ARTICULO_ID", (articulo_id,))
+    try:  # la clave PRINCIPAL (rol ES_PPAL = 'S'); si no hay, la primera
+        cur.execute("""SELECT FIRST 1 c.CLAVE_ARTICULO FROM CLAVES_ARTICULOS c
+                       LEFT JOIN ROLES_CLAVES_ARTICULOS r ON r.ROL_CLAVE_ART_ID = c.ROL_CLAVE_ART_ID
+                       WHERE c.ARTICULO_ID = ? ORDER BY CASE WHEN r.ES_PPAL = 'S' THEN 0 ELSE 1 END, c.CLAVE_ARTICULO_ID""", (articulo_id,))
+    except Exception:
+        cur.execute("SELECT FIRST 1 CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID = ? ORDER BY CLAVE_ARTICULO_ID", (articulo_id,))
     c = cur.fetchone()
     seg = _t(r[3]).upper()
     return {"articulo_id": r[0], "nombre": _t(r[1]), "unidad": _t(r[2]), "clave": _t(c[0]) if c else "",
