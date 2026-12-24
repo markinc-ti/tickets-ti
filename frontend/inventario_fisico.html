@@ -219,7 +219,10 @@ function plan() {
 }
 function panelArt() {
   const a = S.art, L = nomLote(), p = plan(), m = S.meta;
-  $('main').innerHTML = banner() + `<div class="tarjeta">
+  const bloq = (a.sin_recibir || []).length > 0;
+  $('main').innerHTML = banner() + (bloq ? `<div class="base bloq" style="background:#fdecec; color:var(--rojo); border-color:#f0c4c4;">🚚 Este producto viene en ${a.sin_recibir.map(x => `<b>${esc(x.folio)}</b> (${num(x.unidades)}, ${esc(x.fecha)})`).join(', ')}, que todavía no se recibe.
+      Recíbelo primero en Microsip (Recepción de mercancía) y luego cuéntalo: si lo cuentas antes, al recibirlo la existencia queda al doble.</div>` : '') +
+    (a.comprometido > 0 ? `<div class="base pruebas">📌 Hay <b>${num(a.comprometido)}</b> comprometidas en pedidos (${a.pedidos.slice(0, 5).map(esc).join(', ')}). El inventario no cambia los pedidos: <b>cuenta también lo que esté apartado</b> para esos pedidos.</div>` : '') + `<div class="tarjeta">
       <div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(a.nombre)}</h2>
         <div class="muted">${esc(a.clave)} · ${a.seguimiento === 'S' ? 'lleva SERIE' : a.seguimiento ? 'lleva LOTE' : 'NO lleva lote'} · ${esc(a.unidad)} · almacén ${esc(a.almacen)} · costo ${dinero(a.costo)}</div></div>
         <button onclick="cerrar()">← Otro producto</button></div>
@@ -248,12 +251,13 @@ function panelArt() {
       ${(S.nohay || S.conteo.length) ? (p.filas.length ? `<table><tr><th>${L === 'serie' ? 'Serie' : 'Lote'}</th><th style="text-align:right;">Hoy</th><th style="text-align:right;">Queda</th><th style="text-align:right;">Movimiento</th></tr>
         ${p.filas.map(f => `<tr><td>${esc(f.lote)} ${f.nuevo ? '<span class="tag no">nuevo</span>' : ''}</td><td style="text-align:right;">${num(f.antes)}</td><td style="text-align:right;"><b>${num(f.despues)}</b></td>
           <td style="text-align:right;" class="${f.delta > 0 ? 'pos' : 'neg'}">${f.delta > 0 ? '+' : ''}${num(f.delta)}</td></tr>`).join('')}</table>
-        <div class="muted" style="margin-top:8px;">Se hace ${p.ent ? `una <b>Inventario físico (entrada)</b> de ${num(p.ent)} ($${num(p.ent * a.costo)})` : ''}${p.ent && p.sal ? ' y ' : ''}${p.sal ? `una <b>Inventario físico (salida)</b> de ${num(p.sal)} ($${num(p.sal * a.costo)})` : ''} en Microsip. Existencia final: <b>${num(p.total)}</b>.</div>`
+        <div class="muted" style="margin-top:8px;">Se hace ${p.ent ? `una <b>Inventario físico (entrada)</b> de ${num(p.ent)} ($${num(p.ent * a.costo)})` : ''}${p.ent && p.sal ? ' y ' : ''}${p.sal ? `una <b>Inventario físico (salida)</b> de ${num(p.sal)} ($${num(p.sal * a.costo)})` : ''} en Microsip. Existencia final: <b>${num(p.total)}</b>.${a.comprometido > p.total ? ` <span class="tag mal">queda menos que lo comprometido (${num(a.comprometido)})</span>` : ''}</div>`
         : '<div class="muted">Ya está así en Microsip: no hay nada que mover.</div>')
         : `<div class="muted">Escanea los ${L === 'serie' ? 'series' : 'lotes'} o marca «No hay ninguno».</div>`}
       <div class="fila" style="margin-top:12px;">
-        <button onclick="aplicar(true)" ${p.filas.length ? '' : 'disabled'}>🧪 Probar sin guardar</button>
-        <button class="pri" onclick="aplicar(false)" ${p.filas.length && m.puede_guardar ? '' : 'disabled'}>💾 Guardar inventario físico</button>
+        <button onclick="aplicar(true)" ${p.filas.length && !bloq ? '' : 'disabled'}>🧪 Probar sin guardar</button>
+        <button class="pri" onclick="aplicar(false)" ${p.filas.length && m.puede_guardar && !bloq ? '' : 'disabled'}>💾 Guardar inventario físico</button>
+        ${bloq ? '<span class="muted">Primero recibe el traspaso.</span>' : ''}
         ${m.puede_guardar ? '' : '<span class="muted">La base real no está activada.</span>'}</div>
       <div id="res">${S.res ? resultado(S.res) : ''}</div>
     </div>`;
@@ -348,11 +352,29 @@ function pintarTransito() {
         <button onclick="resolverTr(${t.id}, true)">🧪 Probar</button>
         <button class="pri" onclick="resolverTr(${t.id}, false)" ${m.puede_guardar ? '' : 'disabled'}>${t.sobrantes.length ? '❌ No llegó → merma y resolver' : '✓ Marcar resuelta'}</button></div>
       <div id="rtr${t.id}"></div></div>`).join('') || '<div class="tarjeta muted">🎉 No hay recepciones con observación pendiente para esta sucursal.</div>'}
+    ${esAdmin() ? `<div class="tarjeta"><div class="fila" style="justify-content:space-between;"><h2 style="margin:0;">Todas las sucursales y almacenes: enviados sin recibir</h2>
+      <button class="mini" onclick="todosSinRecibir()">${S.todos ? '↻ Actualizar' : 'Ver todos'}</button></div><div id="todosSR">${S.todos ? pintarTodos() : '<div class="muted">Solo administradores. Incluye almacenes que no son sucursal del módulo (Reparaciones, Licitaciones, Expo…).</div>'}</div></div>` : ''}
     <div class="tarjeta"><h2>Enviados que no se han recibido</h2>
       ${d.sin_recibir.length ? `<table><tr><th>Traspaso</th><th>Fecha</th><th style="text-align:right;">Días</th><th>De</th><th style="text-align:right;">Artículos</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Valor</th></tr>
         ${d.sin_recibir.map(x => `<tr><td><b>${esc(x.folio)}</b></td><td>${esc(x.fecha)}</td><td style="text-align:right;" class="${x.dias > 7 ? 'neg' : ''}">${x.dias}</td><td>${esc(x.origen)}</td>
           <td style="text-align:right;">${x.articulos}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table>
         <div class="muted" style="margin-top:6px;">Estos se reciben en Microsip (Recepción de mercancía con el escáner). Si algo no llega, al recibir queda la observación y aparece arriba.</div>` : '<div class="muted">Ninguno.</div>'}</div>`;
+}
+async function todosSinRecibir() {
+  $('todosSR').innerHTML = '<div class="muted">Leyendo Microsip…</div>';
+  try { S.todos = await api('/api/inventarios/fisico/transito/todos'); } catch (e) { $('todosSR').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  $('todosSR').innerHTML = pintarTodos();
+}
+function pintarTodos() {
+  const d = S.todos;
+  return `<div class="kpis" style="margin:10px 0;"><div class="kpi"><div class="t">Sin recibir</div><div class="v">${d.traspasos.length}</div></div>
+      <div class="kpi"><div class="t">Con más de 7 días</div><div class="v" style="color:var(--rojo);">${d.viejos}</div></div>
+      <div class="kpi"><div class="t">Valor en tránsito</div><div class="v">${dinero(d.valor)}</div></div></div>
+    <table><tr><th>Traspaso</th><th>Fecha</th><th style="text-align:right;">Días</th><th>De</th><th>A</th><th style="text-align:right;">Artículos</th><th style="text-align:right;">Valor</th></tr>
+    ${d.traspasos.map(x => `<tr><td><b>${esc(x.folio)}</b></td><td>${esc(x.fecha)}</td><td style="text-align:right;" class="${x.dias > 7 ? 'neg' : ''}">${x.dias}</td>
+      <td>${esc(x.origen)}</td><td>${esc(x.destino)}${x.sucursal_modulo ? '' : ' <span class="tag no">no es sucursal del módulo</span>'}</td>
+      <td style="text-align:right;">${x.articulos}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table>
+    <div class="muted" style="margin-top:6px;">Si ya llegó: recíbelo en Microsip. Si nunca salió: cancela el traspaso en Microsip y regresa al almacén de origen. Cada día a las 9:20 se manda aviso a la app de quien cuenta en la sucursal destino cuando un traspaso lleva 3 días o más.</div>`;
 }
 async function resolverTr(id, probar) {
   const t = S.tr.traspasos.find(x => x.id === id);

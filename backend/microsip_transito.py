@@ -280,3 +280,27 @@ def resolver(config, *, traspaso_id, almacen_id, usuario=None, probar=False):
         raise
     finally:
         con.close()
+
+
+def sin_recibir_todos(config):
+    """Todos los traspasos ENVIADOS que no se han recibido (estatus E), de todos los almacenes."""
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        cur.execute("""SELECT t.TRASPASO_IN_ID, t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID,
+                              COUNT(d.DOCTO_IN_DET_ID), COALESCE(SUM(d.UNIDADES), 0), COALESCE(SUM(d.COSTO_TOTAL), 0)
+                       FROM TRASPASOS_IN t LEFT JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+                       WHERE t.ESTATUS = 'E'
+                       GROUP BY t.TRASPASO_IN_ID, t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID""")
+        filas = cur.fetchall()
+        alms = _nombres(cur, "ALMACENES", "ALMACEN_ID", [f[3] for f in filas] + [f[4] for f in filas])
+        hoy = datetime.date.today()
+        out = []
+        for i, f, fe, o, d, n, u, v in filas:
+            fecha = fe if isinstance(fe, datetime.date) else (datetime.date.fromisoformat(str(fe)[:10]) if fe else hoy)
+            out.append({"id": i, "folio": _t(f), "fecha": _iso(fe), "dias": (hoy - fecha).days, "origen_id": o, "origen": alms.get(o, str(o)),
+                        "destino_id": d, "destino": alms.get(d, str(d)), "articulos": int(n or 0), "unidades": _f(u), "valor": round(_f(v), 2)})
+        out.sort(key=lambda x: -x["dias"])
+        return out
+    finally:
+        con.close()

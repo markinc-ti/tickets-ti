@@ -121,6 +121,9 @@ def problemas(config, almacen_id, dias=90):
             if a in arts and (arts[a]["seguimiento"] in ("L", "S") or totales.get(a, (0, 0))[0] < 0):
                 malos[a] = dict(por.get(a, vacio))
         ventas = _ventas(cur, almacen_id, dias)
+        pend_tr = {}
+        for x in sin_recibir(cur, almacen_id):
+            pend_tr.setdefault(x["articulo_id"], []).append(x["folio"])
         out = []
         for a, p in malos.items():
             art = arts.get(a)
@@ -138,14 +141,42 @@ def problemas(config, almacen_id, dias=90):
                 motivos.append(f"{sin_asignar:g} sin ningún {'serie' if art['seguimiento'] == 'S' else 'lote'} asignado")
             if ex < 0:
                 motivos.append(f"existencia {ex:g}" + ("" if art["seguimiento"] in ("L", "S") else " (no lleva lote)"))
+            if a in pend_tr:
+                motivos.append("🚚 traspaso sin recibir: " + ", ".join(pend_tr[a][:3]))
             out.append({**{k: art[k] for k in ("articulo_id", "nombre", "unidad", "seguimiento", "clave", "claves")},
                         "existencia": ex, "sin_lote": p["sin_lote"], "negativo": p["negativo"], "lotes_negativos": p["lotes_negativos"],
-                        "buenos": p["buenos"], "sin_asignar": sin_asignar, "ventas": ventas.get(a, 0.0),
+                        "buenos": p["buenos"], "sin_asignar": sin_asignar, "ventas": ventas.get(a, 0.0), "traspasos_sin_recibir": pend_tr.get(a, []),
                         "valor_problema": round((abs(p["sin_lote"]) + abs(p["negativo"]) + abs(sin_asignar)) * costo, 2), "motivos": motivos})
         out.sort(key=lambda x: (-x["ventas"], -(abs(x["sin_lote"]) + abs(x["negativo"]) + abs(x["sin_asignar"])), x["nombre"]))
         return out
     finally:
         con.close()
+
+
+def sin_recibir(cur, almacen_id, articulo_id=None):
+    """Traspasos ENVIADOS a ese almacén que todavía no se reciben (estatus E): [{folio, fecha, articulo_id, unidades}].
+    Mientras no se reciban, la mercancía está en tránsito: si se cuenta antes, al recibirla queda al doble."""
+    sql = """SELECT t.FOLIO, t.FECHA, d.ARTICULO_ID, SUM(d.UNIDADES) FROM TRASPASOS_IN t
+             JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+             WHERE t.ESTATUS = 'E' AND t.ALMACEN_DESTINO_ID = ?""" + (" AND d.ARTICULO_ID = ?" if articulo_id else "") + \
+          " GROUP BY t.FOLIO, t.FECHA, d.ARTICULO_ID"
+    try:
+        cur.execute(sql, (almacen_id, articulo_id) if articulo_id else (almacen_id,))
+        return [{"folio": _t(f), "fecha": _iso(fe), "articulo_id": a, "unidades": _f(u)} for f, fe, a, u in cur.fetchall()]
+    except Exception:
+        return []
+
+
+def comprometido(cur, almacen_id, articulo_id):
+    """Unidades comprometidas en pedidos de venta pendientes de ese almacén: (total, [folios])."""
+    try:
+        cur.execute("""SELECT p.FOLIO, SUM(d.UNIDADES_COMPROM) FROM DOCTOS_VE_DET d JOIN DOCTOS_VE p ON p.DOCTO_VE_ID = d.DOCTO_VE_ID
+                       WHERE p.TIPO_DOCTO = 'P' AND COALESCE(p.ESTATUS, 'P') NOT IN ('S', 'C') AND p.ALMACEN_ID = ?
+                         AND d.ARTICULO_ID = ? AND d.UNIDADES_COMPROM > 0 GROUP BY p.FOLIO""", (almacen_id, articulo_id))
+        filas = cur.fetchall()
+    except Exception:
+        return 0.0, []
+    return sum(_f(u) for _f_, u in filas), [_t(f) for f, _u in filas]
 
 
 def _costo(cur, articulo_id, almacen_id, costo_capas=0.0):
@@ -183,6 +214,9 @@ def detalle(config, almacen_id, articulo_id, dias=90):
             if art["seguimiento"] in ("L", "S") else []
         return {**art, "existencia": exis, "costo": round(costo, 4), "lotes": ls,
                 "sin_asignar": round(exis - sum(x["existencia"] for x in ls), 6) if art["seguimiento"] in ("L", "S") else 0.0,
+                "sin_recibir": sin_recibir(cur, almacen_id, articulo_id),
+                "comprometido": comprometido(cur, almacen_id, articulo_id)[0],
+                "pedidos": comprometido(cur, almacen_id, articulo_id)[1],
                 "ventas": _ventas(cur, almacen_id, dias).get(articulo_id, 0.0)}
     finally:
         con.close()
@@ -275,7 +309,29 @@ def _aplicar_sin_lote(esq, con, cur, config, art, almacen_id, sucursal_id, conte
     return resultado
 
 
-def aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, sin_existencia=False,
+def aplicar(config, **kw):
+    """Inventario físico de un producto (ver _aplicar) + aviso si queda menos que lo comprometido en pedidos."""
+    r = _aplicar(config, **kw)
+    try:
+        con = _con(config)
+        try:
+            comp, pedidos = comprometido(con.cursor(), kw["almacen_id"], kw["articulo_id"])
+        finally:
+            con.close()
+    except Exception:
+        comp, pedidos = 0.0, []
+    if comp > 0:
+        r["comprometido"] = comp
+        queda = r.get("existencia_despues")
+        if queda is None:
+            queda = sum(m["despues"] for m in r.get("movimientos") or []) if not r.get("sin_cambios") else r.get("existencia_antes")
+        if queda is not None and queda < comp:
+            r.setdefault("avisos", []).append(f"Hay {comp:g} comprometidas en pedidos ({', '.join(pedidos[:4])}) y queda {queda:g}: "
+                                              "esos pedidos no se podrán surtir completos. ¿Contaste también lo apartado?")
+    return r
+
+
+def _aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, sin_existencia=False,
             usuario=None, descripcion="", probar=False):
     """conteo = [{"lote": "...", "cantidad": n, "caducidad": "AAAA-MM-DD"|None}] → deja el producto así en ese almacén."""
     con = esc._conectar(config)
@@ -285,6 +341,11 @@ def aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, s
         art = _articulos(cur, [articulo_id]).get(articulo_id)
         if not art:
             raise esc.ErrorMicrosip("Artículo", "No encontré el artículo en Microsip")
+        pend = sin_recibir(cur, almacen_id, articulo_id)
+        if pend:
+            raise esc.ErrorMicrosip("Traspaso sin recibir", "Este producto viene en " + ", ".join(x["folio"] for x in pend) +
+                                    ", que todavía no se recibe. Recíbelo primero en Microsip (Recepción de mercancía) y luego cuenta; "
+                                    "si cuentas antes, al recibirlo la existencia queda al doble.")
         tipo = art["seguimiento"]
         if tipo not in ("L", "S"):
             return _aplicar_sin_lote(esq, con, cur, config, art, almacen_id, sucursal_id, conteo, sin_existencia, descripcion, probar)

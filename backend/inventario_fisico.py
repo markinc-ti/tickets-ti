@@ -20,6 +20,7 @@ import db
 import microsip
 import microsip_inv_fisico as mif
 import microsip_transito as mt
+import push_notifications
 import paquete_piezas as pp
 
 router = APIRouter()
@@ -71,6 +72,13 @@ def _asegurar():
                 folio_entrada TEXT, folio_salida TEXT,
                 costo_entrada NUMERIC, costo_salida NUMERIC,
                 detalle TEXT                     -- JSON: movimientos por lote
+            );
+            CREATE TABLE IF NOT EXISTS if_avisos (
+                empresa_id INTEGER NOT NULL,
+                folio TEXT NOT NULL,
+                ultimo TIMESTAMP DEFAULT NOW(),
+                veces INTEGER NOT NULL DEFAULT 1,
+                PRIMARY KEY (empresa_id, folio)
             );
             CREATE TABLE IF NOT EXISTS if_mermas (
                 id SERIAL PRIMARY KEY,
@@ -298,6 +306,99 @@ def api_transito(recargar: bool = False, u: dict = Depends(usar)):
         _CACHE[llave] = hit = (time.time(), datos)
     d = hit[1]
     return {**d, "valor": round(sum(t["valor"] for t in d["traspasos"]), 2), "actualizado": time.strftime("%H:%M", time.localtime(hit[0]))}
+
+
+@router.get("/api/inventarios/fisico/transito/todos")
+def api_transito_todos(u: dict = Depends(admin)):
+    """Administrador: todos los traspasos enviados que no se han recibido, de todas las sucursales y almacenes."""
+    cfg = pp._microsip(u)
+    try:
+        lista = mt.sin_recibir_todos(cfg)
+    except Exception as e:
+        raise pp._err(e)
+    puntos = {p["almacen_id"]: p["nombre"] for p in pp._puntos(u["empresa_id"]) if p["activo"]}
+    for x in lista:
+        x["sucursal_modulo"] = puntos.get(x["destino_id"])
+    return {"traspasos": lista, "valor": round(sum(x["valor"] for x in lista), 2),
+            "viejos": len([x for x in lista if x["dias"] > 7])}
+
+
+# ---------------------------------------------------------------- aviso automático de traspasos sin recibir
+
+DIAS_AVISO = 3
+
+
+def _destinatarios(eid, punto_id):
+    """Usuarios con acceso a Inventarios físicos en esa sucursal (por usuario o por departamento) que tienen la app."""
+    filas = _q("SELECT tipo, valor, puntos, activo FROM if_accesos WHERE empresa_id = %s", (eid,), todos=True) or []
+    principal = (pp._puntos(eid) or [{}])[0].get("id")
+    ids, deptos = set(), set()
+    for f in filas:
+        if f.get("activo") is False:
+            continue
+        if punto_id not in (pp._lista_puntos(f.get("puntos")) or [principal]):
+            continue
+        if f["tipo"] == "usuario":
+            ids.add(str(f["valor"]))
+        else:
+            deptos.add(pp._norm(f["valor"]))
+    usuarios = _q("""SELECT id, departamento, fcm_token FROM users WHERE empresa_id = %s AND activo AND fcm_token IS NOT NULL""", (eid,), todos=True) or []
+    return [x for x in usuarios if str(x["id"]) in ids or pp._norm(x.get("departamento")) in deptos]
+
+
+def revisar_sin_recibir():
+    """Diario: a quien cuenta en la sucursal destino, push por cada traspaso que lleva 3+ días sin recibir (cada 3 días)."""
+    try:
+        _asegurar()
+        empresas = [r["empresa_id"] for r in (_q("SELECT DISTINCT empresa_id FROM pp_puntos WHERE activo", todos=True) or [])]
+    except Exception as e:
+        print(f"[inv-fisico] avisos: {e}")
+        return
+    for eid in empresas:
+        try:
+            if not _cfg(eid)["modulo_activo"]:
+                continue
+            cfg = pp._config(eid)
+            if not cfg:
+                continue
+            puntos = {p["almacen_id"]: p for p in pp._puntos(eid, cfg) if p["activo"]}
+            for t in mt.sin_recibir_todos(cfg):
+                pt = puntos.get(t["destino_id"])
+                if not pt or t["dias"] < DIAS_AVISO:
+                    continue
+                ya = _q("SELECT ultimo FROM if_avisos WHERE empresa_id = %s AND folio = %s AND ultimo > NOW() - INTERVAL '3 days'",
+                        (eid, t["folio"]), uno=True)
+                if ya:
+                    continue
+                titulo = f"🚚 Traspaso sin recibir: {t['folio']}"
+                texto = (f"El traspaso {t['folio']} de {t['origen']} a {pt['nombre']} lleva {t['dias']} días sin recibirse "
+                         f"({t['articulos']} artículos, {t['unidades']:g} unidades). Recíbelo en Microsip (Recepción de mercancía); "
+                         "si algo no llegó, al recibir queda la observación.")
+                enviados = 0
+                for d in _destinatarios(eid, pt["id"]):
+                    try:
+                        if push_notifications.enviar(d.get("fcm_token"), titulo, texto, {"tipo": "traspaso_sin_recibir", "folio": t["folio"]}) is True:
+                            enviados += 1
+                    except Exception:
+                        pass
+                _q("""INSERT INTO if_avisos (empresa_id, folio, ultimo) VALUES (%s, %s, NOW())
+                      ON CONFLICT (empresa_id, folio) DO UPDATE SET ultimo = NOW(), veces = if_avisos.veces + 1""", (eid, t["folio"]), commit=True)
+                print(f"[inv-fisico] aviso {t['folio']} ({t['dias']} días) → {enviados} push")
+        except Exception as e:
+            print(f"[inv-fisico] avisos empresa {eid}: {e}")
+
+
+@router.on_event("startup")
+def _programar_avisos():
+    try:
+        from apscheduler.schedulers.background import BackgroundScheduler
+        import datetime as _dt
+    except Exception:
+        return
+    sched = BackgroundScheduler(timezone=str(db.ZONA_MX))
+    sched.add_job(revisar_sin_recibir, "cron", hour=9, minute=20, id="if_sin_recibir")
+    sched.add_job(revisar_sin_recibir, "date", run_date=db.ahora() + _dt.timedelta(minutes=6), id="if_sin_recibir_arranque")
+    sched.start()
 
 
 class ResolverIn(BaseModel):
