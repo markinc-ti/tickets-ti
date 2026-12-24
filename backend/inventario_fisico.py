@@ -219,8 +219,9 @@ def api_articulo(articulo_id: int, u: dict = Depends(usar)):
 @router.get("/api/inventarios/fisico/lote")
 def api_lote(articulo_id: int, lote: str, u: dict = Depends(usar)):
     cfg = pp._microsip(u)
+    pt = _punto(u)
     try:
-        return mif.buscar_lote(cfg, articulo_id, lote)
+        return mif.buscar_lote(cfg, articulo_id, lote, pt["almacen_id"])
     except Exception as e:
         raise pp._err(e)
 

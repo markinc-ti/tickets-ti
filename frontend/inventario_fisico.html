@@ -278,7 +278,16 @@ async function leerLote(v) {
   const fila = { lote, cantidad: a.seguimiento === 'S' ? 1 : cant, caducidad: act ? act.caducidad : (($('cadLote') || {}).value || null), nuevo: !act };
   S.conteo.push(fila); panelArt();
   if (!act) {   // ¿existe en otro almacén? trae su caducidad
-    try { const r = await api(`/api/inventarios/fisico/lote?articulo_id=${a.articulo_id}&lote=${encodeURIComponent(lote)}`); if (r.existe) { fila.nuevo = false; if (r.caducidad) fila.caducidad = r.caducidad; panelArt(); } } catch (e) {}
+    try {
+      const r = await api(`/api/inventarios/fisico/lote?articulo_id=${a.articulo_id}&lote=${encodeURIComponent(lote)}`);
+      if ((r.serie_en_otro || []).length) {   // una serie no puede estar en dos almacenes
+        S.conteo = S.conteo.filter(c => c !== fila); panelArt();
+        $('res').innerHTML = `<div class="resul mal" style="margin-top:12px;"><b>⚠ La serie ${esc(lote)} ya está en ${r.serie_en_otro.map(o => esc(o.almacen)).join(', ')}.</b>
+          <div>Una serie no puede estar en dos almacenes. Haz el traspaso desde ese almacén (o su inventario físico) y luego vuelve a contarla aquí.</div></div>`;
+        return;
+      }
+      if (r.existe) { fila.nuevo = false; if (r.caducidad) fila.caducidad = r.caducidad; panelArt(); }
+    } catch (e) {}
   }
 }
 async function aplicar(probar) {

@@ -175,15 +175,27 @@ def detalle(config, almacen_id, articulo_id, dias=90):
         con.close()
 
 
-def buscar_lote(config, articulo_id, lote):
-    """Si ese lote/serie ya existe para el artículo (en cualquier almacén): su caducidad."""
+def _serie_en_otros(cur, articulo_id, serie, almacen_id):
+    """Almacenes (distintos a este) donde esa serie tiene existencia: [{almacen_id, almacen, existencia}]."""
+    cur.execute("""SELECT e.ALMACEN_ID, a.NOMBRE, e.EXISTENCIA FROM ARTICULOS_DISCRETOS d
+                   JOIN EXIS_DISCRETOS e ON e.ART_DISCRETO_ID = d.ART_DISCRETO_ID
+                   LEFT JOIN ALMACENES a ON a.ALMACEN_ID = e.ALMACEN_ID
+                   WHERE d.ARTICULO_ID = ? AND d.TIPO = 'S' AND UPPER(TRIM(d.CLAVE)) = ? AND e.ALMACEN_ID <> ? AND e.EXISTENCIA > 0""",
+                (articulo_id, _t(serie).upper(), almacen_id))
+    return [{"almacen_id": a, "almacen": _t(n) or str(a), "existencia": _f(e)} for a, n, e in cur.fetchall()]
+
+
+def buscar_lote(config, articulo_id, lote, almacen_id=None):
+    """Si ese lote/serie ya existe para el artículo (en cualquier almacén): su caducidad.
+    Si es serie y ya tiene existencia en otro almacén: dónde está (no se puede meter dos veces)."""
     con = _con(config)
     try:
         cur = con.cursor()
         cur.execute("SELECT FIRST 1 ART_DISCRETO_ID, FECHA, TIPO FROM ARTICULOS_DISCRETOS WHERE ARTICULO_ID = ? AND UPPER(TRIM(CLAVE)) = ?",
                     (articulo_id, _t(lote).upper()))
         r = cur.fetchone()
-        return {"existe": bool(r), "caducidad": _iso(r[1]) if r else None}
+        otros = _serie_en_otros(cur, articulo_id, lote, almacen_id) if r and _t(r[2]) == "S" and almacen_id else []
+        return {"existe": bool(r), "caducidad": _iso(r[1]) if r else None, "serie_en_otro": otros}
     finally:
         con.close()
 
@@ -235,6 +247,16 @@ def aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, s
             if not objetivo:
                 raise esc.ErrorMicrosip("Conteo", "No contaste nada: escanea los lotes o marca «No hay»")
         actuales = _discretos(cur, articulo_id, almacen_id)
+        if tipo == "S":   # una serie es una sola pieza: si ya está en otro almacén no se puede meter aquí
+            ya_aqui = {x["lote"].upper() for x in actuales if x["existencia"] > 0}
+            dup = []
+            for k, cant in objetivo.items():
+                if cant > 0 and k not in ya_aqui:
+                    for o in _serie_en_otros(cur, articulo_id, k, almacen_id):
+                        dup.append(f"{cads.get(k + '#', k)} está en {o['almacen']}")
+            if dup:
+                raise esc.ErrorMicrosip("Serie duplicada", "; ".join(dup) + ". Una serie no puede estar en dos almacenes: haz el traspaso "
+                                        "desde ese almacén (o su inventario físico) y luego vuelve a contar aquí.")
         exis_antes, costo = mpp.existencia(cur, articulo_id, almacen_id)
         if costo <= 0:
             costo = mpp._costo_ultimo(cur, articulo_id, almacen_id)
