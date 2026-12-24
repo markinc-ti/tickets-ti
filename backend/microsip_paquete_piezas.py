@@ -158,7 +158,29 @@ def _plantilla(esq, concepto_id, almacen_id):
     return hdr, det
 
 
-def _folio(esq, concepto_id, plantilla):
+def listar_almacenes(config):
+    """ALMACENES con el acento bien leído (ISO8859_1)."""
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        cur.execute("SELECT ALMACEN_ID, NOMBRE FROM ALMACENES ORDER BY NOMBRE")
+        return [{"almacen_id": a, "nombre": _t(n) or "Sin nombre"} for a, n in cur.fetchall()]
+    finally:
+        con.close()
+
+
+def listar_sucursales(config):
+    """Sucursales de Microsip (para la serie de folios de cada sucursal)."""
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        cur.execute("SELECT SUCURSAL_ID, NOMBRE FROM SUCURSALES ORDER BY NOMBRE")
+        return [{"sucursal_id": a, "nombre": _t(n)} for a, n in cur.fetchall()]
+    finally:
+        con.close()
+
+
+def _folio(esq, concepto_id, plantilla, sucursal_fija=False):
     """Siguiente folio del concepto en la sucursal (FOLIOS_CONCEPTOS); si no hay, sigue al último folio."""
     largo = len(_t(plantilla.get("FOLIO"))) or 9
     suc = plantilla.get("SUCURSAL_ID")
@@ -168,7 +190,11 @@ def _folio(esq, concepto_id, plantilla):
         esq.cur.execute("SELECT * FROM FOLIOS_CONCEPTOS WHERE SISTEMA = 'IN' AND CONCEPTO_ID = ?", (concepto_id,))
         nombres = [d[0].strip() for d in esq.cur.description]
         filas = [dict(zip(nombres, r)) for r in esq.cur.fetchall()]
-        fila = next((f for f in filas if f.get("SUCURSAL_ID") == suc), None) or (filas[0] if len(filas) == 1 else None)
+        fila = next((f for f in filas if f.get("SUCURSAL_ID") == suc), None)
+        if not fila and sucursal_fija and filas:
+            raise esc.ErrorMicrosip("Folio", "Esa sucursal no tiene serie de folios para este concepto en Microsip "
+                                             "(Inventarios → Conceptos → folios por sucursal)")
+        fila = fila or (filas[0] if len(filas) == 1 else None)
     if fila:
         serie = _t(fila.get("SERIE"))
         serie = "" if serie == "@" else serie
@@ -235,7 +261,7 @@ def _exis_lote(cur, disc_id, almacen_id):
 
 
 def convertir(config, *, almacen_id, caja_id, pieza_id, piezas_por_caja, cajas, lotes_caja=None, lote_pieza=None,
-              descripcion="", usuario=None, probar=False):
+              descripcion="", usuario=None, probar=False, sucursal_id=None):
     """Saca `cajas` cajas (de los lotes indicados) y mete cajas × piezas_por_caja piezas.
     lotes_caja = [{"lote": "...", "cajas": n}] (obligatorio si la caja lleva lote).
     lote_pieza = lote para las piezas (si la pieza lleva lote); por defecto el mismo de la caja."""
@@ -298,8 +324,10 @@ def convertir(config, *, almacen_id, caja_id, pieza_id, piezas_por_caja, cajas, 
         c_ent = _concepto(cur, CONCEPTO_ENTRADA, "E")
         pl_s, pld_s = _plantilla(esq, c_sal, almacen_id)
         pl_e, pld_e = _plantilla(esq, c_ent, almacen_id)
+        if sucursal_id:   # la sucursal de Microsip de esta sucursal del módulo (su serie de folios)
+            pl_s, pl_e = dict(pl_s, SUCURSAL_ID=sucursal_id), dict(pl_e, SUCURSAL_ID=sucursal_id)
         texto = _t(descripcion) or "Paquete a piezas"
-        folio_s = _folio(esq, c_sal, pl_s)
+        folio_s = _folio(esq, c_sal, pl_s, bool(sucursal_id))
         sal_id, sal_det = _documento(esq, c_sal, "S", almacen_id, folio_s, f"{texto} (tickets-ti)", pl_s, pld_s,
                                      {"ARTICULO_ID": caja_id, "CLAVE_ARTICULO": caja["clave"], "UNIDADES": cajas,
                                       "COSTO_UNITARIO": round(costo, 4), "COSTO_TOTAL": costo_total}, desglose_caja)
@@ -312,7 +340,7 @@ def convertir(config, *, almacen_id, caja_id, pieza_id, piezas_por_caja, cajas, 
         costo_pieza = round(costo_total / total_piezas, 6)
 
         # Entrada (piezas)
-        folio_e = _folio(esq, c_ent, pl_e)
+        folio_e = _folio(esq, c_ent, pl_e, bool(sucursal_id))
         ent_id, _ = _documento(esq, c_ent, "E", almacen_id, folio_e, f"{texto} · sale de {folio_s} (tickets-ti)", pl_e, pld_e,
                                {"ARTICULO_ID": pieza_id, "CLAVE_ARTICULO": pieza["clave"], "UNIDADES": total_piezas,
                                 "COSTO_UNITARIO": costo_pieza, "COSTO_TOTAL": costo_total}, desglose_pieza)

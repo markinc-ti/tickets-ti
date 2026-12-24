@@ -78,11 +78,11 @@ const dinero = v => Number(v || 0).toLocaleString('es-MX', { style: 'currency', 
 const num = v => Number(v || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
 let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
 if (!SES || !SES.token) location.href = '/';
-let RAP = false; try { RAP = localStorage.getItem('pp_rapido') === '1'; } catch (e) {}
-const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null, rapido: RAP, ultimas: [] };
+let RAP = false, PUNTO = null; try { RAP = localStorage.getItem('pp_rapido') === '1'; PUNTO = +localStorage.getItem('pp_punto') || null; } catch (e) {}
+const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null, rapido: RAP, ultimas: [], punto: PUNTO };
 
 async function api(ruta, opts = {}) {
-  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(S.punto ? { 'X-PP-Punto': String(S.punto) } : {}), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
   if (r.status === 401) { location.href = '/'; throw new Error('Sesión expirada'); }
   if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === 'string' ? e.detail : (Array.isArray(e.detail) ? e.detail.map(x => x.msg).join('; ') : 'No se pudo completar.')); }
   return r.json();
@@ -96,17 +96,39 @@ function tabs() {
 }
 function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : pintar(); }
 
-async function iniciar() {
+async function cargarMeta() {
   try { S.meta = await api('/api/inventarios/paquete-piezas/meta'); }
-  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
-  $('subt').textContent = `Paquete a piezas · ${S.meta.almacen || 'sin almacén'}`;
+  catch (e) {
+    if (S.punto && /sucursal/i.test(e.message)) { S.punto = null; try { localStorage.removeItem('pp_punto'); } catch (x) {} return cargarMeta(); }
+    throw e;
+  }
+  S.punto = S.meta.punto_id || null;
+  const ps = S.meta.puntos || [];
+  $('subt').innerHTML = ps.length > 1
+    ? `Paquete a piezas · <select id="selPunto" onchange="cambiarPunto(+this.value)" style="width:auto; padding:4px 8px; font-size:13px; display:inline-block;">${ps.map(p => `<option value="${p.id}" ${p.id === S.punto ? 'selected' : ''}>${esc(p.nombre)} · ${esc(p.almacen)}</option>`).join('')}</select>`
+    : `Paquete a piezas · ${esc(S.meta.punto || 'sin sucursal')}${S.meta.almacen ? ' · ' + esc(S.meta.almacen) : ''}`;
+}
+async function cambiarPunto(id) {
+  S.punto = id; try { localStorage.setItem('pp_punto', String(id)); } catch (e) {}
+  S.caja = null; S.res = null; S.cajas = null; S.ultimas = [];
+  try { await cargarMeta(); } catch (e) { toast(e.message); }
+  irTab(S.tab); buscarCajas();
+}
+async function iniciar() {
+  try { await cargarMeta(); }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; $('subt').textContent = 'Paquete a piezas'; return; }
   tabs(); pintar(); buscarCajas();
 }
 
 function banner() {
   const m = S.meta;
+  const off = m.modulo_activo === false ? '<div class="base bloq">⏸ Paquete a piezas está DESACTIVADO: solo los administradores lo ven. Actívalo en ⚙ Configuración.</div>' : '';
+  return off + banner0();
+}
+function banner0() {
+  const m = S.meta;
   if (m.base === 'pruebas') return `<div class="base pruebas">🧪 Estás en la BASE DE PRUEBAS de Microsip${m.ruta_pruebas ? ` (${esc(m.ruta_pruebas)})` : ''}: lo que conviertas aquí no toca la base real.</div>`;
-  if (m.real_activo) return `<div class="base real">✅ Base REAL de Microsip · almacén ${esc(m.almacen)}. Lo que conviertas se guarda en Microsip.</div>`;
+  if (m.real_activo) return `<div class="base real">✅ Base REAL de Microsip · ${esc(m.punto)} (almacén ${esc(m.almacen)}). Lo que conviertas se guarda en Microsip.</div>`;
   return `<div class="base bloq">🔒 Base real todavía no activada: solo puedes «Probar sin guardar». ${esAdmin() ? 'Actívala en ⚙ Configuración cuando ya esté probado en MARK INC SALDOS.' : ''}</div>`;
 }
 
@@ -316,8 +338,8 @@ function resultado(r) {
 async function historial() {
   $('main').innerHTML = banner() + '<div class="tarjeta">Cargando…</div>';
   let h; try { h = (await api('/api/inventarios/paquete-piezas/historial')).conversiones; } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
-  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Conversiones hechas desde tickets-ti</h2>${h.length ? `<table><tr><th>Cuándo</th><th>Quién</th><th>Base</th><th>Caja</th><th style="text-align:right;">Cajas</th><th>Pieza</th><th style="text-align:right;">Piezas</th><th style="text-align:right;">Valor</th><th>Folios</th></tr>
-    ${h.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Conversiones hechas desde tickets-ti</h2>${h.length ? `<table><tr><th>Cuándo</th><th>Sucursal</th><th>Quién</th><th>Base</th><th>Caja</th><th style="text-align:right;">Cajas</th><th>Pieza</th><th style="text-align:right;">Piezas</th><th style="text-align:right;">Valor</th><th>Folios</th></tr>
+    ${h.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.punto || 'CEDIS')}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
       <td>${esc(x.caja)}<div class="muted">${(x.lotes.caja || []).map(l => esc(l.lote)).join(', ')}</div></td><td style="text-align:right;">${num(x.cajas)}</td><td>${esc(x.pieza)}</td>
       <td style="text-align:right;">${num(x.piezas)}</td><td style="text-align:right;">${dinero(x.costo_total)}</td><td>${esc(x.folio_salida)} → ${esc(x.folio_entrada)}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no hay conversiones.</div>'}</div>`;
 }
@@ -325,35 +347,72 @@ async function historial() {
 async function admin() {
   $('main').innerHTML = '<div class="tarjeta">Cargando…</div>';
   try { S.adm = await api('/api/inventarios/paquete-piezas/admin'); } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
-  const a = S.adm, cfg = a.config;
-  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Almacén y base</h2>
-      <label class="c">Almacén donde se convierte (CEDIS)</label>
-      <select id="alm" style="max-width:380px;">${a.almacenes.map(x => `<option value="${x.almacen_id}" ${x.almacen_id === cfg.almacen_id ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('')}</select>
-      <div class="fila" style="margin-top:8px;"><button class="pri" onclick="guardarCfg({almacen_id:+$('alm').value, almacen_nombre:$('alm').selectedOptions[0].text})">Guardar almacén</button></div>
+  const a = S.adm, cfg = a.config, P = a.puntos || [];
+  const nomP = id => (P.find(p => p.id === id) || {}).nombre || ('#' + id);
+  const optAlm = sel => a.almacenes.map(x => `<option value="${x.almacen_id}" ${x.almacen_id === sel ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('');
+  const optSuc = sel => `<option value="">— la del último DCD/ENC del almacén —</option>` + (a.sucursales || []).map(x => `<option value="${x.sucursal_id}" ${x.sucursal_id === sel ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('');
+  const chkP = (pref, marcados) => P.map(p => `<label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; text-transform:none; font-size:12px; font-weight:600;">
+      <input type="checkbox" class="${pref}" value="${p.id}" style="width:auto;" ${marcados.includes(p.id) ? 'checked' : ''} ${p.activo ? '' : 'disabled'}> ${esc(p.nombre)}</label>`).join('');
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Módulo y base</h2>
+      <div class="fila" style="align-items:center; gap:10px;">
+        <div>${cfg.modulo_activo ? '<span class="tag ok">Módulo ACTIVO: lo usan las personas con acceso</span>' : '<span class="tag warn">Módulo DESACTIVADO: solo los administradores lo ven</span>'}</div>
+        <button class="${cfg.modulo_activo ? 'peligro' : 'pri'}" onclick="if(confirm('${cfg.modulo_activo ? '¿Desactivar Paquete a piezas para todos (menos los administradores)?' : '¿Activar Paquete a piezas para las personas con acceso?'}')) guardarCfg({modulo_activo:${!cfg.modulo_activo}})">${cfg.modulo_activo ? '⏸ Desactivar módulo' : '▶ Activar módulo'}</button>
+      </div>
       <h3>Base real</h3>
       <div>${cfg.real_activo ? '<span class="tag ok">Activada: se guarda en la base REAL</span>' : '<span class="tag warn">Desactivada: en la base real solo «Probar sin guardar»</span>'}</div>
       <div class="muted" style="margin:6px 0;">Primero pruébalo con la base de pruebas (MARK INC SALDOS): en Administración → Microsip → Base de pruebas, marca a quien prueba en «Inventarios». Cuando las salidas DCD y entradas ENC se vean bien en Microsip, activa la base real.</div>
       <button class="${cfg.real_activo ? 'peligro' : 'pri'}" onclick="if(confirm('${cfg.real_activo ? '¿Desactivar la base real?' : '¿Activar la base REAL? A partir de ahora las conversiones se guardan en Microsip.'}')) guardarCfg({real_activo:${!cfg.real_activo}})">${cfg.real_activo ? 'Desactivar base real' : 'Activar base real'}</button>
     </div>
+    <div class="tarjeta"><h2>🏬 Sucursales donde se convierte</h2>
+      <div class="muted">Cada sucursal saca las cajas y mete las piezas en <b>su almacén</b>, con la <b>serie de folios de su sucursal de Microsip</b> (por ejemplo CEDIS = DCD/ENC, 13 Sur = DXP/ENS). Una sucursal pausada no la puede usar nadie.</div>
+      <table style="margin-top:10px;"><tr><th>Sucursal</th><th>Almacén de Microsip</th><th>Sucursal de Microsip (folios)</th><th>Estado</th><th></th></tr>
+        ${P.map(p => `<tr><td><input id="pn${p.id}" value="${esc(p.nombre)}" style="max-width:160px;"></td>
+          <td><select id="pa${p.id}" style="max-width:240px;">${optAlm(p.almacen_id)}</select></td>
+          <td><select id="ps${p.id}" style="max-width:240px;">${optSuc(p.sucursal_id)}</select></td>
+          <td>${p.activo ? '<span class="tag ok">Activa</span>' : '<span class="tag warn">Pausada</span>'}</td>
+          <td style="white-space:nowrap;"><button class="mini pri" onclick="guardarPunto(${p.id})">Guardar</button>
+            <button class="mini ${p.activo ? 'peligro' : ''}" onclick="guardarPunto(${p.id}, ${!p.activo})">${p.activo ? '⏸ Pausar' : '▶ Activar'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin sucursales.</td></tr>'}
+        <tr><td><input id="pnN" placeholder="Ej. 13 Sur" style="max-width:160px;"></td>
+          <td><select id="paN" style="max-width:240px;"><option value="">— Almacén —</option>${optAlm(null)}</select></td>
+          <td><select id="psN" style="max-width:240px;">${optSuc(null)}</select></td><td></td>
+          <td><button class="mini pri" onclick="guardarPunto(null)">➕ Agregar</button></td></tr></table>
+    </div>
     <div class="tarjeta"><h2>🔑 Quién puede usar Paquete a piezas</h2>
-      <div class="muted">Los administradores siempre pueden. Agrega departamentos o usuarios (por ejemplo, Almacén / CEDIS).</div>
+      <div class="muted">Los administradores siempre pueden, en todas las sucursales. A los demás dales acceso por departamento o por usuario y marca en qué sucursal(es) pueden convertir. Con ⏸ les quitas el acceso sin borrarlo.</div>
+      <div style="margin-top:8px;"><b style="font-size:12px;">Sucursales para el nuevo acceso:</b> ${chkP('nuevoP', P.length ? [P[0].id] : [])}</div>
       <div class="fila" style="margin-top:8px;">
         <select id="dep" style="max-width:260px;"><option value="">— Departamento —</option>${a.departamentos.map(d => `<option>${esc(d)}</option>`).join('')}</select>
-        <button onclick="if($('dep').value) acceso('depto', $('dep').value)">➕ Dar acceso al departamento</button></div>
+        <button onclick="if($('dep').value) acceso('depto', $('dep').value, false, marcados('nuevoP'))">➕ Dar acceso al departamento</button></div>
       <div class="fila" style="margin-top:8px;">
         <select id="usr" style="max-width:320px;"><option value="">— Usuario —</option>${a.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
-        <button onclick="if($('usr').value) acceso('usuario', $('usr').value)">➕ Dar acceso al usuario</button></div>
-      <table style="margin-top:10px;"><tr><th>Tipo</th><th>Quién</th><th>Desde</th><th></th></tr>
-        ${a.accesos.map(x => `<tr><td>${x.tipo === 'depto' ? 'Departamento' : 'Usuario'}</td><td><b>${esc(x.nombre)}</b></td><td class="muted">${esc((x.creado_en || '').slice(0, 10))} ${esc(x.creado_por || '')}</td>
-          <td><button class="mini peligro" onclick="acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, true)">Quitar</button></td></tr>`).join('') || '<tr><td colspan="4" class="muted">Nadie más que los administradores.</td></tr>'}</table>
+        <button onclick="if($('usr').value) acceso('usuario', $('usr').value, false, marcados('nuevoP'))">➕ Dar acceso al usuario</button></div>
+      <table style="margin-top:10px;"><tr><th>Tipo</th><th>Quién</th><th>Sucursales</th><th>Estado</th><th>Desde</th><th></th></tr>
+        ${a.accesos.map((x, i) => `<tr style="${x.activo ? '' : 'opacity:.6;'}"><td>${x.tipo === 'depto' ? 'Departamento' : 'Usuario'}</td><td><b>${esc(x.nombre)}</b></td>
+          <td>${chkP('ac' + i, x.puntos)} <button class="mini" onclick="acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, false, marcados('ac${i}'))">Guardar</button></td>
+          <td>${x.activo ? '<span class="tag ok">Activo</span>' : '<span class="tag warn">Pausado</span>'}</td>
+          <td class="muted">${esc((x.creado_en || '').slice(0, 10))} ${esc(x.creado_por || '')}</td>
+          <td style="white-space:nowrap;"><button class="mini" onclick="acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, false, null, ${!x.activo})">${x.activo ? '⏸ Pausar' : '▶ Activar'}</button>
+            <button class="mini peligro" onclick="if(confirm('¿Quitar este acceso?')) acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, true)">Quitar</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Nadie más que los administradores.</td></tr>'}</table>
     </div>`;
 }
+function marcados(cls) { return [...document.querySelectorAll('input.' + cls + ':checked')].map(c => +c.value); }
 async function guardarCfg(d) {
-  try { await api('/api/inventarios/paquete-piezas/config', { method: 'PUT', body: JSON.stringify(d) }); toast('Guardado'); S.meta = await api('/api/inventarios/paquete-piezas/meta'); $('subt').textContent = `Paquete a piezas · ${S.meta.almacen || 'sin almacén'}`; admin(); }
+  try { await api('/api/inventarios/paquete-piezas/config', { method: 'PUT', body: JSON.stringify(d) }); toast('Guardado'); await cargarMeta(); admin(); }
   catch (e) { toast(e.message); }
 }
-async function acceso(tipo, valor, quitar = false) {
-  try { await api('/api/inventarios/paquete-piezas/accesos', { method: 'PUT', body: JSON.stringify({ tipo, valor, quitar }) }); toast(quitar ? 'Acceso quitado' : 'Acceso dado'); admin(); }
+async function guardarPunto(id, activo) {
+  const k = id === null ? 'N' : id, sa = $('pa' + k), ss = $('ps' + k);
+  const d = { id, nombre: $('pn' + k).value.trim(), almacen_id: +sa.value || null, almacen_nombre: sa.value ? sa.selectedOptions[0].text : null,
+    sucursal_id: +ss.value || null, sucursal_nombre: ss.value ? ss.selectedOptions[0].text : null, sin_sucursal: !ss.value };
+  if (activo !== undefined) d.activo = activo;
+  if (id === null && (!d.nombre || !d.almacen_id)) { toast('Pon el nombre y el almacén de la sucursal'); return; }
+  try { await api('/api/inventarios/paquete-piezas/puntos', { method: 'PUT', body: JSON.stringify(d) }); toast('Sucursal guardada'); await cargarMeta(); admin(); }
+  catch (e) { toast(e.message); }
+}
+async function acceso(tipo, valor, quitar = false, puntos = null, activo = null) {
+  if (!quitar && puntos !== null && !puntos.length) { toast('Marca al menos una sucursal'); return; }
+  const d = { tipo, valor, quitar }; if (puntos !== null) d.puntos = puntos; if (activo !== null) d.activo = activo;
+  try { await api('/api/inventarios/paquete-piezas/accesos', { method: 'PUT', body: JSON.stringify(d) }); toast(quitar ? 'Acceso quitado' : 'Guardado'); admin(); }
   catch (e) { toast(e.message); }
 }
 iniciar();
