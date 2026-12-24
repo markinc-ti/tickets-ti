@@ -732,6 +732,7 @@
           <button class="menu-boton" id="btnPedidosDist" onclick="location.href='/pedidos-distribuidor'" style="display:none;"><span class="menu-icono">🧾</span>Pedidos de distribuidor</button>
           <button class="menu-boton" id="btnPedidosMk" onclick="location.href='/pedidos'" style="display:none;"><span class="menu-icono">📦</span>Pedidos</button>
           <button class="menu-boton" id="btnInventariosPp" onclick="location.href='/inventarios'" style="display:none;"><span class="menu-icono">🗃️</span>Inventarios</button>
+          <button class="menu-boton" id="btnInventariosIf" onclick="location.href='/inventarios/fisico'" style="display:none;" title="Arreglar SIN LOTE / SIN SERIE / negativos contando el producto"><span class="menu-icono">📋</span>Inventarios físicos</button>
           <button class="menu-boton" id="btnDocsSgc" onclick="location.href='/documentos-sgc'" style="display:none;" title="Documentos del sistema de gestión (ISO) por departamento, también como unidad de red en Windows"><span class="menu-icono">🗂️</span>Documentos SGC</button>
           <button class="menu-boton" id="btnCalSgc" onclick="location.href='/documentos-sgc?vista=calendario'" style="display:none;" title="Calendario de difusión y capacitación del SGC"><span class="menu-icono">📅</span>Calendario SGC</button>
           <button class="menu-boton" id="btnMaquila" onclick="abrirMaquila('menu')" style="display:none;" title="Checadas de entrada y salida del personal de la maquila"><span class="menu-icono">🧪</span>Personal de la maquila</button>
@@ -2358,6 +2359,7 @@ async function iniciarApp() {
   document.getElementById('btnPedidosDist').style.display = META.mis_permisos.rol_pedidos_dist ? 'flex' : 'none';
   if (document.getElementById('btnPedidosMk')) document.getElementById('btnPedidosMk').style.display = META.mis_permisos.acceso_pedidos_mk ? 'flex' : 'none';
   if (document.getElementById('btnInventariosPp')) document.getElementById('btnInventariosPp').style.display = META.mis_permisos.acceso_paquete_piezas ? 'flex' : 'none';
+  if (document.getElementById('btnInventariosIf')) document.getElementById('btnInventariosIf').style.display = META.mis_permisos.acceso_inventario_fisico ? 'flex' : 'none';
   document.getElementById('btnDocsSgc').style.display = META.mis_permisos.acceso_docs_sgc ? 'flex' : 'none';
   document.getElementById('btnCalSgc').style.display = (META.mis_permisos.modulo_docs_sgc && META.mis_permisos.calendario_sgc) ? 'flex' : 'none';
   // Personal de la maquila: la encargada del laboratorio (permiso «Asistencia maquila»). RH lo ve dentro de Asistencia.

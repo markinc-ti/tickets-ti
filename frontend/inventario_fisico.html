@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Inventarios físicos</title>
+<style>
+  :root { --acento: #D8192F; --acento-osc: #A81222; --acento-suave: rgba(216,25,47,.09); --tinta: #16181d; --gris: #5b5d62; --linea: #e3e6ec; --fondo: #f6f4f4; --ok: #1f8a5b; --rojo: #c62828; --ambar: #b26a00; --pagado: #1a56c4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--fondo); color: var(--tinta); font-size: 14px; }
+  header { background: #fff; border-bottom: 3px solid var(--acento); padding: 12px 18px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { font-size: 12px; color: var(--gris); }
+  header .esp { flex: 1; }
+  nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab { border: 1px solid var(--linea); background: #fff; border-radius: 9px; padding: 7px 12px; cursor: pointer; font-weight: 600; color: var(--gris); }
+  .tab.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  main { max-width: 1150px; margin: 0 auto; padding: 16px; }
+  .tarjeta { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 14px; margin: 0 0 10px; color: var(--acento); text-transform: uppercase; letter-spacing: .03em; }
+  h3 { font-size: 12px; margin: 14px 0 6px; color: var(--acento-osc); text-transform: uppercase; letter-spacing: .03em; }
+  button { font-family: inherit; font-size: 13px; border-radius: 9px; padding: 8px 13px; cursor: pointer; border: 1px solid var(--linea); background: #fff; color: var(--tinta); font-weight: 600; }
+  button.pri { background: var(--acento); color: #fff; border-color: var(--acento); }
+  button.mini { padding: 4px 9px; font-size: 12px; }
+  button.peligro { color: var(--rojo); border-color: #f0c4c4; }
+  button:disabled { opacity: .55; cursor: default; }
+  input, select, textarea { font-family: inherit; font-size: 13px; padding: 8px 9px; border: 1px solid #cfd4dc; border-radius: 8px; background: #fff; width: 100%; }
+  label.c { display: block; font-size: 11px; color: var(--gris); text-transform: uppercase; margin: 8px 0 3px; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; }
+  th { font-size: 11px; color: var(--gris); text-transform: uppercase; text-align: left; padding: 6px 5px; border-bottom: 1px solid var(--linea); }
+  td { padding: 6px 5px; border-bottom: 1px solid var(--linea); vertical-align: top; }
+  .fila { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 12px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--linea); background: #fff; border-radius: 20px; padding: 5px 11px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--gris); }
+  .chip.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  .chip b { margin-left: 4px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .kpi { background: #fff; border-radius: 10px; padding: 9px 11px; border-left: 4px solid var(--acento); box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .kpi .t { font-size: 11px; color: var(--gris); }
+  .kpi .v { font-size: 17px; font-weight: 800; margin-top: 2px; }
+  .muted { color: var(--gris); font-size: 12px; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 7px; padding: 2px 7px; margin: 2px 4px 0 0; }
+  .tag.ok { background: #e6f5ec; color: var(--ok); } .tag.warn { background: #fff3e0; color: var(--ambar); } .tag.no { background: #eef0f3; color: var(--gris); } .tag.mal { background: #fdecec; color: var(--rojo); }
+  .err { color: var(--rojo); font-weight: 600; min-height: 16px; font-size: 13px; margin-top: 6px; }
+  .base { border-radius: 10px; padding: 9px 13px; font-weight: 700; margin-bottom: 12px; font-size: 13px; }
+  .base.pruebas { background: #e8f0fe; color: #1a56c4; border: 1px solid #c7d8fb; }
+  .base.real { background: #e6f5ec; color: var(--ok); border: 1px solid #bfe3cd; }
+  .base.bloq { background: #fff3e0; color: var(--ambar); border: 1px solid #f3d6a8; }
+  #scan { font-size: 16px; font-family: ui-monospace, Menlo, monospace; min-height: 46px; }
+  .cajas div.it { padding: 8px 6px; border-bottom: 1px solid var(--linea); cursor: pointer; }
+  .cajas div.it:hover { background: var(--acento-suave); }
+  .flecha { font-size: 26px; text-align: center; color: var(--acento); font-weight: 900; }
+  .par { display: grid; grid-template-columns: 1fr 60px 1fr; gap: 10px; align-items: center; }
+  .caja-art { border: 1px solid var(--linea); border-radius: 10px; padding: 10px 12px; }
+  .caja-art .n { font-weight: 800; }
+  .num { font-size: 20px; font-weight: 900; }
+  .resul { border: 2px solid var(--ok); border-radius: 12px; padding: 12px 14px; background: #f3fbf6; }
+  .resul.prueba { border-color: #1a56c4; background: #f2f6ff; }
+  .resul.mal { border-color: var(--rojo); background: #fff6f6; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #16181d; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 30; font-weight: 600; }
+  @media (max-width: 700px) { .par { grid-template-columns: 1fr; } .flecha { transform: rotate(90deg); } }
+  .pend tr.it { cursor: pointer; } .pend tr.it:hover td { background: var(--acento-suave); }
+  #scanArt, #scanLote { font-size: 16px; font-family: ui-monospace, Menlo, monospace; min-height: 44px; }
+  .cuenta td input { padding: 5px 7px; }
+  .neg { color: var(--rojo); font-weight: 800; } .pos { color: var(--ok); font-weight: 800; }
+  .nohay { border: 2px dashed #f0c4c4; border-radius: 10px; padding: 10px 12px; margin-top: 10px; display: flex; gap: 10px; align-items: center; cursor: pointer; }
+  .nohay.on { background: #fdecec; border-color: var(--rojo); }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>📋 Inventarios físicos</h1><div class="sub" id="subt">Cargando…</div></div>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="esp"></div>
+  <button id="btnPp" onclick="location.href='/inventarios'" style="display:none;">📦 Paquete a piezas</button>
+  <button onclick="location.href='/'">← Menú principal</button>
+</header>
+<main id="main"><div class="tarjeta">Cargando…</div></main>
+<script>
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = id => document.getElementById(id);
+const dinero = v => Number(v || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const num = v => Number(v || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
+let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
+if (!SES || !SES.token) location.href = '/';
+let PUNTO = null; try { PUNTO = +localStorage.getItem('if_punto') || null; } catch (e) {}
+const S = { meta: null, tab: 'pend', lista: null, info: null, q: '', art: null, conteo: [], nohay: false, res: null, adm: null, punto: PUNTO, ultLote: null };
+
+async function api(ruta, opts = {}) {
+  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(S.punto ? { 'X-PP-Punto': String(S.punto) } : {}), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 401) { location.href = '/'; throw new Error('Sesión expirada'); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === 'string' ? e.detail : (Array.isArray(e.detail) ? e.detail.map(x => x.msg).join('; ') : 'No se pudo completar.')); }
+  return r.json();
+}
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2800); }
+const esAdmin = () => S.meta && S.meta.permiso === 'admin';
+const norm = t => String(t || '').trim().toUpperCase();
+const nomLote = () => S.art && S.art.seguimiento === 'S' ? 'serie' : 'lote';
+
+function tabs() {
+  const t = [['pend', '📋 Por arreglar'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
+  $('tabs').innerHTML = t.map(([k, n]) => `<div class="tab ${S.tab === k ? 'on' : ''}" onclick="irTab('${k}')">${n}</div>`).join('');
+}
+function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : pintar(); }
+
+async function cargarMeta() {
+  try { S.meta = await api('/api/inventarios/fisico/meta'); }
+  catch (e) {
+    if (S.punto && /sucursal/i.test(e.message)) { S.punto = null; try { localStorage.removeItem('if_punto'); } catch (x) {} return cargarMeta(); }
+    throw e;
+  }
+  S.punto = S.meta.punto_id || null;
+  const ps = S.meta.puntos || [];
+  $('subt').innerHTML = ps.length > 1
+    ? `Sucursal · <select id="selPunto" onchange="cambiarPunto(+this.value)" style="width:auto; padding:4px 8px; font-size:13px; display:inline-block;">${ps.map(p => `<option value="${p.id}" ${p.id === S.punto ? 'selected' : ''}>${esc(p.nombre)} · ${esc(p.almacen)}</option>`).join('')}</select>`
+    : `${esc(S.meta.punto || 'sin sucursal')}${S.meta.almacen ? ' · ' + esc(S.meta.almacen) : ''}`;
+}
+async function cambiarPunto(id) {
+  S.punto = id; try { localStorage.setItem('if_punto', String(id)); } catch (e) {}
+  S.art = null; S.res = null; S.lista = null; S.conteo = []; S.nohay = false;
+  try { await cargarMeta(); } catch (e) { toast(e.message); }
+  irTab(S.tab); cargarLista();
+}
+async function iniciar() {
+  try { await cargarMeta(); }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; $('subt').textContent = 'Inventarios físicos'; return; }
+  try { const m = await api('/api/meta'); if (m.mis_permisos && m.mis_permisos.acceso_paquete_piezas) $('btnPp').style.display = ''; } catch (e) {}
+  tabs(); pintar(); cargarLista();
+}
+
+function banner() {
+  const m = S.meta;
+  const off = m.modulo_activo === false ? '<div class="base bloq">⏸ Inventarios físicos está DESACTIVADO: solo los administradores lo ven. Actívalo en ⚙ Configuración.</div>' : '';
+  if (m.base === 'pruebas') return off + `<div class="base pruebas">🧪 Estás en la BASE DE PRUEBAS de Microsip${m.ruta_pruebas ? ` (${esc(m.ruta_pruebas)})` : ''}: lo que guardes aquí no toca la base real.</div>`;
+  if (m.real_activo) return off + `<div class="base real">✅ Base REAL de Microsip · ${esc(m.punto)} (almacén ${esc(m.almacen)}). El inventario físico se guarda en Microsip.</div>`;
+  return off + `<div class="base bloq">🔒 Base real todavía no activada: solo puedes «Probar sin guardar». ${esAdmin() ? 'Actívala en ⚙ Configuración cuando ya esté probado en MARK INC SALDOS.' : ''}</div>`;
+}
+
+// ---------------------------------------------------------------- lista de pendientes
+async function cargarLista(recargar = false) {
+  if ($('lista')) $('lista').innerHTML = '<div class="muted">Leyendo Microsip… (puede tardar unos segundos)</div>';
+  try { S.info = await api('/api/inventarios/fisico/pendientes' + (recargar ? '?recargar=1' : '')); S.lista = S.info.productos; }
+  catch (e) { S.lista = []; S.info = null; if ($('lista')) $('lista').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (S.tab === 'pend' && !S.art) pintar();
+}
+function pintar() {
+  if (S.art) return panelArt();
+  const i = S.info;
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Escanea o busca el producto que vas a contar</h2>
+      <input id="scanArt" placeholder="Escanea la clave (QR o código de barras) o escribe para buscar…" autocomplete="off" autofocus>
+      <div class="muted" style="margin-top:6px;">Aparecen los productos con <b>SIN LOTE / SIN SERIE</b>, lotes en <b>negativo</b> o existencia negativa en este almacén, primero los que <b>más salen</b> (ventas + traspasos de los últimos 90 días). Si escaneas un producto que no está en la lista también lo puedes contar.</div>
+    </div>
+    ${i ? `<div class="kpis" style="margin-bottom:12px;"><div class="kpi"><div class="t">Productos por arreglar</div><div class="v">${num(i.total)}</div></div>
+      <div class="kpi"><div class="t">Valor con problema (aprox.)</div><div class="v">${dinero(i.valor)}</div></div>
+      <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(i.actualizado)} <button class="mini" onclick="cargarLista(true)">↻</button></div></div></div>` : ''}
+    <div class="tarjeta"><div id="lista"></div></div>`;
+  const inp = $('scanArt'); let tmr = null;
+  inp.value = S.q;
+  inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(tmr); escanearArt(inp.value); } });
+  inp.addEventListener('input', () => { S.q = inp.value; pintarLista(); clearTimeout(tmr); tmr = setTimeout(() => { const u = unicoExacto(inp.value); if (u) abrir(u.articulo_id); }, 700); });
+  inp.focus();
+  pintarLista();
+}
+function unicoExacto(v) { const q = norm(v); if (!q) return null; const m = (S.lista || []).filter(x => (x.claves || []).some(c => norm(c) === q)); return m.length === 1 ? m[0] : null; }
+async function escanearArt(v) {
+  const t = String(v || '').split(/[\t\r\n]+/).map(s => s.trim()).filter(Boolean)[0] || '';
+  if (!t) return;
+  const u = unicoExacto(t); if (u) return abrir(u.articulo_id);
+  try { const r = await api('/api/inventarios/fisico/buscar?clave=' + encodeURIComponent(t)); abrir(r.articulo_id); }
+  catch (e) { if ((S.lista || []).some(x => norm(x.nombre).includes(norm(t)))) return; toast(e.message); }
+}
+function pintarLista() {
+  if (!$('lista')) return;
+  if (S.lista === null) { $('lista').innerHTML = '<div class="muted">Leyendo Microsip… (puede tardar unos segundos)</div>'; return; }
+  const q = norm(S.q);
+  let l = S.lista;
+  if (q) { const ex = l.filter(x => x.claves.some(c => norm(c) === q)); l = ex.length ? ex : l.filter(x => q.split(/\s+/).every(w => norm(x.nombre + ' ' + x.claves.join(' ')).includes(w))); }
+  if (!l.length) { $('lista').innerHTML = `<div class="muted">${S.lista.length ? 'Nada coincide.' : '🎉 No hay productos con lotes por arreglar en este almacén.'}</div>`; return; }
+  $('lista').innerHTML = `<table class="pend"><tr><th>#</th><th>Producto</th><th>Qué tiene</th><th style="text-align:right;">Existencia</th><th style="text-align:right;">Salidas 90 d</th><th></th></tr>
+    ${l.slice(0, 300).map((x, n) => `<tr class="it" onclick="abrir(${x.articulo_id})"><td class="muted">${n + 1}</td>
+      <td><b>${esc(x.nombre)}</b><div class="muted">${esc(x.clave)} · ${x.seguimiento === 'S' ? 'Serie' : 'Lote'}</div></td>
+      <td>${x.motivos.map(m => `<span class="tag ${/negativ|existencia -/.test(m) ? 'mal' : 'warn'}">${esc(m)}</span>`).join('')}</td>
+      <td style="text-align:right;" class="${x.existencia < 0 ? 'neg' : ''}">${num(x.existencia)}</td>
+      <td style="text-align:right;">${num(x.ventas)}</td><td><button class="mini pri">Contar</button></td></tr>`).join('')}</table>
+    ${l.length > 300 ? `<div class="muted" style="margin-top:6px;">Mostrando 300 de ${l.length}: busca para encontrar los demás.</div>` : ''}`;
+}
+
+// ---------------------------------------------------------------- conteo de un producto
+async function abrir(id) {
+  S.res = null; S.conteo = []; S.nohay = false; S.ultLote = null;
+  $('main').innerHTML = banner() + '<div class="tarjeta">Leyendo el producto en Microsip…</div>';
+  try { S.art = await api('/api/inventarios/fisico/articulo/' + id); }
+  catch (e) { S.art = null; toast(e.message); pintar(); return; }
+  panelArt();
+}
+function cerrar() { S.art = null; S.res = null; S.conteo = []; S.nohay = false; pintar(); }
+function plan() {
+  // Cómo queda: lo contado tal cual; todo lo demás en 0.
+  const a = S.art, obj = {};
+  if (!S.nohay) S.conteo.forEach(c => { const k = norm(c.lote); if (k) obj[k] = (obj[k] || 0) + (+c.cantidad || 0); });
+  const act = {}; a.lotes.forEach(l => act[norm(l.lote)] = l);
+  const filas = [];
+  new Set([...Object.keys(act), ...Object.keys(obj)]).forEach(k => {
+    const antes = act[k] ? act[k].existencia : 0, despues = obj[k] || 0;
+    if (Math.abs(despues - antes) > 1e-9) filas.push({ lote: act[k] ? act[k].lote : (S.conteo.find(c => norm(c.lote) === k) || {}).lote || k, antes, despues, delta: despues - antes, nuevo: !act[k] });
+  });
+  if (Math.abs(a.sin_asignar || 0) > 0.001) filas.push({ lote: '(sin ' + nomLote() + ' asignado)', antes: a.sin_asignar, despues: 0, delta: -a.sin_asignar, nuevo: false });
+  filas.sort((x, y) => x.delta - y.delta);
+  const ent = filas.filter(f => f.delta > 0).reduce((s, f) => s + f.delta, 0), sal = filas.filter(f => f.delta < 0).reduce((s, f) => s - f.delta, 0);
+  return { filas, ent, sal, total: Object.values(obj).reduce((s, v) => s + v, 0) };
+}
+function panelArt() {
+  const a = S.art, L = nomLote(), p = plan(), m = S.meta;
+  $('main').innerHTML = banner() + `<div class="tarjeta">
+      <div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(a.nombre)}</h2>
+        <div class="muted">${esc(a.clave)} · ${a.seguimiento === 'S' ? 'lleva SERIE' : 'lleva LOTE'} · ${esc(a.unidad)} · almacén ${esc(a.almacen)} · costo ${dinero(a.costo)}</div></div>
+        <button onclick="cerrar()">← Otro producto</button></div>
+      <h3>Lo que dice Microsip hoy (existencia ${num(a.existencia)})</h3>
+      ${a.lotes.length ? `<table><tr><th>${L === 'serie' ? 'Serie' : 'Lote'}</th><th>Caducidad</th><th style="text-align:right;">Existencia</th></tr>
+        ${a.lotes.map(l => `<tr><td>${esc(l.lote)} ${l.malo ? `<span class="tag warn">${esc(l.lote)}</span>` : ''}${l.existencia < 0 ? '<span class="tag mal">negativo</span>' : ''}</td>
+          <td>${esc(l.caducidad || '—')}</td><td style="text-align:right;" class="${l.existencia < 0 ? 'neg' : ''}">${num(l.existencia)}</td></tr>`).join('')}
+        ${Math.abs(a.sin_asignar || 0) > 0.001 ? `<tr><td><span class="tag mal">Sin ningún ${L} asignado</span></td><td>—</td><td style="text-align:right;" class="neg">${num(a.sin_asignar)}</td></tr>` : ''}</table>`
+        : (Math.abs(a.sin_asignar || 0) > 0.001 ? `<div><span class="tag mal">${num(a.sin_asignar)} sin ningún ${L} asignado</span></div>` : '<div class="muted">Sin lotes con existencia en este almacén.</div>')}
+    </div>
+    <div class="tarjeta"><h2>Cuenta lo que hay físicamente</h2>
+      <div class="nohay ${S.nohay ? 'on' : ''}" onclick="S.nohay=!S.nohay; panelArt();"><input type="checkbox" style="width:auto;" ${S.nohay ? 'checked' : ''}> <div><b>No hay ninguno</b><div class="muted">Todo lo de este producto en este almacén queda en 0.</div></div></div>
+      ${S.nohay ? '' : `<div class="grid4" style="margin-top:10px;">
+        <div><label class="c">Escanea el ${L}</label><input id="scanLote" placeholder="QR del ${L} (o escríbelo y ENTER)" autocomplete="off"></div>
+        <div><label class="c">Cantidad por lectura</label><input id="cantLote" type="number" min="0" step="1" value="1"></div>
+        <div><label class="c">Caducidad (si el ${L} es nuevo)</label><input id="cadLote" type="date"></div></div>
+        <div class="muted" style="margin-top:4px;">Cada lectura del mismo ${L} suma la cantidad. También puedes cambiar la cantidad abajo. El QR de la clave se ignora.</div>
+        ${S.conteo.length ? `<table class="cuenta" style="margin-top:10px;"><tr><th>${L === 'serie' ? 'Serie' : 'Lote'}</th><th>Caducidad</th><th style="width:130px;">Contado</th><th></th></tr>
+          ${S.conteo.map((c, i) => `<tr><td><b>${esc(c.lote)}</b> ${c.nuevo ? '<span class="tag no">nuevo</span>' : ''}</td><td>${esc(c.caducidad || '—')}</td>
+            <td><input type="number" min="0" step="1" value="${c.cantidad}" onchange="S.conteo[${i}].cantidad=Math.max(0,+this.value||0); panelArt();"></td>
+            <td><button class="mini peligro" onclick="S.conteo.splice(${i},1); panelArt();">Quitar</button></td></tr>`).join('')}
+          <tr><td colspan="2" style="text-align:right;"><b>Total contado</b></td><td><b>${num(p.total)}</b></td><td></td></tr></table>` : ''}`}
+    </div>
+    <div class="tarjeta"><h2>Así va a quedar</h2>
+      ${(S.nohay || S.conteo.length) ? (p.filas.length ? `<table><tr><th>${L === 'serie' ? 'Serie' : 'Lote'}</th><th style="text-align:right;">Hoy</th><th style="text-align:right;">Queda</th><th style="text-align:right;">Movimiento</th></tr>
+        ${p.filas.map(f => `<tr><td>${esc(f.lote)} ${f.nuevo ? '<span class="tag no">nuevo</span>' : ''}</td><td style="text-align:right;">${num(f.antes)}</td><td style="text-align:right;"><b>${num(f.despues)}</b></td>
+          <td style="text-align:right;" class="${f.delta > 0 ? 'pos' : 'neg'}">${f.delta > 0 ? '+' : ''}${num(f.delta)}</td></tr>`).join('')}</table>
+        <div class="muted" style="margin-top:8px;">Se hace ${p.ent ? `una <b>Inventario físico (entrada)</b> de ${num(p.ent)} ($${num(p.ent * a.costo)})` : ''}${p.ent && p.sal ? ' y ' : ''}${p.sal ? `una <b>Inventario físico (salida)</b> de ${num(p.sal)} ($${num(p.sal * a.costo)})` : ''} en Microsip. Existencia final: <b>${num(p.total)}</b>.</div>`
+        : '<div class="muted">Ya está así en Microsip: no hay nada que mover.</div>')
+        : `<div class="muted">Escanea los ${L === 'serie' ? 'series' : 'lotes'} o marca «No hay ninguno».</div>`}
+      <div class="fila" style="margin-top:12px;">
+        <button onclick="aplicar(true)" ${p.filas.length ? '' : 'disabled'}>🧪 Probar sin guardar</button>
+        <button class="pri" onclick="aplicar(false)" ${p.filas.length && m.puede_guardar ? '' : 'disabled'}>💾 Guardar inventario físico</button>
+        ${m.puede_guardar ? '' : '<span class="muted">La base real no está activada.</span>'}</div>
+      <div id="res">${S.res ? resultado(S.res) : ''}</div>
+    </div>`;
+  const inp = $('scanLote');
+  if (inp) {
+    // El lector puede mandar «clave TAB 1 ENTER lote ENTER»: juntamos lo que llega seguido y se procesa junto.
+    let buf = '', tmr = null;
+    inp.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' || ev.key === 'Tab') {
+        ev.preventDefault(); buf += inp.value + '\n'; inp.value = ''; clearTimeout(tmr);
+        tmr = setTimeout(() => { const t = buf; buf = ''; leerLote(t); }, 180);
+      }
+    });
+    inp.focus();
+  }
+}
+async function leerLote(v) {
+  const a = S.art, claves = (a.claves || []).map(norm);
+  // El lector puede mandar «clave TAB 1 ENTER lote»: quitamos la clave y los números sueltos de cantidad.
+  let partes = String(v || '').split(/[\t\r\n\u001e]+/).map(s => s.trim()).filter(Boolean).filter(s => !claves.includes(norm(s)));
+  if (partes.length > 1) partes = partes.filter(s => !/^\d{1,3}$/.test(s));
+  const lote = partes[0];
+  if (!lote) { if (String(v || '').trim()) toast('Esa es la clave del producto: ahora escanea el ' + nomLote()); return; }
+  if (['SIN LOTE', 'SIN SERIE'].includes(norm(lote))) { toast('«' + lote + '» no es un ' + nomLote() + ' real'); return; }
+  const cant = Math.max(0, +($('cantLote') || {}).value || 1);
+  const ya = S.conteo.find(c => norm(c.lote) === norm(lote));
+  if (a.seguimiento === 'S' && ya) { toast('La serie ' + lote + ' ya está contada'); return; }
+  if (ya) { ya.cantidad += a.seguimiento === 'S' ? 0 : cant; panelArt(); return; }
+  const act = a.lotes.find(l => norm(l.lote) === norm(lote));
+  const fila = { lote, cantidad: a.seguimiento === 'S' ? 1 : cant, caducidad: act ? act.caducidad : (($('cadLote') || {}).value || null), nuevo: !act };
+  S.conteo.push(fila); panelArt();
+  if (!act) {   // ¿existe en otro almacén? trae su caducidad
+    try { const r = await api(`/api/inventarios/fisico/lote?articulo_id=${a.articulo_id}&lote=${encodeURIComponent(lote)}`); if (r.existe) { fila.nuevo = false; if (r.caducidad) fila.caducidad = r.caducidad; panelArt(); } } catch (e) {}
+  }
+}
+async function aplicar(probar) {
+  const a = S.art;
+  if (!probar && !confirm(`¿Guardar el inventario físico de ${a.nombre} en Microsip?`)) return;
+  $('res').innerHTML = '<div class="muted" style="margin-top:10px;">Guardando en Microsip…</div>';
+  try {
+    S.res = await api('/api/inventarios/fisico/aplicar', { method: 'POST', body: JSON.stringify({
+      articulo_id: a.articulo_id, sin_existencia: S.nohay, probar,
+      conteo: S.nohay ? [] : S.conteo.map(c => ({ lote: c.lote, cantidad: +c.cantidad || 0, caducidad: c.caducidad || null })) }) });
+  } catch (e) { $('res').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  if (S.res.guardado) { toast('Inventario físico guardado'); S.lista = null; cargarLista(); }
+  $('res').innerHTML = resultado(S.res);
+}
+function resultado(r) {
+  const cls = r.error ? 'mal' : r.guardado ? '' : 'prueba';
+  const doc = (d, n) => d ? `<div>${n}: <b>${esc(d.folio)}</b> · ${num(d.unidades)} · ${dinero(d.costo_total)}</div>` : '';
+  return `<div class="resul ${cls}" style="margin-top:12px;">
+    ${r.error ? `<b>❌ ${esc(r.error)}</b>` : r.sin_cambios ? '<b>Ya estaba así: no se movió nada.</b>' : r.guardado ? '<b>✅ Guardado en Microsip</b>' : '<b>🧪 Prueba correcta: así quedaría (no se guardó nada)</b>'}
+    ${(r.avisos || []).map(a => `<div class="tag warn" style="display:block; margin:6px 0;">⚠ ${esc(a)}</div>`).join('')}
+    ${doc(r.entrada, 'Inventario físico (entrada)')}${doc(r.salida, 'Inventario físico (salida)')}
+    ${r.existencia_despues !== undefined ? `<div class="muted">Existencia: ${num(r.existencia_antes)} → ${num(r.existencia_despues)}${r.base_pruebas ? ' · base de pruebas' : ''}</div>` : ''}
+    ${r.guardado ? '<div style="margin-top:8px;"><button class="pri" onclick="cerrar()">Siguiente producto →</button></div>' : ''}</div>`;
+}
+
+// ---------------------------------------------------------------- historial
+async function historial() {
+  $('main').innerHTML = banner() + '<div class="tarjeta">Cargando…</div>';
+  let h; try { h = (await api('/api/inventarios/fisico/historial')).conteos; } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Inventarios físicos hechos desde tickets-ti</h2>${h.length ? `<table><tr><th>Cuándo</th><th>Sucursal</th><th>Quién</th><th>Base</th><th>Producto</th><th>Lotes</th><th style="text-align:right;">Existencia</th><th>Folios</th></tr>
+    ${h.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.punto)}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
+      <td><b>${esc(x.articulo)}</b><div class="muted">${esc(x.clave)}${x.sin_existencia ? ' · No había' : ''}</div></td>
+      <td class="muted">${x.detalle.map(d => `${esc(d.lote)}: ${num(d.antes)}→${num(d.despues)}`).join('<br>')}</td>
+      <td style="text-align:right;">${num(x.existencia_antes)} → <b>${num(x.existencia_despues)}</b></td>
+      <td>${[x.folio_entrada, x.folio_salida].filter(Boolean).map(esc).join(' · ')}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no hay inventarios físicos.</div>'}</div>`;
+}
+
+// ---------------------------------------------------------------- administración
+async function admin() {
+  $('main').innerHTML = '<div class="tarjeta">Cargando…</div>';
+  try { S.adm = await api('/api/inventarios/fisico/admin'); } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  const a = S.adm, cfg = a.config, P = a.puntos || [];
+  const optAlm = sel => a.almacenes.map(x => `<option value="${x.almacen_id}" ${x.almacen_id === sel ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('');
+  const optSuc = sel => `<option value="">— la del último documento del almacén —</option>` + (a.sucursales || []).map(x => `<option value="${x.sucursal_id}" ${x.sucursal_id === sel ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('');
+  const chkP = (pref, marc) => P.map(p => `<label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; text-transform:none; font-size:12px; font-weight:600;">
+      <input type="checkbox" class="${pref}" value="${p.id}" style="width:auto;" ${marc.includes(p.id) ? 'checked' : ''} ${p.activo ? '' : 'disabled'}> ${esc(p.nombre)}</label>`).join('');
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Módulo y base</h2>
+      <div class="fila" style="gap:10px;">
+        <div>${cfg.modulo_activo ? '<span class="tag ok">Módulo ACTIVO: lo usan las personas con acceso</span>' : '<span class="tag warn">Módulo DESACTIVADO: solo los administradores lo ven</span>'}</div>
+        <button class="${cfg.modulo_activo ? 'peligro' : 'pri'}" onclick="if(confirm('${cfg.modulo_activo ? '¿Desactivar Inventarios físicos para todos (menos los administradores)?' : '¿Activar Inventarios físicos para las personas con acceso?'}')) guardarCfg({modulo_activo:${!cfg.modulo_activo}})">${cfg.modulo_activo ? '⏸ Desactivar módulo' : '▶ Activar módulo'}</button>
+      </div>
+      <h3>Base real</h3>
+      <div>${cfg.real_activo ? '<span class="tag ok">Activada: se guarda en la base REAL</span>' : '<span class="tag warn">Desactivada: en la base real solo «Probar sin guardar»</span>'}</div>
+      <div class="muted" style="margin:6px 0;">Primero pruébalo con la base de pruebas (MARK INC SALDOS): en Administración → Microsip → Base de pruebas, el renglón de «Inventarios». Cuando las entradas (IFC…) y salidas (ISC…) de inventario físico se vean bien en Microsip, activa la base real.</div>
+      <button class="${cfg.real_activo ? 'peligro' : 'pri'}" onclick="if(confirm('${cfg.real_activo ? '¿Desactivar la base real?' : '¿Activar la base REAL? A partir de ahora los inventarios físicos se guardan en Microsip.'}')) guardarCfg({real_activo:${!cfg.real_activo}})">${cfg.real_activo ? 'Desactivar base real' : 'Activar base real'}</button>
+    </div>
+    <div class="tarjeta"><h2>🏬 Sucursales y almacenes</h2>
+      <div class="muted">Son las mismas sucursales de Paquete a piezas. Cada una cuenta en <b>su almacén</b> con la <b>serie de su sucursal de Microsip</b> (CEDIS = IFC/ISC, 13 Sur = IFM/ISM, 33 Pte = IFI/IMM, Corpo = IF/IS, Dentigo = IDD/ISD, Laboratorio = ILB/ISL).</div>
+      <table style="margin-top:10px;"><tr><th>Sucursal</th><th>Almacén de Microsip</th><th>Sucursal de Microsip (folios)</th><th>Estado</th><th></th></tr>
+        ${P.map(p => `<tr><td><input id="pn${p.id}" value="${esc(p.nombre)}" style="max-width:160px;"></td>
+          <td><select id="pa${p.id}" style="max-width:240px;">${optAlm(p.almacen_id)}</select></td>
+          <td><select id="ps${p.id}" style="max-width:240px;">${optSuc(p.sucursal_id)}</select></td>
+          <td>${p.activo ? '<span class="tag ok">Activa</span>' : '<span class="tag warn">Pausada</span>'}</td>
+          <td style="white-space:nowrap;"><button class="mini pri" onclick="guardarPunto(${p.id})">Guardar</button>
+            <button class="mini ${p.activo ? 'peligro' : ''}" onclick="guardarPunto(${p.id}, ${!p.activo})">${p.activo ? '⏸ Pausar' : '▶ Activar'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin sucursales.</td></tr>'}
+        <tr><td><input id="pnN" placeholder="Ej. 13 Sur" style="max-width:160px;"></td>
+          <td><select id="paN" style="max-width:240px;"><option value="">— Almacén —</option>${optAlm(null)}</select></td>
+          <td><select id="psN" style="max-width:240px;">${optSuc(null)}</select></td><td></td>
+          <td><button class="mini pri" onclick="guardarPunto(null)">➕ Agregar</button></td></tr></table>
+    </div>
+    <div class="tarjeta"><h2>🔑 Quién puede hacer inventarios físicos</h2>
+      <div class="muted">Los administradores siempre pueden, en todas las sucursales. A los demás dales acceso por departamento o por usuario y marca en qué sucursal(es). Con ⏸ les quitas el acceso sin borrarlo.</div>
+      <div style="margin-top:8px;"><b style="font-size:12px;">Sucursales para el nuevo acceso:</b> ${chkP('nuevoP', P.length ? [P[0].id] : [])}</div>
+      <div class="fila" style="margin-top:8px;">
+        <select id="dep" style="max-width:260px;"><option value="">— Departamento —</option>${a.departamentos.map(d => `<option>${esc(d)}</option>`).join('')}</select>
+        <button onclick="if($('dep').value) acceso('depto', $('dep').value, false, marcados('nuevoP'))">➕ Dar acceso al departamento</button></div>
+      <div class="fila" style="margin-top:8px;">
+        <select id="usr" style="max-width:320px;"><option value="">— Usuario —</option>${a.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select>
+        <button onclick="if($('usr').value) acceso('usuario', $('usr').value, false, marcados('nuevoP'))">➕ Dar acceso al usuario</button></div>
+      <table style="margin-top:10px;"><tr><th>Tipo</th><th>Quién</th><th>Sucursales</th><th>Estado</th><th></th></tr>
+        ${a.accesos.map((x, i) => `<tr style="${x.activo ? '' : 'opacity:.6;'}"><td>${x.tipo === 'depto' ? 'Departamento' : 'Usuario'}</td><td><b>${esc(x.nombre)}</b></td>
+          <td>${chkP('ac' + i, x.puntos)} <button class="mini" onclick="acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, false, marcados('ac${i}'))">Guardar</button></td>
+          <td>${x.activo ? '<span class="tag ok">Activo</span>' : '<span class="tag warn">Pausado</span>'}</td>
+          <td style="white-space:nowrap;"><button class="mini" onclick="acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, false, null, ${!x.activo})">${x.activo ? '⏸ Pausar' : '▶ Activar'}</button>
+            <button class="mini peligro" onclick="if(confirm('¿Quitar este acceso?')) acceso(${esc(JSON.stringify(x.tipo))}, ${esc(JSON.stringify(x.valor))}, true)">Quitar</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Nadie más que los administradores.</td></tr>'}</table>
+    </div>`;
+}
+function marcados(cls) { return [...document.querySelectorAll('input.' + cls + ':checked')].map(c => +c.value); }
+async function guardarCfg(d) {
+  try { await api('/api/inventarios/fisico/config', { method: 'PUT', body: JSON.stringify(d) }); toast('Guardado'); await cargarMeta(); admin(); }
+  catch (e) { toast(e.message); }
+}
+async function guardarPunto(id, activo) {
+  const k = id === null ? 'N' : id, sa = $('pa' + k), ss = $('ps' + k);
+  const d = { id, nombre: $('pn' + k).value.trim(), almacen_id: +sa.value || null, almacen_nombre: sa.value ? sa.selectedOptions[0].text : null,
+    sucursal_id: +ss.value || null, sucursal_nombre: ss.value ? ss.selectedOptions[0].text : null, sin_sucursal: !ss.value };
+  if (activo !== undefined) d.activo = activo;
+  if (id === null && (!d.nombre || !d.almacen_id)) { toast('Pon el nombre y el almacén de la sucursal'); return; }
+  try { await api('/api/inventarios/paquete-piezas/puntos', { method: 'PUT', body: JSON.stringify(d) }); toast('Sucursal guardada'); await cargarMeta(); admin(); }
+  catch (e) { toast(e.message); }
+}
+async function acceso(tipo, valor, quitar = false, puntos = null, activo = null) {
+  if (!quitar && puntos !== null && !puntos.length) { toast('Marca al menos una sucursal'); return; }
+  const d = { tipo, valor, quitar }; if (puntos !== null) d.puntos = puntos; if (activo !== null) d.activo = activo;
+  try { await api('/api/inventarios/fisico/accesos', { method: 'PUT', body: JSON.stringify(d) }); toast(quitar ? 'Acceso quitado' : 'Guardado'); admin(); }
+  catch (e) { toast(e.message); }
+}
+iniciar();
+</script>
+</body>
+</html>

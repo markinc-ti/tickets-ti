@@ -67,6 +67,7 @@
   <div><h1>📦 Inventarios</h1><div class="sub" id="subt">Cargando…</div></div>
   <nav class="tabs" id="tabs"></nav>
   <div class="esp"></div>
+  <button id="btnIf" onclick="location.href='/inventarios/fisico'" style="display:none;">📋 Inventarios físicos</button>
   <button onclick="location.href='/'">← Menú principal</button>
 </header>
 <main id="main"><div class="tarjeta">Cargando…</div></main>
@@ -117,6 +118,7 @@ async function cambiarPunto(id) {
 async function iniciar() {
   try { await cargarMeta(); }
   catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; $('subt').textContent = 'Paquete a piezas'; return; }
+  try { const mm = await api('/api/meta'); if (mm.mis_permisos && mm.mis_permisos.acceso_inventario_fisico) $('btnIf').style.display = ''; } catch (e) {}
   tabs(); pintar(); buscarCajas();
 }
 

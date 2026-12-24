@@ -52,6 +52,7 @@ import manuales_rutas
 import pedidos_dist
 import pedidos_mk
 import paquete_piezas
+import inventario_fisico
 import docs_sgc
 import microsip_unidades
 import microsip_surtido
@@ -1166,6 +1167,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "rol_pedidos_dist": _rol_pedidos_dist(usuario),
             "acceso_pedidos_mk": pedidos_mk.acceso(usuario),
             "acceso_paquete_piezas": paquete_piezas.acceso(usuario),
+            "acceso_inventario_fisico": inventario_fisico.acceso(usuario),
             "acceso_docs_sgc": _acceso_docs_sgc(usuario),
             "modulo_docs_sgc": docs_sgc.modulo_activo(usuario.get("empresa_id")),
             "calendario_sgc": docs_sgc.puede_calendario(usuario),
@@ -20859,6 +20861,7 @@ app.include_router(manuales_rutas.router)
 app.include_router(pedidos_dist.router)
 app.include_router(pedidos_mk.router)
 app.include_router(paquete_piezas.router)
+app.include_router(inventario_fisico.router)
 app.include_router(docs_sgc.router)
 
 
