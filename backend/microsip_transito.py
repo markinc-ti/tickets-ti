@@ -136,7 +136,7 @@ def pendientes(config, almacen_id):
             parte = ids_f[i:i + 300]
             cur.execute(f"SELECT OBSERVACION_FALTANTE_ID FROM OBS_RESUELTAS_TRASPASO_IN WHERE OBSERVACION_FALTANTE_ID IN ({','.join('?' * len(parte))})", parte)
             ya.update(r[0] for r in cur.fetchall())
-        hoy = datetime.date.today()
+        hoy = esc._ahora().date()
         sin_recibir, lista = [], []
         for t in trs:
             if t["estatus"] in ("E", "P") and t["envio"]:
@@ -294,7 +294,7 @@ def sin_recibir_todos(config):
                        GROUP BY t.TRASPASO_IN_ID, t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID""")
         filas = cur.fetchall()
         alms = _nombres(cur, "ALMACENES", "ALMACEN_ID", [f[3] for f in filas] + [f[4] for f in filas])
-        hoy = datetime.date.today()
+        hoy = esc._ahora().date()
         out = []
         for i, f, fe, o, d, n, u, v in filas:
             fecha = fe if isinstance(fe, datetime.date) else (datetime.date.fromisoformat(str(fe)[:10]) if fe else hoy)

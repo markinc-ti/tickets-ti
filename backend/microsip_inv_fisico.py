@@ -35,7 +35,7 @@ def _en(ids):
 
 def _ventas(cur, almacen_id, dias, ids=None):
     """Piezas vendidas por artículo en ese almacén en los últimos `dias` (punto de venta + facturas/remisiones)."""
-    desde = datetime.date.today() - datetime.timedelta(days=int(dias))
+    desde = esc._ahora().date() - datetime.timedelta(days=int(dias))
     v = {}
     cur.execute("""SELECT d.ARTICULO_ID, SUM(d.UNIDADES - COALESCE(d.UNIDADES_DEV, 0)) FROM DOCTOS_PV_DET d
                    JOIN DOCTOS_PV p ON p.DOCTO_PV_ID = d.DOCTO_PV_ID
@@ -168,15 +168,23 @@ def sin_recibir(cur, almacen_id, articulo_id=None):
 
 
 def comprometido(cur, almacen_id, articulo_id):
-    """Unidades comprometidas en pedidos de venta pendientes de ese almacén: (total, [folios])."""
+    """Unidades comprometidas de ese almacén: pedidos de venta pendientes y traspasos creados que todavía no se envían
+    (estatus P: la mercancía sigue físicamente aquí). (total, [folios])."""
+    filas = []
     try:
         cur.execute("""SELECT p.FOLIO, SUM(d.UNIDADES_COMPROM) FROM DOCTOS_VE_DET d JOIN DOCTOS_VE p ON p.DOCTO_VE_ID = d.DOCTO_VE_ID
                        WHERE p.TIPO_DOCTO = 'P' AND COALESCE(p.ESTATUS, 'P') NOT IN ('S', 'C') AND p.ALMACEN_ID = ?
                          AND d.ARTICULO_ID = ? AND d.UNIDADES_COMPROM > 0 GROUP BY p.FOLIO""", (almacen_id, articulo_id))
-        filas = cur.fetchall()
+        filas += cur.fetchall()
     except Exception:
-        return 0.0, []
-    return sum(_f(u) for _f_, u in filas), [_t(f) for f, _u in filas]
+        pass
+    try:
+        cur.execute("""SELECT t.FOLIO, SUM(d.UNIDADES) FROM TRASPASOS_IN_DET d JOIN TRASPASOS_IN t ON t.TRASPASO_IN_ID = d.TRASPASO_IN_ID
+                       WHERE t.ESTATUS = 'P' AND t.ALMACEN_ORIGEN_ID = ? AND d.ARTICULO_ID = ? GROUP BY t.FOLIO""", (almacen_id, articulo_id))
+        filas += cur.fetchall()
+    except Exception:
+        pass
+    return sum(_f(u) for _x, u in filas), [_t(f) for f, _u in filas]
 
 
 def _costo(cur, articulo_id, almacen_id, costo_capas=0.0):
@@ -326,7 +334,7 @@ def aplicar(config, **kw):
         if queda is None:
             queda = sum(m["despues"] for m in r.get("movimientos") or []) if not r.get("sin_cambios") else r.get("existencia_antes")
         if queda is not None and queda < comp:
-            r.setdefault("avisos", []).append(f"Hay {comp:g} comprometidas en pedidos ({', '.join(pedidos[:4])}) y queda {queda:g}: "
+            r.setdefault("avisos", []).append(f"Hay {comp:g} comprometidas en pedidos o traspasos por enviar ({', '.join(pedidos[:4])}) y queda {queda:g}: "
                                               "esos pedidos no se podrán surtir completos. ¿Contaste también lo apartado?")
     return r
 

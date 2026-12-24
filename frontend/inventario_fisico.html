@@ -222,7 +222,7 @@ function panelArt() {
   const bloq = (a.sin_recibir || []).length > 0;
   $('main').innerHTML = banner() + (bloq ? `<div class="base bloq" style="background:#fdecec; color:var(--rojo); border-color:#f0c4c4;">🚚 Este producto viene en ${a.sin_recibir.map(x => `<b>${esc(x.folio)}</b> (${num(x.unidades)}, ${esc(x.fecha)})`).join(', ')}, que todavía no se recibe.
       Recíbelo primero en Microsip (Recepción de mercancía) y luego cuéntalo: si lo cuentas antes, al recibirlo la existencia queda al doble.</div>` : '') +
-    (a.comprometido > 0 ? `<div class="base pruebas">📌 Hay <b>${num(a.comprometido)}</b> comprometidas en pedidos (${a.pedidos.slice(0, 5).map(esc).join(', ')}). El inventario no cambia los pedidos: <b>cuenta también lo que esté apartado</b> para esos pedidos.</div>` : '') + `<div class="tarjeta">
+    (a.comprometido > 0 ? `<div class="base pruebas">📌 Hay <b>${num(a.comprometido)}</b> comprometidas en pedidos o traspasos por enviar (${a.pedidos.slice(0, 5).map(esc).join(', ')}). El inventario no cambia los pedidos ni los traspasos: <b>cuenta también lo que esté apartado</b> (sigue físicamente aquí hasta que se envíe o se surta).</div>` : '') + `<div class="tarjeta">
       <div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(a.nombre)}</h2>
         <div class="muted">${esc(a.clave)} · ${a.seguimiento === 'S' ? 'lleva SERIE' : a.seguimiento ? 'lleva LOTE' : 'NO lleva lote'} · ${esc(a.unidad)} · almacén ${esc(a.almacen)} · costo ${dinero(a.costo)}</div></div>
         <button onclick="cerrar()">← Otro producto</button></div>

@@ -231,8 +231,8 @@ def _discreto_pieza(esq, pieza_id, lote, caducidad):
 
 def _documento(esq, concepto_id, naturaleza, almacen_id, folio, descripcion, plantilla_hdr, plantilla_det, renglon, desglose):
     """Inserta encabezado + renglón + desglose de lotes (sin aplicar). Regresa (docto_in_id, docto_in_det_id)."""
-    hoy = datetime.date.today()
     ahora = esc._ahora()
+    hoy = ahora.date()
     hdr = {"CONCEPTO_IN_ID": concepto_id, "ALMACEN_ID": almacen_id, "FOLIO": folio, "FECHA": hoy, "NATURALEZA_CONCEPTO": naturaleza,
            "DESCRIPCION": descripcion, "APLICADO": "N", "CANCELADO": "N", "CONTABILIZADO": "N", "SISTEMA_ORIGEN": "IN",
            "ALMACEN_DESTINO_ID": None, "FECHA_HORA_CREACION": ahora, "FECHA_HORA_ULT_MODIF": ahora,

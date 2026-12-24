@@ -149,7 +149,12 @@ class _Esquema:
 
 
 def _ahora():
-    return datetime.datetime.now().replace(microsecond=0)
+    """Hora de México (Microsip guarda hora local; el servidor de Render está en UTC)."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.datetime.now(ZoneInfo("America/Mexico_City")).replace(microsecond=0, tzinfo=None)
+    except Exception:
+        return datetime.datetime.now().replace(microsecond=0)
 
 
 def _insertar(esq, tabla, valores, plantilla=None, copiar=(), id_col=None, generador=None):
