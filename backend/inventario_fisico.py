@@ -19,6 +19,7 @@ import auth
 import db
 import microsip
 import microsip_inv_fisico as mif
+import microsip_transito as mt
 import paquete_piezas as pp
 
 router = APIRouter()
@@ -70,6 +71,18 @@ def _asegurar():
                 folio_entrada TEXT, folio_salida TEXT,
                 costo_entrada NUMERIC, costo_salida NUMERIC,
                 detalle TEXT                     -- JSON: movimientos por lote
+            );
+            CREATE TABLE IF NOT EXISTS if_mermas (
+                id SERIAL PRIMARY KEY,
+                empresa_id INTEGER NOT NULL,
+                usuario_id INTEGER,
+                usuario TEXT,
+                creado_en TIMESTAMP DEFAULT NOW(),
+                base TEXT,
+                punto_id INTEGER, punto TEXT,
+                traspaso TEXT, folio_merma TEXT,
+                unidades NUMERIC, costo_total NUMERIC, observaciones INTEGER,
+                detalle TEXT                     -- JSON: lo que salió de tránsito
             );""")
         conn.commit()
         cur.close(); conn.close()
@@ -211,8 +224,6 @@ def api_articulo(articulo_id: int, u: dict = Depends(usar)):
         r = mif.detalle(cfg, pt["almacen_id"], articulo_id)
     except Exception as e:
         raise pp._err(e)
-    if r["seguimiento"] not in ("L", "S"):
-        raise HTTPException(status_code=400, detail=f"{r['nombre']} no lleva lote ni serie en Microsip.")
     return {**r, "almacen_id": pt["almacen_id"], "almacen": pt.get("almacen_nombre")}
 
 
@@ -272,6 +283,53 @@ def api_aplicar(datos: AplicarIn, u: dict = Depends(usar)):
     return r
 
 
+@router.get("/api/inventarios/fisico/transito")
+def api_transito(recargar: bool = False, u: dict = Depends(usar)):
+    """Traspasos a mi almacén con observaciones sin resolver o mercancía que se quedó en tránsito, y envíos sin recibir."""
+    cfg = pp._microsip(u)
+    pt = _punto(u)
+    llave = ("tr", u["empresa_id"], pt["almacen_id"], bool(cfg.get("_pruebas")))
+    hit = _CACHE.get(llave)
+    if recargar or not hit or time.time() - hit[0] > 180:
+        try:
+            datos = mt.pendientes(cfg, pt["almacen_id"])
+        except Exception as e:
+            raise pp._err(e)
+        _CACHE[llave] = hit = (time.time(), datos)
+    d = hit[1]
+    return {**d, "valor": round(sum(t["valor"] for t in d["traspasos"]), 2), "actualizado": time.strftime("%H:%M", time.localtime(hit[0]))}
+
+
+class ResolverIn(BaseModel):
+    traspaso_id: int
+    probar: bool = False
+
+
+@router.post("/api/inventarios/fisico/transito/resolver")
+def api_resolver(datos: ResolverIn, u: dict = Depends(usar)):
+    cfg = pp._microsip(u)
+    m = _cfg(u["empresa_id"])
+    pruebas = bool(cfg.get("_pruebas"))
+    if not datos.probar and not pruebas and not m["real_activo"]:
+        raise HTTPException(status_code=403, detail="La base real todavía no está activada para Inventarios físicos: solo puedes «Probar».")
+    pt = _punto(u)
+    try:
+        r = mt.resolver(cfg, traspaso_id=datos.traspaso_id, almacen_id=pt["almacen_id"], usuario=u.get("username") or "TICKETS-TI",
+                        probar=datos.probar)
+    except Exception as e:
+        raise pp._err(e)
+    if r.get("guardado"):
+        mm = r.get("merma") or {}
+        _q("""INSERT INTO if_mermas (empresa_id, usuario_id, usuario, base, punto_id, punto, traspaso, folio_merma, unidades, costo_total,
+                                     observaciones, detalle) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+           (u["empresa_id"], u["id"], u.get("nombre_completo") or u.get("username"), "pruebas" if pruebas else "real", pt["id"], pt["nombre"],
+            r["folio_traspaso"], mm.get("folio"), mm.get("unidades") or 0, mm.get("costo_total") or 0, r.get("observaciones") or 0,
+            json.dumps([{"articulo_id": s_["articulo_id"], "unidades": s_["unidades"], "lotes": [l["lote"] for l in s_["lotes"]]} for s_ in r["sobrantes"]],
+                       ensure_ascii=False)), commit=True)
+        _CACHE.pop(("tr", u["empresa_id"], pt["almacen_id"], pruebas), None)
+    return r
+
+
 @router.get("/api/inventarios/fisico/historial")
 def api_historial(u: dict = Depends(usar)):
     ids = [p["id"] for p in u.get("puntos_if") or []]
@@ -289,7 +347,15 @@ def api_historial(u: dict = Depends(usar)):
             f["detalle"] = json.loads(f.get("detalle") or "[]")
         except ValueError:
             f["detalle"] = []
-    return {"conteos": filas}
+    sqlm = """SELECT id, usuario, creado_en, base, punto, traspaso, folio_merma, unidades, costo_total, observaciones FROM if_mermas WHERE empresa_id = %s"""
+    if u["permiso_if"] == "admin":
+        mermas = _q(sqlm + " ORDER BY id DESC LIMIT 200", (u["empresa_id"],), todos=True) or []
+    else:
+        mermas = _q(sqlm + " AND punto_id = ANY(%s) ORDER BY id DESC LIMIT 200", (u["empresa_id"], ids or [0]), todos=True) or []
+    for f in mermas:
+        f["creado_en"] = f["creado_en"].strftime("%Y-%m-%d %H:%M") if f.get("creado_en") else None
+        f["unidades"], f["costo_total"] = float(f["unidades"] or 0), float(f["costo_total"] or 0)
+    return {"conteos": filas, "mermas": mermas}
 
 
 # ---------------------------------------------------------------- administración

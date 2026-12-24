@@ -1,0 +1,282 @@
+"""Inventarios físicos → 🚚 Tránsito: lo que se quedó en «Traspaso sucursal - Mercancía en tránsito» por recepciones
+con observación (faltantes) y traspasos enviados que no se han recibido.
+
+Cómo lo hace Microsip (visto en la base real):
+- Envío: DOCTO_IN «Traspaso (salida)» del almacén origen al almacén de tránsito (TRASPASOS_IN.DOCTO_IN_ID).
+- Recepción con el escáner: DOCTO_IN «Traspaso (salida)» del almacén de tránsito al destino (DOCTO_IN_ID_RECEP).
+  Lo que no se escaneó queda en tránsito y la diferencia queda en OBSERVACIONES_VERIF_ART (RESUELTA = false).
+- Resolver como merma: DOCTO_IN «Merma por tránsito» (salida del almacén de tránsito, sucursal «Mercancía en tránsito»,
+  serie MC) + OBS_RESUELTAS_TRASPASO_IN (+ _DISC por lote) + AJUSTES_TRASPASO_IN tipo «M», y la observación RESUELTA.
+Aquí se hace lo mismo. Al final se revisa la existencia de cada lote en tránsito; si no cuadra, ROLLBACK.
+"""
+import datetime
+
+import microsip_escritura as esc
+import microsip_paquete_piezas as mpp
+from microsip_paquete_piezas import _t, _f, _iso
+
+MERMA = "MERMA POR TRÁNSITO"
+
+
+def _resuelta(v):
+    return v is True or str(v).strip().upper() in ("S", "1", "T", "TRUE")
+
+
+def _almacen_transito(cur):
+    cur.execute("SELECT ALMACEN_ID, NOMBRE FROM ALMACENES")
+    for a, n in cur.fetchall():
+        if "TRANSITO" in _t(n).upper().replace("Á", "A") or "TRÁNSITO" in _t(n).upper():
+            return a
+    return None
+
+
+def _concepto_merma(cur):
+    cur.execute("SELECT CONCEPTO_IN_ID, NOMBRE, NATURALEZA FROM CONCEPTOS_IN")
+    for c, n, nat in cur.fetchall():
+        nn = _t(n).upper().replace("Á", "A")
+        if "MERMA" in nn and "TRANSITO" in nn and _t(nat) == "S":
+            return c
+    raise esc.ErrorMicrosip("Conceptos", "No existe el concepto «Merma por tránsito» en esta base de Microsip")
+
+
+def _por_articulo(cur, docto_id):
+    """{articulo_id: {"unidades", "costo", "lotes": {art_discreto_id: unidades}}} de un DOCTO_IN."""
+    out = {}
+    if not docto_id:
+        return out
+    cur.execute("SELECT DOCTO_IN_DET_ID, ARTICULO_ID, UNIDADES, COSTO_UNITARIO FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ?", (docto_id,))
+    dets = cur.fetchall()
+    for det, art, uds, costo in dets:
+        x = out.setdefault(art, {"unidades": 0.0, "costo": 0.0, "lotes": {}})
+        x["unidades"] += _f(uds)
+        x["costo"] = x["costo"] or _f(costo)
+        cur.execute("SELECT ART_DISCRETO_ID, UNIDADES FROM DESGLOSE_EN_DISCRETOS WHERE DOCTO_IN_DET_ID = ?", (det,))
+        for d, u in cur.fetchall():
+            x["lotes"][d] = x["lotes"].get(d, 0.0) + _f(u)
+    return out
+
+
+def _sobrantes(cur, tr, transito):
+    """Lo que de ese traspaso sigue en tránsito: enviado − recibido − mermas ya hechas, sin pasar de lo que hay en tránsito."""
+    env = _por_articulo(cur, tr["envio"])
+    rec = _por_articulo(cur, tr["recepcion"])
+    cur.execute("SELECT DOCTO_IN_ID FROM AJUSTES_TRASPASO_IN WHERE TRASPASO_IN_ID = ? AND TIPO = 'M'", (tr["id"],))
+    mermas = [_por_articulo(cur, d) for (d,) in cur.fetchall()]
+    out = []
+    for art, e in env.items():
+        r = rec.get(art, {"unidades": 0.0, "lotes": {}})
+        m_uds = sum(m.get(art, {}).get("unidades", 0.0) for m in mermas)
+        falta = round(e["unidades"] - r["unidades"] - m_uds, 6)
+        if falta <= 0.0001:
+            continue
+        lotes = []
+        if e["lotes"]:
+            for d, u in e["lotes"].items():
+                q = u - r["lotes"].get(d, 0.0) - sum(m.get(art, {}).get("lotes", {}).get(d, 0.0) for m in mermas)
+                if q > 0.0001:
+                    cur.execute("SELECT COALESCE(SUM(EXISTENCIA), 0) FROM EXIS_DISCRETOS WHERE ART_DISCRETO_ID = ? AND ALMACEN_ID = ?", (d, transito))
+                    hay = _f(cur.fetchone()[0])
+                    q = min(q, hay)
+                    if q > 0.0001:
+                        cur.execute("SELECT TRIM(CLAVE), FECHA FROM ARTICULOS_DISCRETOS WHERE ART_DISCRETO_ID = ?", (d,))
+                        c = cur.fetchone() or ("", None)
+                        lotes.append({"art_discreto_id": d, "lote": _t(c[0]), "caducidad": _iso(c[1]), "unidades": q})
+            falta = sum(x["unidades"] for x in lotes)
+        else:
+            hay, _c = mpp.existencia(cur, art, transito)
+            falta = min(falta, hay)
+        if falta > 0.0001:
+            out.append({"articulo_id": art, "unidades": round(falta, 6), "costo": e["costo"], "lotes": lotes})
+    return out
+
+
+def _traspasos(cur, almacen_id, solo_id=None):
+    sql = """SELECT TRASPASO_IN_ID, FOLIO, FECHA, ESTATUS, ALMACEN_ORIGEN_ID, ALMACEN_DESTINO_ID, DOCTO_IN_ID, DOCTO_IN_ID_RECEP
+             FROM TRASPASOS_IN WHERE """ + ("TRASPASO_IN_ID = ?" if solo_id else "ALMACEN_DESTINO_ID = ?")
+    cur.execute(sql, (solo_id or almacen_id,))
+    return [{"id": i, "folio": _t(f), "fecha": _iso(fe), "estatus": _t(s), "origen_id": o, "destino_id": d, "envio": e, "recepcion": r}
+            for i, f, fe, s, o, d, e, r in cur.fetchall()]
+
+
+def _observaciones(cur, ids):
+    out = {}
+    for i in range(0, len(ids), 300):
+        parte = ids[i:i + 300]
+        cur.execute(f"""SELECT OBSERVACION_VERIF_ART_ID, DOCTO_ID, ARTICULO_ID, UNID_ESPERADAS, UNID_ACEPTADAS, DIF_EN_DISCRETOS,
+                               RESUELTA, OBSERVACIONES FROM OBSERVACIONES_VERIF_ART
+                        WHERE NOM_TABLA = 'TRASPASOS_IN' AND DOCTO_ID IN ({','.join('?' * len(parte))})""", parte)
+        for oid, doc, art, esp, ace, dif, res, txt in cur.fetchall():
+            out.setdefault(doc, []).append({"id": oid, "articulo_id": art, "esperadas": _f(esp), "aceptadas": _f(ace),
+                                            "dif_lotes": _resuelta(dif), "resuelta": _resuelta(res), "comentario": _t(txt).strip()})
+    return out
+
+
+def _nombres(cur, tabla, col_id, ids, col="NOMBRE"):
+    out = {}
+    ids = list({x for x in ids if x})
+    for i in range(0, len(ids), 300):
+        parte = ids[i:i + 300]
+        cur.execute(f"SELECT {col_id}, {col} FROM {tabla} WHERE {col_id} IN ({','.join('?' * len(parte))})", parte)
+        out.update({a: _t(n) for a, n in cur.fetchall()})
+    return out
+
+
+def pendientes(config, almacen_id):
+    """{"traspasos": [con observaciones sin resolver o con mercancía aún en tránsito], "sin_recibir": [...], "transito": almacén}."""
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        transito = _almacen_transito(cur)
+        trs = _traspasos(cur, almacen_id)
+        obs = _observaciones(cur, [t["id"] for t in trs if t["estatus"] == "R"])
+        # faltantes que ya se mandaron a merma (para no recalcular traspasos ya arreglados)
+        ya = set()
+        ids_f = [o["id"] for os_ in obs.values() for o in os_ if o["esperadas"] > o["aceptadas"]]
+        for i in range(0, len(ids_f), 300):
+            parte = ids_f[i:i + 300]
+            cur.execute(f"SELECT OBSERVACION_FALTANTE_ID FROM OBS_RESUELTAS_TRASPASO_IN WHERE OBSERVACION_FALTANTE_ID IN ({','.join('?' * len(parte))})", parte)
+            ya.update(r[0] for r in cur.fetchall())
+        hoy = datetime.date.today()
+        sin_recibir, lista = [], []
+        for t in trs:
+            if t["estatus"] in ("E", "P") and t["envio"]:
+                d = datetime.date.fromisoformat(t["fecha"][:10]) if t["fecha"] else hoy
+                cur.execute("SELECT COUNT(*), COALESCE(SUM(UNIDADES), 0), COALESCE(SUM(COSTO_TOTAL), 0) FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ?", (t["envio"],))
+                n, u, v = cur.fetchone()
+                sin_recibir.append({"folio": t["folio"], "fecha": t["fecha"], "dias": (hoy - d).days, "origen_id": t["origen_id"],
+                                    "articulos": int(n or 0), "unidades": _f(u), "valor": round(_f(v), 2)})
+            if t["estatus"] != "R" or t["id"] not in obs:
+                continue
+            o = obs[t["id"]]
+            pend = [x for x in o if not x["resuelta"]]
+            faltan = [x for x in o if x["esperadas"] > x["aceptadas"] and x["id"] not in ya]
+            sob = _sobrantes(cur, t, transito) if transito and (pend or faltan) else []
+            if not pend and not sob:
+                continue
+            lista.append({**{k: t[k] for k in ("id", "folio", "fecha", "origen_id")}, "observaciones": pend, "sobrantes": sob,
+                          "valor": round(sum(s["unidades"] * s["costo"] for s in sob), 2)})
+        arts = _nombres(cur, "ARTICULOS", "ARTICULO_ID", [x["articulo_id"] for t in lista for x in t["observaciones"] + t["sobrantes"]])
+        alms = _nombres(cur, "ALMACENES", "ALMACEN_ID", [t["origen_id"] for t in lista + sin_recibir])
+        for t in lista + sin_recibir:
+            t["origen"] = alms.get(t["origen_id"], str(t["origen_id"]))
+        for t in lista:
+            for x in t["observaciones"] + t["sobrantes"]:
+                x["nombre"] = arts.get(x["articulo_id"], str(x["articulo_id"]))
+        lista.sort(key=lambda t: t["fecha"] or "")
+        sin_recibir.sort(key=lambda t: -t["dias"])
+        return {"traspasos": lista, "sin_recibir": sin_recibir, "transito_id": transito}
+    finally:
+        con.close()
+
+
+def resolver(config, *, traspaso_id, almacen_id, usuario=None, probar=False):
+    """Lo que falta de ese traspaso sale de tránsito como «Merma por tránsito» y sus observaciones quedan resueltas."""
+    con = esc._conectar(config)
+    try:
+        cur = con.cursor()
+        esq = esc._Esquema(cur, usuario)
+        trs = _traspasos(cur, None, traspaso_id)
+        if not trs:
+            raise esc.ErrorMicrosip("Traspaso", "No encontré el traspaso en Microsip")
+        t = trs[0]
+        if t["destino_id"] != almacen_id:
+            raise esc.ErrorMicrosip("Traspaso", "Ese traspaso no es para el almacén de tu sucursal")
+        if t["estatus"] != "R":
+            raise esc.ErrorMicrosip("Traspaso", "Ese traspaso todavía no se recibe: recíbelo primero en Microsip")
+        transito = _almacen_transito(cur)
+        if not transito:
+            raise esc.ErrorMicrosip("Almacén", "No encontré el almacén de mercancía en tránsito")
+        obs = _observaciones(cur, [t["id"]]).get(t["id"], [])
+        sob = _sobrantes(cur, t, transito)
+        ahora = esc._ahora()
+        resultado = {"probar": probar, "base_pruebas": bool(config.get("_pruebas")), "folio_traspaso": t["folio"], "merma": None,
+                     "observaciones": len([o for o in obs if not o["resuelta"]]), "sobrantes": sob}
+        antes = {}
+        if sob:
+            conc = _concepto_merma(cur)
+            pl, pld = mpp._plantilla(esq, conc, transito)
+            folio = mpp._folio(esq, conc, pl)
+            texto = f"Ajuste de salida por mermas en tránsito del traspaso entre sucursales: {t['folio']} (tickets-ti)"
+            hdr = {"CONCEPTO_IN_ID": conc, "ALMACEN_ID": transito, "FOLIO": folio, "FECHA": ahora.date(), "NATURALEZA_CONCEPTO": "S",
+                   "DESCRIPCION": texto, "APLICADO": "N", "CANCELADO": "N", "CONTABILIZADO": "N", "SISTEMA_ORIGEN": "IN",
+                   "ALMACEN_DESTINO_ID": None, "FECHA_HORA_CREACION": ahora, "FECHA_HORA_ULT_MODIF": ahora,
+                   "USUARIO_CREADOR": esq.usuario, "USUARIO_ULT_MODIF": esq.usuario, "SUCURSAL_ID": pl.get("SUCURSAL_ID")}
+            doc = esc._insertar(esq, "DOCTOS_IN", hdr, plantilla=pl, copiar=("FORMA_EMITIDA",), id_col="DOCTO_IN_ID", generador="ID_DOCTOS")
+            claves = {}
+            total = 0.0
+            for s in sob:
+                cur.execute("SELECT FIRST 1 CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID = ?", (s["articulo_id"],))
+                r = cur.fetchone()
+                claves[s["articulo_id"]] = _t(r[0]) if r else ""
+                costo = s["costo"]
+                if costo <= 0:
+                    costo = mpp.existencia(cur, s["articulo_id"], transito)[1] or mpp._costo_ultimo(cur, s["articulo_id"], transito)
+                det = esc._insertar(esq, "DOCTOS_IN_DET", {"DOCTO_IN_ID": doc, "ALMACEN_ID": transito, "CONCEPTO_IN_ID": conc, "TIPO_MOVTO": "S",
+                                                           "FECHA": ahora.date(), "APLICADO": "N", "CANCELADO": "N", "ARTICULO_ID": s["articulo_id"],
+                                                           "CLAVE_ARTICULO": claves[s["articulo_id"]], "UNIDADES": s["unidades"],
+                                                           "COSTO_UNITARIO": round(costo, 6), "COSTO_TOTAL": round(costo * s["unidades"], 2)},
+                                    plantilla=pld, copiar=("METODO_COSTEO", "COSTEO_PEND", "PEDIMENTO_PEND", "ROL"),
+                                    id_col="DOCTO_IN_DET_ID", generador="ID_DOCTOS")
+                total += costo * s["unidades"]
+                s["det"] = det
+                for l in s["lotes"]:
+                    esc._insertar(esq, "DESGLOSE_EN_DISCRETOS", {"DOCTO_IN_DET_ID": det, "ART_DISCRETO_ID": l["art_discreto_id"], "UNIDADES": l["unidades"]},
+                                  id_col="DESGLOSE_DISCRETO_ID", generador="ID_DOCTOS")
+                    antes[l["art_discreto_id"]] = mpp._exis_lote(cur, l["art_discreto_id"], transito)
+                if not s["lotes"]:
+                    antes[("art", s["articulo_id"])] = mpp.existencia(cur, s["articulo_id"], transito)[0]
+            mpp._aplicar(esq, doc)
+            # Revisión: ¿salió de tránsito lo que debía?
+            problemas = []
+            for s in sob:
+                for l in s["lotes"]:
+                    d = mpp._exis_lote(cur, l["art_discreto_id"], transito)
+                    if abs((antes[l["art_discreto_id"]] - d) - l["unidades"]) > 0.001:
+                        problemas.append(f"{s['nombre'] if 'nombre' in s else s['articulo_id']} lote {l['lote']}: {antes[l['art_discreto_id']]:g} → {d:g}")
+                if not s["lotes"]:
+                    d = mpp.existencia(cur, s["articulo_id"], transito)[0]
+                    if abs((antes[("art", s["articulo_id"])] - d) - s["unidades"]) > 0.001:
+                        problemas.append(f"artículo {s['articulo_id']}: {antes[('art', s['articulo_id'])]:g} → {d:g}")
+            if problemas:
+                con.rollback()
+                resultado.update(guardado=False, error="Microsip no sacó de tránsito lo esperado (" + "; ".join(problemas) + "). No se guardó nada.")
+                return resultado
+            esc._insertar(esq, "AJUSTES_TRASPASO_IN", {"TRASPASO_IN_ID": t["id"], "TIPO": "M", "DOCTO_IN_ID": doc}, id_col="AJUSTE_TRASPASO_ID")
+            for s in sob:
+                o = next((x for x in obs if x["articulo_id"] == s["articulo_id"] and x["esperadas"] > x["aceptadas"]), None) or \
+                    next((x for x in obs if x["articulo_id"] == s["articulo_id"]), None)
+                if not o:
+                    continue
+                rid = esc._insertar(esq, "OBS_RESUELTAS_TRASPASO_IN",
+                                    {"OBSERVACION_FALTANTE_ID": o["id"], "UNIDADES": s["unidades"], "ES_MERMA": True,
+                                     "DOCTO_IN_DET_AJUSTE_SAL_ID": s["det"], "USUARIO_RESUELVE": esq.usuario, "FECHA_HORA_RESUELTA": ahora},
+                                    id_col="OBS_RESUELTA_TRASPASO_IN_ID")
+                for l in s["lotes"]:
+                    esc._insertar(esq, "OBS_RESUELTAS_TRASP_IN_DISC", {"OBS_RESUELTA_TRASPASO_IN_ID": rid, "ART_DISCRETO_ID": l["art_discreto_id"],
+                                                                       "UNIDADES": l["unidades"]}, id_col="OBS_RESUELTA_TRASP_IN_DISC_ID")
+            resultado["merma"] = {"folio": folio, "docto_in_id": doc, "unidades": sum(s["unidades"] for s in sob), "costo_total": round(total, 2)}
+        for o in obs:
+            if not o["resuelta"]:
+                cur.execute("UPDATE OBSERVACIONES_VERIF_ART SET RESUELTA = ?, USUARIO_RESUELVE = ?, FECHA_HORA_RESUELTA = ? "
+                            "WHERE OBSERVACION_VERIF_ART_ID = ?", (True, esq.usuario, ahora, o["id"]))
+        if not sob and not resultado["observaciones"]:
+            con.rollback()
+            resultado.update(guardado=False, sin_cambios=True)
+            return resultado
+        for s in sob:
+            s.pop("det", None)
+        if probar:
+            con.rollback()
+            resultado["guardado"] = False
+        else:
+            con.commit()
+            resultado["guardado"] = True
+        return resultado
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()

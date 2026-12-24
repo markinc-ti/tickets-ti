@@ -118,17 +118,17 @@ def problemas(config, almacen_id, dias=90):
         dudosos += [a for a, p in por.items() if a not in malos and a not in totales and abs(p["suma"]) > 0.001]
         arts = _articulos(cur, list(malos) + dudosos)
         for a in dudosos:
-            if a in arts and arts[a]["seguimiento"] in ("L", "S"):
+            if a in arts and (arts[a]["seguimiento"] in ("L", "S") or totales.get(a, (0, 0))[0] < 0):
                 malos[a] = dict(por.get(a, vacio))
         ventas = _ventas(cur, almacen_id, dias)
         out = []
         for a, p in malos.items():
             art = arts.get(a)
-            if not art or art["seguimiento"] not in ("L", "S"):
-                continue
             ex, valor = totales.get(a, (0.0, 0.0))
+            if not art or (art["seguimiento"] not in ("L", "S") and ex >= 0):
+                continue
             costo = valor / ex if ex > 0 and valor > 0 else 0.0
-            sin_asignar = round(ex - p["suma"], 6)
+            sin_asignar = round(ex - p["suma"], 6) if art["seguimiento"] in ("L", "S") else 0.0
             motivos = []
             if p["sin_lote"]:
                 motivos.append(f"{'SIN SERIE' if art['seguimiento'] == 'S' else 'SIN LOTE'} {p['sin_lote']:g}")
@@ -137,7 +137,7 @@ def problemas(config, almacen_id, dias=90):
             if abs(sin_asignar) > 0.001:
                 motivos.append(f"{sin_asignar:g} sin ningún {'serie' if art['seguimiento'] == 'S' else 'lote'} asignado")
             if ex < 0:
-                motivos.append(f"existencia {ex:g}")
+                motivos.append(f"existencia {ex:g}" + ("" if art["seguimiento"] in ("L", "S") else " (no lleva lote)"))
             out.append({**{k: art[k] for k in ("articulo_id", "nombre", "unidad", "seguimiento", "clave", "claves")},
                         "existencia": ex, "sin_lote": p["sin_lote"], "negativo": p["negativo"], "lotes_negativos": p["lotes_negativos"],
                         "buenos": p["buenos"], "sin_asignar": sin_asignar, "ventas": ventas.get(a, 0.0),
@@ -146,6 +146,19 @@ def problemas(config, almacen_id, dias=90):
         return out
     finally:
         con.close()
+
+
+def _costo(cur, articulo_id, almacen_id, costo_capas=0.0):
+    """Costo para el inventario: promedio de capas del almacén → último costo en el almacén → último costo en cualquier almacén."""
+    if costo_capas > 0:
+        return costo_capas
+    c = mpp._costo_ultimo(cur, articulo_id, almacen_id)
+    if c > 0:
+        return c
+    cur.execute("""SELECT FIRST 1 COSTO_UNITARIO FROM DOCTOS_IN_DET WHERE ARTICULO_ID = ? AND COSTO_UNITARIO > 0
+                   AND COALESCE(CANCELADO, 'N') = 'N' ORDER BY FECHA DESC, DOCTO_IN_DET_ID DESC""", (articulo_id,))
+    r = cur.fetchone()
+    return _f(r[0]) if r else 0.0
 
 
 def _discretos(cur, articulo_id, almacen_id):
@@ -165,11 +178,11 @@ def detalle(config, almacen_id, articulo_id, dias=90):
         if not art:
             raise esc.ErrorMicrosip("Artículo", "No encontré el artículo en Microsip")
         exis, costo = mpp.existencia(cur, articulo_id, almacen_id)
-        if costo <= 0:
-            costo = mpp._costo_ultimo(cur, articulo_id, almacen_id)
-        ls = sorted(_discretos(cur, articulo_id, almacen_id), key=lambda x: (not x["malo"], x["existencia"] >= 0, x["caducidad"] or "9999", x["lote"]))
+        costo = _costo(cur, articulo_id, almacen_id, costo)
+        ls = sorted(_discretos(cur, articulo_id, almacen_id), key=lambda x: (not x["malo"], x["existencia"] >= 0, x["caducidad"] or "9999", x["lote"])) \
+            if art["seguimiento"] in ("L", "S") else []
         return {**art, "existencia": exis, "costo": round(costo, 4), "lotes": ls,
-                "sin_asignar": round(exis - sum(x["existencia"] for x in ls), 6),
+                "sin_asignar": round(exis - sum(x["existencia"] for x in ls), 6) if art["seguimiento"] in ("L", "S") else 0.0,
                 "ventas": _ventas(cur, almacen_id, dias).get(articulo_id, 0.0)}
     finally:
         con.close()
@@ -212,6 +225,56 @@ def _discreto(esq, articulo_id, clave, tipo, caducidad):
     return esc._insertar(esq, "ARTICULOS_DISCRETOS", valores, id_col="ART_DISCRETO_ID", generador="ID_CATALOGOS"), True
 
 
+def _aplicar_sin_lote(esq, con, cur, config, art, almacen_id, sucursal_id, conteo, sin_existencia, descripcion, probar):
+    """Producto que no lleva lote ni serie (p. ej. en negativo): queda con la cantidad contada."""
+    articulo_id = art["articulo_id"]
+    contado = 0.0 if sin_existencia else sum(_f(x.get("cantidad")) for x in (conteo or []))
+    if not sin_existencia and not conteo:
+        raise esc.ErrorMicrosip("Conteo", "Pon cuántos hay o marca «No hay»")
+    if contado < 0:
+        raise esc.ErrorMicrosip("Conteo", "No puede haber cantidades negativas")
+    exis_antes, costo = mpp.existencia(cur, articulo_id, almacen_id)
+    costo = _costo(cur, articulo_id, almacen_id, costo)
+    delta = round(contado - exis_antes, 6)
+    resultado = {"probar": probar, "base_pruebas": bool(config.get("_pruebas")), "articulo": art["nombre"], "clave": art["clave"],
+                 "existencia_antes": exis_antes, "entrada": None, "salida": None, "sin_asignar": 0.0,
+                 "movimientos": [{"disc": None, "lote": "(no lleva lote)", "antes": exis_antes, "despues": contado, "delta": delta, "nuevo": False}]}
+    if abs(delta) < 0.001:
+        con.rollback()
+        resultado.update(guardado=False, sin_cambios=True, movimientos=[])
+        return resultado
+    if costo <= 0 and delta > 0:
+        resultado["avisos"] = ["No encontré costo de este artículo en el almacén: la entrada va a costo 0. Revisa el costo en Microsip después."]
+    conc, nat, llave = (CONCEPTO_ENTRADA, "E", "entrada") if delta > 0 else (CONCEPTO_SALIDA, "S", "salida")
+    pl, pld = mpp._plantilla(esq, conc, almacen_id)
+    if sucursal_id:
+        pl = dict(pl, SUCURSAL_ID=sucursal_id)
+    folio = mpp._folio(esq, conc, pl, bool(sucursal_id))
+    uds = abs(delta)
+    doc, det = mpp._documento(esq, conc, nat, almacen_id, folio, f"{_t(descripcion) or 'Inventario físico'} (tickets-ti)", pl, pld,
+                              {"ARTICULO_ID": articulo_id, "CLAVE_ARTICULO": art["clave"], "UNIDADES": uds,
+                               "COSTO_UNITARIO": round(costo, 6), "COSTO_TOTAL": round(costo * uds, 2)}, [])
+    mpp._aplicar(esq, doc)
+    cur.execute("SELECT COSTO_TOTAL FROM DOCTOS_IN_DET WHERE DOCTO_IN_DET_ID = ?", (det,))
+    r = cur.fetchone()
+    resultado[llave] = {"folio": folio, "docto_in_id": doc, "unidades": uds, "costo_total": round(_f(r[0]) if r else costo * uds, 2)}
+    exis_despues, _ = mpp.existencia(cur, articulo_id, almacen_id)
+    resultado["existencia_despues"] = exis_despues
+    if abs(exis_despues - contado) > 0.001:
+        con.rollback()
+        resultado.update(guardado=False, problemas=[f"quedó en {exis_despues:g}"],
+                         error=f"Microsip dejó la existencia en {exis_despues:g} (debía quedar {contado:g}). No se guardó nada.")
+        return resultado
+    resultado["problemas"] = []
+    if probar:
+        con.rollback()
+        resultado["guardado"] = False
+    else:
+        con.commit()
+        resultado["guardado"] = True
+    return resultado
+
+
 def aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, sin_existencia=False,
             usuario=None, descripcion="", probar=False):
     """conteo = [{"lote": "...", "cantidad": n, "caducidad": "AAAA-MM-DD"|None}] → deja el producto así en ese almacén."""
@@ -224,7 +287,7 @@ def aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, s
             raise esc.ErrorMicrosip("Artículo", "No encontré el artículo en Microsip")
         tipo = art["seguimiento"]
         if tipo not in ("L", "S"):
-            raise esc.ErrorMicrosip("Artículo", "Este artículo no lleva lote ni serie")
+            return _aplicar_sin_lote(esq, con, cur, config, art, almacen_id, sucursal_id, conteo, sin_existencia, descripcion, probar)
         # Lo contado
         objetivo, cads = {}, {}
         if not sin_existencia:
@@ -258,8 +321,7 @@ def aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, s
                 raise esc.ErrorMicrosip("Serie duplicada", "; ".join(dup) + ". Una serie no puede estar en dos almacenes: haz el traspaso "
                                         "desde ese almacén (o su inventario físico) y luego vuelve a contar aquí.")
         exis_antes, costo = mpp.existencia(cur, articulo_id, almacen_id)
-        if costo <= 0:
-            costo = mpp._costo_ultimo(cur, articulo_id, almacen_id)
+        costo = _costo(cur, articulo_id, almacen_id, costo)
         por_clave = {x["lote"].upper(): x for x in actuales}
         movs = []   # (disc_id, clave, antes, despues, delta)
         for k in set(por_clave) | set(objetivo):

@@ -97,12 +97,13 @@ function toast(t) { const d = document.createElement('div'); d.className = 'toas
 const esAdmin = () => S.meta && S.meta.permiso === 'admin';
 const norm = t => String(t || '').trim().toUpperCase();
 const nomLote = () => S.art && S.art.seguimiento === 'S' ? 'serie' : 'lote';
+function cantSinLote(v) { S.conteo = v === '' ? [] : [{ lote: '', cantidad: Math.max(0, +v || 0) }]; panelArt(); }
 
 function tabs() {
-  const t = [['pend', '📋 Por arreglar'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
+  const t = [['pend', '📋 Por arreglar'], ['tran', '🚚 Tránsito'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
   $('tabs').innerHTML = t.map(([k, n]) => `<div class="tab ${S.tab === k ? 'on' : ''}" onclick="irTab('${k}')">${n}</div>`).join('');
 }
-function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : pintar(); }
+function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : k === 'tran' ? transito() : pintar(); }
 
 async function cargarMeta() {
   try { S.meta = await api('/api/inventarios/fisico/meta'); }
@@ -149,7 +150,7 @@ function pintar() {
   const i = S.info;
   $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Escanea o busca el producto que vas a contar</h2>
       <input id="scanArt" placeholder="Escanea la clave (QR o código de barras) o escribe para buscar…" autocomplete="off" autofocus>
-      <div class="muted" style="margin-top:6px;">Aparecen los productos con <b>SIN LOTE / SIN SERIE</b>, lotes en <b>negativo</b> o existencia negativa en este almacén, primero los que <b>más salen</b> (ventas + traspasos de los últimos 90 días). Si escaneas un producto que no está en la lista también lo puedes contar.</div>
+      <div class="muted" style="margin-top:6px;">Aparecen los productos con <b>SIN LOTE / SIN SERIE</b>, lotes en <b>negativo</b>, existencia sin lote asignado o existencia negativa (también productos que no llevan lote) en este almacén, primero los que <b>más salen</b> (ventas + traspasos de los últimos 90 días). Si escaneas un producto que no está en la lista también lo puedes contar.</div>
     </div>
     ${i ? `<div class="kpis" style="margin-bottom:12px;"><div class="kpi"><div class="t">Productos por arreglar</div><div class="v">${num(i.total)}</div></div>
       <div class="kpi"><div class="t">Valor con problema (aprox.)</div><div class="v">${dinero(i.valor)}</div></div>
@@ -198,6 +199,12 @@ function cerrar() { S.art = null; S.res = null; S.conteo = []; S.nohay = false; 
 function plan() {
   // Cómo queda: lo contado tal cual; todo lo demás en 0.
   const a = S.art, obj = {};
+  if (!a.seguimiento) {   // no lleva lote: solo la cantidad
+    const total = S.nohay ? 0 : S.conteo.reduce((x, c) => x + (+c.cantidad || 0), 0);
+    const d = total - a.existencia;
+    const filas = (S.nohay || S.conteo.length) && Math.abs(d) > 1e-9 ? [{ lote: '(no lleva lote)', antes: a.existencia, despues: total, delta: d, nuevo: false }] : [];
+    return { filas, ent: d > 0 ? d : 0, sal: d < 0 ? -d : 0, total };
+  }
   if (!S.nohay) S.conteo.forEach(c => { const k = norm(c.lote); if (k) obj[k] = (obj[k] || 0) + (+c.cantidad || 0); });
   const act = {}; a.lotes.forEach(l => act[norm(l.lote)] = l);
   const filas = [];
@@ -214,7 +221,7 @@ function panelArt() {
   const a = S.art, L = nomLote(), p = plan(), m = S.meta;
   $('main').innerHTML = banner() + `<div class="tarjeta">
       <div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(a.nombre)}</h2>
-        <div class="muted">${esc(a.clave)} · ${a.seguimiento === 'S' ? 'lleva SERIE' : 'lleva LOTE'} · ${esc(a.unidad)} · almacén ${esc(a.almacen)} · costo ${dinero(a.costo)}</div></div>
+        <div class="muted">${esc(a.clave)} · ${a.seguimiento === 'S' ? 'lleva SERIE' : a.seguimiento ? 'lleva LOTE' : 'NO lleva lote'} · ${esc(a.unidad)} · almacén ${esc(a.almacen)} · costo ${dinero(a.costo)}</div></div>
         <button onclick="cerrar()">← Otro producto</button></div>
       <h3>Lo que dice Microsip hoy (existencia ${num(a.existencia)})</h3>
       ${a.lotes.length ? `<table><tr><th>${L === 'serie' ? 'Serie' : 'Lote'}</th><th>Caducidad</th><th style="text-align:right;">Existencia</th></tr>
@@ -225,7 +232,8 @@ function panelArt() {
     </div>
     <div class="tarjeta"><h2>Cuenta lo que hay físicamente</h2>
       <div class="nohay ${S.nohay ? 'on' : ''}" onclick="S.nohay=!S.nohay; panelArt();"><input type="checkbox" style="width:auto;" ${S.nohay ? 'checked' : ''}> <div><b>No hay ninguno</b><div class="muted">Todo lo de este producto en este almacén queda en 0.</div></div></div>
-      ${S.nohay ? '' : `<div class="grid4" style="margin-top:10px;">
+      ${S.nohay ? '' : !a.seguimiento ? `<div style="margin-top:10px; max-width:260px;"><label class="c">¿Cuántos hay? (${esc(a.unidad)})</label>
+        <input id="cantSL" type="number" min="0" step="1" value="${S.conteo.length ? S.conteo[0].cantidad : ''}" onchange="cantSinLote(this.value)" placeholder="Cuenta y escribe la cantidad"></div>` : `<div class="grid4" style="margin-top:10px;">
         <div><label class="c">Escanea el ${L}</label><input id="scanLote" placeholder="QR del ${L} (o escríbelo y ENTER)" autocomplete="off"></div>
         <div><label class="c">Cantidad por lectura</label><input id="cantLote" type="number" min="0" step="1" value="1"></div>
         <div><label class="c">Caducidad (si el ${L} es nuevo)</label><input id="cadLote" type="date"></div></div>
@@ -313,16 +321,66 @@ function resultado(r) {
     ${r.guardado ? '<div style="margin-top:8px;"><button class="pri" onclick="cerrar()">Siguiente producto →</button></div>' : ''}</div>`;
 }
 
+// ---------------------------------------------------------------- tránsito y observaciones de recepción
+async function transito(recargar = false) {
+  $('main').innerHTML = banner() + '<div class="tarjeta">Leyendo traspasos en Microsip… (puede tardar)</div>';
+  try { S.tr = await api('/api/inventarios/fisico/transito' + (recargar ? '?recargar=1' : '')); }
+  catch (e) { $('main').innerHTML = banner() + `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  pintarTransito();
+}
+function pintarTransito() {
+  const d = S.tr, m = S.meta;
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Recepciones con observación para ${esc(m.punto)}</h2>
+      <div class="muted">Cuando al recibir con el escáner algo no llega (o llega con otro lote), Microsip lo deja en <b>«Mercancía en tránsito»</b> con una observación. Aquí ves lo que se quedó allá. <b>No llegó → merma</b> lo saca de tránsito con una <b>Merma por tránsito</b> (folio MC…), igual que en Microsip, y deja resueltas las observaciones del traspaso. Lo que sí llegó pero entró sin lote o con otro lote se arregla después en 📋 Por arreglar.</div>
+      <div class="kpis" style="margin-top:10px;"><div class="kpi"><div class="t">Traspasos con pendiente</div><div class="v">${d.traspasos.length}</div></div>
+        <div class="kpi"><div class="t">Valor que sigue en tránsito</div><div class="v">${dinero(d.valor)}</div></div>
+        <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(d.actualizado)} <button class="mini" onclick="transito(true)">↻</button></div></div></div></div>
+    ${d.traspasos.map(t => `<div class="tarjeta" id="tr${t.id}"><div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(t.folio)}</h2>
+        <div class="muted">${esc(t.fecha)} · de ${esc(t.origen)}</div></div><div><b>${dinero(t.valor)}</b> en tránsito</div></div>
+      ${t.observaciones.length ? `<h3>Observaciones sin resolver</h3><table><tr><th>Producto</th><th style="text-align:right;">Se mandó</th><th style="text-align:right;">Se recibió</th><th>Nota</th></tr>
+        ${t.observaciones.map(o => `<tr><td>${esc(o.nombre)}${o.dif_lotes ? ' <span class="tag warn">otro lote</span>' : ''}</td><td style="text-align:right;">${num(o.esperadas)}</td>
+          <td style="text-align:right;" class="${o.aceptadas < o.esperadas ? 'neg' : o.aceptadas > o.esperadas ? 'pos' : ''}">${num(o.aceptadas)}</td><td class="muted">${esc(o.comentario)}</td></tr>`).join('')}</table>` : ''}
+      <h3>Lo que sigue en tránsito</h3>
+      ${t.sobrantes.length ? `<table><tr><th>Producto</th><th>Lotes</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Valor</th></tr>
+        ${t.sobrantes.map(x => `<tr><td>${esc(x.nombre)}</td><td class="muted">${x.lotes.map(l => `${esc(l.lote)} (${num(l.unidades)})`).join(', ') || '—'}</td>
+          <td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.unidades * x.costo)}</td></tr>`).join('')}</table>` : '<div class="muted">Nada: solo falta marcar las observaciones como resueltas.</div>'}
+      <div class="fila" style="margin-top:10px;">
+        <button onclick="resolverTr(${t.id}, true)">🧪 Probar</button>
+        <button class="pri" onclick="resolverTr(${t.id}, false)" ${m.puede_guardar ? '' : 'disabled'}>${t.sobrantes.length ? '❌ No llegó → merma y resolver' : '✓ Marcar resuelta'}</button></div>
+      <div id="rtr${t.id}"></div></div>`).join('') || '<div class="tarjeta muted">🎉 No hay recepciones con observación pendiente para esta sucursal.</div>'}
+    <div class="tarjeta"><h2>Enviados que no se han recibido</h2>
+      ${d.sin_recibir.length ? `<table><tr><th>Traspaso</th><th>Fecha</th><th style="text-align:right;">Días</th><th>De</th><th style="text-align:right;">Artículos</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Valor</th></tr>
+        ${d.sin_recibir.map(x => `<tr><td><b>${esc(x.folio)}</b></td><td>${esc(x.fecha)}</td><td style="text-align:right;" class="${x.dias > 7 ? 'neg' : ''}">${x.dias}</td><td>${esc(x.origen)}</td>
+          <td style="text-align:right;">${x.articulos}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table>
+        <div class="muted" style="margin-top:6px;">Estos se reciben en Microsip (Recepción de mercancía con el escáner). Si algo no llega, al recibir queda la observación y aparece arriba.</div>` : '<div class="muted">Ninguno.</div>'}</div>`;
+}
+async function resolverTr(id, probar) {
+  const t = S.tr.traspasos.find(x => x.id === id);
+  if (!probar && !confirm(t.sobrantes.length ? `¿Sacar de tránsito como MERMA lo que no llegó del ${t.folio} (${dinero(t.valor)}) y dejar resueltas sus observaciones?` : `¿Marcar resueltas las observaciones del ${t.folio}?`)) return;
+  const box = $('rtr' + id); box.innerHTML = '<div class="muted" style="margin-top:8px;">Guardando en Microsip…</div>';
+  let r; try { r = await api('/api/inventarios/fisico/transito/resolver', { method: 'POST', body: JSON.stringify({ traspaso_id: id, probar }) }); }
+  catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  const mm = r.merma;
+  box.innerHTML = `<div class="resul ${r.error ? 'mal' : r.guardado ? '' : 'prueba'}" style="margin-top:10px;">
+    <b>${r.error ? '❌ ' + esc(r.error) : r.sin_cambios ? 'Ya estaba resuelto.' : r.guardado ? '✅ Guardado en Microsip' : '🧪 Prueba correcta (no se guardó nada)'}</b>
+    ${mm ? `<div>Merma por tránsito <b>${esc(mm.folio)}</b> · ${num(mm.unidades)} unidades · ${dinero(mm.costo_total)}</div>` : ''}
+    ${r.observaciones ? `<div>${r.observaciones} observación(es) quedan resueltas.</div>` : ''}</div>`;
+  if (r.guardado) { toast('Traspaso resuelto'); setTimeout(() => transito(), 1200); }
+}
+
 // ---------------------------------------------------------------- historial
 async function historial() {
   $('main').innerHTML = banner() + '<div class="tarjeta">Cargando…</div>';
-  let h; try { h = (await api('/api/inventarios/fisico/historial')).conteos; } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  let h, H; try { H = await api('/api/inventarios/fisico/historial'); h = H.conteos; } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
   $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Inventarios físicos hechos desde tickets-ti</h2>${h.length ? `<table><tr><th>Cuándo</th><th>Sucursal</th><th>Quién</th><th>Base</th><th>Producto</th><th>Lotes</th><th style="text-align:right;">Existencia</th><th>Folios</th></tr>
     ${h.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.punto)}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
       <td><b>${esc(x.articulo)}</b><div class="muted">${esc(x.clave)}${x.sin_existencia ? ' · No había' : ''}</div></td>
       <td class="muted">${x.detalle.map(d => `${esc(d.lote)}: ${num(d.antes)}→${num(d.despues)}`).join('<br>')}</td>
       <td style="text-align:right;">${num(x.existencia_antes)} → <b>${num(x.existencia_despues)}</b></td>
-      <td>${[x.folio_entrada, x.folio_salida].filter(Boolean).map(esc).join(' · ')}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no hay inventarios físicos.</div>'}</div>`;
+      <td>${[x.folio_entrada, x.folio_salida].filter(Boolean).map(esc).join(' · ')}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no hay inventarios físicos.</div>'}</div>
+    <div class="tarjeta"><h2>Mermas por tránsito hechas desde tickets-ti</h2>${(H.mermas || []).length ? `<table><tr><th>Cuándo</th><th>Sucursal</th><th>Quién</th><th>Base</th><th>Traspaso</th><th>Merma</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Valor</th><th style="text-align:right;">Obs. resueltas</th></tr>
+      ${H.mermas.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.punto)}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
+        <td>${esc(x.traspaso)}</td><td>${esc(x.folio_merma || '—')}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.costo_total)}</td><td style="text-align:right;">${x.observaciones}</td></tr>`).join('')}</table>` : '<div class="muted">Ninguna todavía.</div>'}</div>`;
 }
 
 // ---------------------------------------------------------------- administración
