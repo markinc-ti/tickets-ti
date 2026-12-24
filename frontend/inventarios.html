@@ -78,7 +78,8 @@ const dinero = v => Number(v || 0).toLocaleString('es-MX', { style: 'currency', 
 const num = v => Number(v || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
 let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
 if (!SES || !SES.token) location.href = '/';
-const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null };
+let RAP = false; try { RAP = localStorage.getItem('pp_rapido') === '1'; } catch (e) {}
+const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null, rapido: RAP, ultimas: [] };
 
 async function api(ruta, opts = {}) {
   const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
@@ -112,34 +113,80 @@ function banner() {
 function pintar() {
   if (S.tab !== 'pp') return;
   const c = S.caja;
+  const pideLote = c && c.caja.seguimiento === 'L';
+  const loteElegido = pideLote && Object.values(S.lotes).some(v => +v > 0);
   $('main').innerHTML = banner() + `<div class="tarjeta">
-      <h2>1. Escanea el QR del lote o busca la caja</h2>
-      <textarea id="scan" rows="1" placeholder="Escanea aquí el QR (clave + lote) o escribe para buscar…"></textarea>
-      <div class="muted" style="margin-top:4px;">Sirven los mismos QR de lote que ya usan en Microsip (clave TAB 1 ENTER lote… o clave ENTER 1 ENTER lote…).</div>
+      <h2>1. Escanea la clave y luego el lote</h2>
+      <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; align-items:end;">
+        <div><label class="c">① Clave del producto (QR 1)</label>
+          <textarea id="scan" rows="1" placeholder="Escanea la clave o escribe para buscar…" autocomplete="off"></textarea></div>
+        <div><label class="c">② Lote (QR 2)${c ? ` · ${esc(c.caja.clave)}` : ''}</label>
+          <input id="scanLote" autocomplete="off" placeholder="${!c ? 'Primero la clave' : pideLote ? 'Escanea el lote de la caja…' : 'Esta caja no lleva lote'}" ${pideLote ? '' : 'disabled'}></div>
+      </div>
+      <label style="display:flex; gap:6px; align-items:center; margin-top:8px; font-size:12px; font-weight:600; text-transform:none;">
+        <input type="checkbox" id="rapido" style="width:auto;" ${S.rapido ? 'checked' : ''} onchange="S.rapido=this.checked; try{localStorage.setItem('pp_rapido', this.checked ? '1' : '')}catch(e){}">
+        ⚡ Modo rápido: con la clave y el lote se abre 1 caja y se guarda sin preguntar${S.meta.puede_guardar ? '' : ' (mientras la base real no esté activa, solo prueba)'}</label>
+      <div class="muted" style="margin-top:4px;">El lector escribe la clave y da ENTER; luego lees el QR del lote. También sirve el QR combinado de antes (clave TAB 1 ENTER lote) y puedes escribir todo a mano.</div>
+      ${S.ultimas.length ? `<div class="muted" style="margin-top:6px;">Últimas: ${S.ultimas.slice(0, 5).map(esc).join(' · ')}</div>` : ''}
       <div id="lista" class="cajas" style="max-height:320px; overflow:auto; margin-top:8px;"></div>
     </div>
     <div id="panel">${c ? panelCaja() : ''}</div><div id="resul">${S.res ? resultado(S.res) : ''}</div>`;
   const t = $('scan'); let tm = null;
   t.addEventListener('keydown', e => {
     if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); const p = t.selectionStart; t.value = t.value.slice(0, p) + (e.key === 'Tab' ? '\t' : '\n') + t.value.slice(t.selectionEnd); t.selectionStart = t.selectionEnd = p + 1; }
-    clearTimeout(tm); tm = setTimeout(() => procesarScan(t.value), 450);
+    clearTimeout(tm); tm = setTimeout(() => procesarScan(t.value), 300);
   });
-  t.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => procesarScan(t.value), 450); });
+  t.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(() => procesarScan(t.value), 300); });
+  const l = $('scanLote'); let tl = null;
+  if (l) {
+    l.addEventListener('keydown', e => {
+      if (e.key === 'Tab' || e.key === 'Enter') { e.preventDefault(); clearTimeout(tl); const v = l.value; l.value = ''; procesarLote(v); }
+    });
+  }
   if (!c) t.focus();
+  else if (pideLote && !loteElegido) l.focus();
   pintarLista();
 }
 
+// QR 1: solo la clave (o el QR combinado de antes); sin ENTER es búsqueda por texto.
 async function procesarScan(v) {
-  if (/[\t\n]/.test(v.trim()) || /[\t\n]/.test(v)) {
-    $('scan').value = '';
-    try {
-      const r = await api('/api/inventarios/paquete-piezas/escanear', { method: 'POST', body: JSON.stringify({ texto: v }) });
-      await abrirCaja(r.caja_id, r.es_pieza ? null : r.lote);
-      toast(r.lote ? `Caja ${r.clave} · lote ${r.lote}` : `Caja ${r.clave}`);
-    } catch (e) { toast(e.message); }
-    return;
+  if (!/[\t\n]/.test(v)) { S.q = v.trim(); pintarLista(); return; }
+  const partes = v.split(/[\t\r\n]+/).map(x => x.trim()).filter(Boolean);
+  $('scan').value = ''; S.q = '';
+  if (!partes.length) return;
+  try {
+    const combinado = partes.length > 1;
+    const r = await api('/api/inventarios/paquete-piezas/escanear', { method: 'POST',
+      body: JSON.stringify(combinado ? { texto: v } : { clave: partes[0] }) });
+    await abrirCaja(r.caja_id, combinado && !r.es_pieza ? (r.lote || '') : '');
+    const c = S.caja; if (!c) return;
+    if (combinado && r.lote && !r.es_pieza) { toast(`Caja ${r.clave} · lote ${r.lote}`); return rapidoSiToca(); }
+    if (c.caja.seguimiento === 'L') toast(`${r.clave}: ahora escanea el lote`);
+    else { toast(`Caja ${r.clave} (sin lote)`); rapidoSiToca(); }
+  } catch (e) { toast(e.message); }
+}
+
+// QR 2: el lote de la caja que ya se leyó.
+function procesarLote(v) {
+  const c = S.caja; if (!c) return;
+  const txt = String(v || '').split(/[\t\r\n]+/).map(x => x.trim()).filter(Boolean);
+  if (!txt.length) return;
+  const norm = x => String(x).toUpperCase().replace(/\s+/g, '');
+  const ls = c.caja.lotes || [];
+  const l = ls.find(x => txt.some(t => norm(t) === norm(x.lote)));
+  if (!l) {
+    const vt = txt.join(' ');
+    if (norm(vt) === norm(c.caja.clave)) { toast('Esa es la clave otra vez: escanea el QR del lote.'); return; }
+    toast(`El lote ${vt} no tiene existencia de ${c.caja.clave} en ${S.meta.almacen}.`); return;
   }
-  S.q = v.trim(); pintarLista();
+  S.lotes = { [l.lote]: 1 }; S.lotePieza = ''; S.res = null;
+  pintar(); toast(`Lote ${l.lote} · 1 caja`);
+  rapidoSiToca();
+}
+
+function rapidoSiToca() {
+  if (!S.rapido || !S.caja) { const b = document.querySelector('#panel button.pri'); if (b && !b.disabled) b.focus(); return; }
+  convertir(!S.meta.puede_guardar, true);
 }
 
 async function buscarCajas() {
@@ -165,7 +212,7 @@ async function abrirCaja(id, lote) {
   S.n = 1; S.lotes = {}; S.lotePieza = '';
   const ls = S.caja.caja.lotes || [];
   if (ls.length) {
-    const elegido = lote ? ls.find(x => x.lote.toUpperCase() === String(lote).toUpperCase()) : ls[0];
+    const elegido = lote ? ls.find(x => x.lote.toUpperCase() === String(lote).toUpperCase()) : (lote === '' ? null : ls[0]);
     if (lote && !elegido) toast(`El lote ${lote} no tiene existencia de la caja; elige otro.`);
     if (elegido) S.lotes[elegido.lote] = 1;
   }
@@ -211,18 +258,19 @@ function resumen() {
   $('resumen').innerHTML = textoResumen(cajas);
 }
 
-async function convertir(probar) {
+async function convertir(probar, rapido = false) {
   const d = S.caja; const c = d.caja;
   const lotes = Object.entries(S.lotes).filter(([, v]) => +v > 0).map(([lote, cajas]) => ({ lote, cajas: +cajas }));
   const cajas = c.seguimiento === 'L' ? lotes.reduce((a, x) => a + x.cajas, 0) : S.n;
   if (!cajas || cajas < 1) { $('err').textContent = 'Indica cuántas cajas se abren.'; return; }
-  if (!probar && !confirm(`¿Convertir ${cajas} caja(s) de ${c.nombre} en ${cajas * d.piezas_por_caja} piezas en Microsip${S.meta.base === 'pruebas' ? ' (BASE DE PRUEBAS)' : ' (BASE REAL)'}?`)) return;
+  if (!probar && !rapido && !confirm(`¿Convertir ${cajas} caja(s) de ${c.nombre} en ${cajas * d.piezas_por_caja} piezas en Microsip${S.meta.base === 'pruebas' ? ' (BASE DE PRUEBAS)' : ' (BASE REAL)'}?`)) return;
   $('err').textContent = '';
   const btns = [...document.querySelectorAll('#panel button')]; btns.forEach(b => b.disabled = true);
   try {
     S.res = await api('/api/inventarios/paquete-piezas/convertir', { method: 'POST', body: JSON.stringify({
       caja_id: c.articulo_id, cajas, lotes, lote_pieza: S.lotePieza || null, descripcion: ($('nota') || {}).value || '', probar }) });
-    if (S.res.guardado) { toast(`Listo: ${S.res.salida.folio} y ${S.res.entrada.folio}`); S.caja = null; buscarCajas(); }
+    if (S.res.guardado) { toast(`Listo: ${S.res.salida.folio} y ${S.res.entrada.folio}`); S.ultimas.unshift(`${c.clave} ${S.res.salida.folio}→${S.res.entrada.folio}`); S.caja = null; buscarCajas(); }
+    else if (rapido && !S.res.error) { S.ultimas.unshift(`${c.clave} 🧪 prueba ok`); S.caja = null; }
     pintar(); $('resul').scrollIntoView({ behavior: 'smooth' });
   } catch (e) { $('err').textContent = e.message; btns.forEach(b => b.disabled = false); if (!S.meta.puede_guardar) btns[1].disabled = true; }
 }

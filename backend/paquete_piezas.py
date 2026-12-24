@@ -241,13 +241,18 @@ def api_caja(caja_id: int, u: dict = Depends(usar)):
 
 
 class EscaneoIn(BaseModel):
-    texto: str = Field(max_length=500)
+    texto: Optional[str] = Field(default="", max_length=500)   # QR combinado (clave TAB 1 ENTER lote …)
+    clave: Optional[str] = Field(default=None, max_length=100)  # QR 1: solo la clave
+    lote: Optional[str] = Field(default=None, max_length=60)    # QR 2: solo el lote
 
 
 @router.post("/api/inventarios/paquete-piezas/escanear")
 def api_escanear(datos: EscaneoIn, u: dict = Depends(usar)):
     """Lo que manda el lector con el QR de lote (clave TAB 1 ENTER lote …) → caja y lote."""
-    clave, lote = mpp.leer_qr(datos.texto)
+    if (datos.clave or "").strip():
+        clave, lote = datos.clave.strip(), ((datos.lote or "").strip() or None)
+    else:
+        clave, lote = mpp.leer_qr(datos.texto)
     if not clave:
         raise HTTPException(status_code=400, detail="No leí nada del código.")
     cfg = _microsip(u)
