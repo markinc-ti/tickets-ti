@@ -323,7 +323,10 @@ def aplicar(config, **kw):
     try:
         con = _con(config)
         try:
-            comp, pedidos = comprometido(con.cursor(), kw["almacen_id"], kw["articulo_id"])
+            cur = con.cursor()
+            comp, pedidos = comprometido(cur, kw["almacen_id"], kw["articulo_id"])
+            if kw.get("sin_traspasos"):
+                r["traspasos_pendientes"] = sorted({x["folio"] for x in sin_recibir(cur, kw["almacen_id"], kw["articulo_id"])})
         finally:
             con.close()
     except Exception:
@@ -340,7 +343,7 @@ def aplicar(config, **kw):
 
 
 def _aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, sin_existencia=False,
-            usuario=None, descripcion="", probar=False):
+            usuario=None, descripcion="", probar=False, sin_traspasos=False):
     """conteo = [{"lote": "...", "cantidad": n, "caducidad": "AAAA-MM-DD"|None}] → deja el producto así en ese almacén."""
     con = esc._conectar(config)
     try:
@@ -350,10 +353,10 @@ def _aplicar(config, *, almacen_id, sucursal_id=None, articulo_id, conteo=None, 
         if not art:
             raise esc.ErrorMicrosip("Artículo", "No encontré el artículo en Microsip")
         pend = sin_recibir(cur, almacen_id, articulo_id)
-        if pend:
+        if pend and not sin_traspasos:
             raise esc.ErrorMicrosip("Traspaso sin recibir", "Este producto viene en " + ", ".join(x["folio"] for x in pend) +
-                                    ", que todavía no se recibe. Recíbelo primero en Microsip (Recepción de mercancía) y luego cuenta; "
-                                    "si cuentas antes, al recibirlo la existencia queda al doble.")
+                                    ", que todavía no se recibe. Recíbelo primero en Microsip, o confirma que NO estás contando "
+                                    "esa mercancía (si la cuentas, al recibir el traspaso la existencia queda al doble).")
         tipo = art["seguimiento"]
         if tipo not in ("L", "S"):
             return _aplicar_sin_lote(esq, con, cur, config, art, almacen_id, sucursal_id, conteo, sin_existencia, descripcion, probar)

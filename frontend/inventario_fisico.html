@@ -189,7 +189,7 @@ function pintarLista() {
 
 // ---------------------------------------------------------------- conteo de un producto
 async function abrir(id) {
-  S.res = null; S.conteo = []; S.nohay = false; S.ultLote = null;
+  S.res = null; S.conteo = []; S.nohay = false; S.ultLote = null; S.sinTr = false;
   $('main').innerHTML = banner() + '<div class="tarjeta">Leyendo el producto en Microsip…</div>';
   try { S.art = await api('/api/inventarios/fisico/articulo/' + id); }
   catch (e) { S.art = null; toast(e.message); pintar(); return; }
@@ -219,9 +219,13 @@ function plan() {
 }
 function panelArt() {
   const a = S.art, L = nomLote(), p = plan(), m = S.meta;
-  const bloq = (a.sin_recibir || []).length > 0;
-  $('main').innerHTML = banner() + (bloq ? `<div class="base bloq" style="background:#fdecec; color:var(--rojo); border-color:#f0c4c4;">🚚 Este producto viene en ${a.sin_recibir.map(x => `<b>${esc(x.folio)}</b> (${num(x.unidades)}, ${esc(x.fecha)})`).join(', ')}, que todavía no se recibe.
-      Recíbelo primero en Microsip (Recepción de mercancía) y luego cuéntalo: si lo cuentas antes, al recibirlo la existencia queda al doble.</div>` : '') +
+  const hayTr = (a.sin_recibir || []).length > 0;
+  const bloq = hayTr && !S.sinTr;
+  $('main').innerHTML = banner() + (hayTr ? `<div class="base bloq" style="background:#fdecec; color:var(--rojo); border-color:#f0c4c4;">🚚 Viene ${a.sin_recibir.map(x => `<b>${esc(x.folio)}</b> (${num(x.unidades)}, ${esc(x.fecha)})`).join(', ')} para este almacén y todavía no se recibe.
+      Si esa mercancía <b>ya está aquí</b>, recíbela primero en Microsip. Si <b>todavía no llega</b> (o la tienes separada), puedes contar solo lo tuyo.
+      <label style="display:flex; gap:8px; align-items:center; margin-top:8px; color:var(--tinta); text-transform:none; font-size:13px; cursor:pointer;">
+        <input type="checkbox" style="width:auto;" ${S.sinTr ? 'checked' : ''} onchange="S.sinTr=this.checked; panelArt();">
+        Confirmo que <b>NO</b> estoy contando la mercancía de ${a.sin_recibir.map(x => esc(x.folio)).join(', ')} (si la cuento, al recibirla queda al doble).</label></div>` : '') +
     (a.comprometido > 0 ? `<div class="base pruebas">📌 Hay <b>${num(a.comprometido)}</b> comprometidas en pedidos o traspasos por enviar (${a.pedidos.slice(0, 5).map(esc).join(', ')}). El inventario no cambia los pedidos ni los traspasos: <b>cuenta también lo que esté apartado</b> (sigue físicamente aquí hasta que se envíe o se surta).</div>` : '') + `<div class="tarjeta">
       <div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(a.nombre)}</h2>
         <div class="muted">${esc(a.clave)} · ${a.seguimiento === 'S' ? 'lleva SERIE' : a.seguimiento ? 'lleva LOTE' : 'NO lleva lote'} · ${esc(a.unidad)} · almacén ${esc(a.almacen)} · costo ${dinero(a.costo)}</div></div>
@@ -257,7 +261,7 @@ function panelArt() {
       <div class="fila" style="margin-top:12px;">
         <button onclick="aplicar(true)" ${p.filas.length && !bloq ? '' : 'disabled'}>🧪 Probar sin guardar</button>
         <button class="pri" onclick="aplicar(false)" ${p.filas.length && m.puede_guardar && !bloq ? '' : 'disabled'}>💾 Guardar inventario físico</button>
-        ${bloq ? '<span class="muted">Primero recibe el traspaso.</span>' : ''}
+        ${bloq ? '<span class="muted">Recibe el traspaso o marca la confirmación de arriba.</span>' : ''}
         ${m.puede_guardar ? '' : '<span class="muted">La base real no está activada.</span>'}</div>
       <div id="res">${S.res ? resultado(S.res) : ''}</div>
     </div>`;
@@ -308,7 +312,7 @@ async function aplicar(probar) {
   $('res').innerHTML = '<div class="muted" style="margin-top:10px;">Guardando en Microsip…</div>';
   try {
     S.res = await api('/api/inventarios/fisico/aplicar', { method: 'POST', body: JSON.stringify({
-      articulo_id: a.articulo_id, sin_existencia: S.nohay, probar,
+      articulo_id: a.articulo_id, sin_existencia: S.nohay, probar, sin_traspasos: !!S.sinTr,
       conteo: S.nohay ? [] : S.conteo.map(c => ({ lote: c.lote, cantidad: +c.cantidad || 0, caducidad: c.caducidad || null })) }) });
   } catch (e) { $('res').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   if (S.res.guardado) { toast('Inventario físico guardado'); S.lista = null; cargarLista(); }
@@ -396,7 +400,7 @@ async function historial() {
   let h, H; try { H = await api('/api/inventarios/fisico/historial'); h = H.conteos; } catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
   $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Inventarios físicos hechos desde tickets-ti</h2>${h.length ? `<table><tr><th>Cuándo</th><th>Sucursal</th><th>Quién</th><th>Base</th><th>Producto</th><th>Lotes</th><th style="text-align:right;">Existencia</th><th>Folios</th></tr>
     ${h.map(x => `<tr><td>${esc(x.creado_en)}</td><td>${esc(x.punto)}</td><td>${esc(x.usuario)}</td><td><span class="tag ${x.base === 'real' ? 'ok' : 'warn'}">${x.base === 'real' ? 'Real' : 'Pruebas'}</span></td>
-      <td><b>${esc(x.articulo)}</b><div class="muted">${esc(x.clave)}${x.sin_existencia ? ' · No había' : ''}</div></td>
+      <td><b>${esc(x.articulo)}</b><div class="muted">${esc(x.clave)}${x.sin_existencia ? ' · No había' : ''}</div>${x.nota ? `<div class="tag warn">${esc(x.nota)}</div>` : ''}</td>
       <td class="muted">${x.detalle.map(d => `${esc(d.lote)}: ${num(d.antes)}→${num(d.despues)}`).join('<br>')}</td>
       <td style="text-align:right;">${num(x.existencia_antes)} → <b>${num(x.existencia_despues)}</b></td>
       <td>${[x.folio_entrada, x.folio_salida].filter(Boolean).map(esc).join(' · ')}</td></tr>`).join('')}</table>` : '<div class="muted">Todavía no hay inventarios físicos.</div>'}</div>

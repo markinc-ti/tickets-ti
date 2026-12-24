@@ -73,6 +73,7 @@ def _asegurar():
                 costo_entrada NUMERIC, costo_salida NUMERIC,
                 detalle TEXT                     -- JSON: movimientos por lote
             );
+            ALTER TABLE if_conteos ADD COLUMN IF NOT EXISTS nota TEXT;
             CREATE TABLE IF NOT EXISTS if_avisos (
                 empresa_id INTEGER NOT NULL,
                 folio TEXT NOT NULL,
@@ -257,6 +258,7 @@ class AplicarIn(BaseModel):
     sin_existencia: bool = False
     descripcion: Optional[str] = Field(default="", max_length=200)
     probar: bool = False
+    sin_traspasos: bool = False   # confirmó que NO está contando la mercancía de un traspaso que todavía no se recibe
 
 
 @router.post("/api/inventarios/fisico/aplicar")
@@ -273,19 +275,21 @@ def api_aplicar(datos: AplicarIn, u: dict = Depends(usar)):
         r = mif.aplicar(cfg, almacen_id=pt["almacen_id"], sucursal_id=pt.get("sucursal_id"), articulo_id=datos.articulo_id,
                         conteo=[x.dict() for x in datos.conteo], sin_existencia=datos.sin_existencia, usuario=quien,
                         descripcion=datos.descripcion or f"Inventario físico {pt['nombre']} · {u.get('nombre_completo') or quien}",
-                        probar=datos.probar)
+                        probar=datos.probar, sin_traspasos=datos.sin_traspasos)
     except Exception as e:
         raise pp._err(e)
     if r.get("guardado"):
         e, s = r.get("entrada") or {}, r.get("salida") or {}
         _q("""INSERT INTO if_conteos (empresa_id, usuario_id, usuario, base, punto_id, punto, almacen_id, articulo_id, articulo, clave,
                                       sin_existencia, existencia_antes, existencia_despues, folio_entrada, folio_salida,
-                                      costo_entrada, costo_salida, detalle)
-              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                      costo_entrada, costo_salida, detalle, nota)
+              VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
            (u["empresa_id"], u["id"], u.get("nombre_completo") or quien, "pruebas" if pruebas else "real", pt["id"], pt["nombre"],
             pt["almacen_id"], datos.articulo_id, r["articulo"], r["clave"], datos.sin_existencia, r["existencia_antes"],
             r.get("existencia_despues"), e.get("folio"), s.get("folio"), e.get("costo_total"), s.get("costo_total"),
-            json.dumps([{k: m_[k] for k in ("lote", "antes", "despues", "delta")} for m_ in r["movimientos"]], ensure_ascii=False)),
+            json.dumps([{k: m_[k] for k in ("lote", "antes", "despues", "delta")} for m_ in r["movimientos"]], ensure_ascii=False),
+            ("Contado sin la mercancía de " + ", ".join(r.get("traspasos_pendientes") or []) + " (pendiente de recibir)")
+            if r.get("traspasos_pendientes") else None),
            commit=True)
         _CACHE.pop((u["empresa_id"], pt["almacen_id"], pruebas), None)
     return r
@@ -435,7 +439,7 @@ def api_resolver(datos: ResolverIn, u: dict = Depends(usar)):
 def api_historial(u: dict = Depends(usar)):
     ids = [p["id"] for p in u.get("puntos_if") or []]
     sql = """SELECT id, usuario, creado_en, base, punto, articulo, clave, sin_existencia, existencia_antes, existencia_despues,
-                    folio_entrada, folio_salida, costo_entrada, costo_salida, detalle FROM if_conteos WHERE empresa_id = %s"""
+                    folio_entrada, folio_salida, costo_entrada, costo_salida, detalle, nota FROM if_conteos WHERE empresa_id = %s"""
     if u["permiso_if"] == "admin":
         filas = _q(sql + " ORDER BY id DESC LIMIT 300", (u["empresa_id"],), todos=True) or []
     else:
