@@ -374,24 +374,41 @@ function pintarTransito() {
           <td style="text-align:right;">${x.articulos}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table>
         <div class="muted" style="margin-top:6px;">Estos se reciben en Microsip (Recepción de mercancía con el escáner). Si algo no llega, al recibir queda la observación y aparece arriba.</div>` : '<div class="muted">Ninguno.</div>'}</div>`;
 }
-async function resolverVarios(probar) {
+// Aviso flotante (siempre visible aunque estés hasta abajo de la lista)
+function flotante(html, cerrar) {
+  let f = $('flotante');
+  if (!f) { f = document.createElement('div'); f.id = 'flotante'; f.style.cssText = 'position:fixed; left:50%; transform:translateX(-50%); bottom:18px; z-index:9999; max-width:760px; width:calc(100% - 32px); background:#fff; border:2px solid var(--acento); border-radius:14px; box-shadow:0 10px 30px rgba(0,0,0,.25); padding:14px 16px;'; document.body.appendChild(f); }
+  f.innerHTML = html + (cerrar ? '<div style="text-align:right; margin-top:8px;"><button class="mini" onclick="this.closest(\'#flotante\').remove()">Cerrar</button></div>' : '');
+}
+function resolverVarios(probar) {
   const ids = S.tr.traspasos.filter(t => S.selTr[t.id]).map(t => t.id);
-  if (!ids.length) return;
-  if (!probar && !confirm(`¿Resolver ${ids.length} traspaso(s)? Lo que no llegó (o llegó con otro lote) y siga en tránsito sale como MERMA por tránsito y sus observaciones quedan resueltas.`)) return;
-  const box = $('resVarios'); let ok = 0, mal = 0, total = 0, mermas = [];
+  if (!ids.length) { toast('Marca al menos un traspaso'); return; }
+  if (probar) return correrVarios(ids, true);
+  // confirmación dentro de la página (no usa la ventanita del navegador, que puede estar bloqueada)
+  flotante(`<b>¿Resolver ${ids.length} traspaso(s) en la base ${S.meta.base === 'pruebas' ? 'DE PRUEBAS' : 'REAL'}?</b>
+    <div class="muted" style="margin:6px 0 10px;">Lo que no llegó (o llegó con otro lote) y siga en tránsito sale como <b>Merma por tránsito</b> y sus observaciones quedan resueltas.</div>
+    <div class="fila"><button class="pri" onclick="correrVarios(S.tr.traspasos.filter(t => S.selTr[t.id]).map(t => t.id), false)">Sí, resolver ${ids.length}</button>
+    <button onclick="$('flotante').remove()">Cancelar</button></div>`);
+}
+async function correrVarios(ids, probar) {
+  const box = { set innerHTML(h) { flotante(h, false); const r = $('resVarios'); if (r) r.innerHTML = h; } };
+  let ok = 0, mal = 0, total = 0, mermas = [];
   const linea = [];
   for (let i = 0; i < ids.length; i++) {
     const t = S.tr.traspasos.find(x => x.id === ids[i]);
-    box.innerHTML = `<div class="muted" style="margin-top:8px;">${probar ? 'Probando' : 'Resolviendo'} ${i + 1} de ${ids.length}: ${esc(t.folio)}…</div>`;
+    box.innerHTML = `<b>${probar ? '🧪 Probando' : '⏳ Resolviendo'} ${i + 1} de ${ids.length}: ${esc(t.folio)}…</b>
+      <div style="height:8px; background:#eee; border-radius:6px; margin-top:8px;"><div style="height:8px; width:${Math.round(i / ids.length * 100)}%; background:var(--acento); border-radius:6px;"></div></div>
+      <div class="muted" style="margin-top:6px;">${ok} bien${mal ? ` · ${mal} con error` : ''}. No cierres esta página.</div>`;
     try {
       const r = await api('/api/inventarios/fisico/transito/resolver', { method: 'POST', body: JSON.stringify({ traspaso_id: ids[i], probar }) });
       if (r.error) { mal++; linea.push(`❌ ${esc(t.folio)}: ${esc(r.error)}`); }
       else { ok++; if (r.merma) { total += r.merma.costo_total || 0; mermas.push(r.merma.folio); } linea.push(`✅ ${esc(t.folio)}${r.merma ? ` · merma ${esc(r.merma.folio)} ${dinero(r.merma.costo_total)}` : r.sin_cambios ? ' · ya no tenía nada' : ' · sin merma (nada en tránsito)'}`); }
     } catch (e) { mal++; linea.push(`❌ ${esc(t.folio)}: ${esc(e.message)}`); }
   }
-  box.innerHTML = `<div class="resul ${mal ? 'mal' : probar ? 'prueba' : ''}" style="margin-top:10px;"><b>${probar ? '🧪 Prueba (no se guardó nada)' : '✅ Listo'}: ${ok} bien${mal ? `, ${mal} con error` : ''} · mermas ${dinero(total)}</b>
+  const fin = `<div class="resul ${mal ? 'mal' : probar ? 'prueba' : ''}" style="margin:0;"><b>${probar ? '🧪 Prueba (no se guardó nada)' : '✅ Listo'}: ${ok} bien${mal ? `, ${mal} con error` : ''} · mermas ${dinero(total)}</b>
     <div class="muted" style="max-height:220px; overflow:auto; margin-top:6px;">${linea.join('<br>')}</div></div>`;
-  if (!probar) { toast(`${ok} traspaso(s) resuelto(s)`); S.selTr = {}; S.sob = {}; setTimeout(async () => { const keep = box.innerHTML; await transito(true); if ($('resVarios')) $('resVarios').innerHTML = keep; }, 800); }
+  flotante(fin, true);
+  if (!probar) { toast(`${ok} traspaso(s) resuelto(s)`); S.selTr = {}; S.sob = {}; await transito(true); flotante(fin, true); }
 }
 async function verSobrantes(id) {
   S.sob[id] = { cargando: true }; pintarTransito();
@@ -416,7 +433,12 @@ function pintarTodos() {
 }
 async function resolverTr(id, probar) {
   const t = S.tr.traspasos.find(x => x.id === id), sb = S.sob[id];
-  if (!probar && !confirm(`¿Sacar de tránsito como MERMA lo que no llegó del ${t.folio}${sb && sb.valor ? ` (${dinero(sb.valor)})` : ''} y dejar resueltas sus observaciones?`)) return;
+  if (!probar && !S.confTr) {
+    flotante(`<b>¿Sacar de tránsito como MERMA lo que no llegó del ${esc(t.folio)}${sb && sb.valor ? ` (${dinero(sb.valor)})` : ''} y dejar resueltas sus observaciones?</b>
+      <div class="fila" style="margin-top:10px;"><button class="pri" onclick="$('flotante').remove(); S.confTr=true; resolverTr(${id}, false).finally(() => S.confTr=false)">Sí, resolver</button>
+      <button onclick="$('flotante').remove()">Cancelar</button></div>`);
+    return;
+  }
   const box = $('rtr' + id); box.innerHTML = '<div class="muted" style="margin-top:8px;">Guardando en Microsip…</div>';
   let r; try { r = await api('/api/inventarios/fisico/transito/resolver', { method: 'POST', body: JSON.stringify({ traspaso_id: id, probar }) }); }
   catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }

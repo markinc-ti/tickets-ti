@@ -30,6 +30,13 @@ _CANDADO = threading.Lock()
 _CACHE = {}   # (empresa, almacén, base) → (hora, lista)
 
 
+def _hora(ts):
+    """Hora de México de un time.time() (el servidor está en UTC)."""
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    return _dt.datetime.fromtimestamp(ts, ZoneInfo("America/Mexico_City")).strftime("%H:%M")
+
+
 def _asegurar():
     global _LISTO
     if _LISTO:
@@ -211,7 +218,7 @@ def api_pendientes(q: str = "", recargar: bool = False, u: dict = Depends(usar))
         lista = exactos or [x for x in lista if all(w in pp._norm(f"{x['nombre']} {' '.join(x['claves'])}") for w in qq.split())]
     return {"productos": lista[:500], "total": len(hit[1]), "filtrados": len(lista),
             "valor": round(sum(x["valor_problema"] for x in hit[1]), 2),
-            "actualizado": time.strftime("%H:%M", time.localtime(hit[0]))}
+            "actualizado": _hora(hit[0])}
 
 
 @router.get("/api/inventarios/fisico/buscar")
@@ -318,7 +325,7 @@ def api_transito(recargar: bool = False, u: dict = Depends(usar)):
     ocultos = {r["traspaso_id"] for r in (_q("SELECT traspaso_id FROM if_revisados WHERE empresa_id = %s", (u["empresa_id"],), todos=True) or [])}
     d = {**d, "traspasos": [t for t in d["traspasos"] if t["id"] not in ocultos or any(not o["resuelta"] for o in t["observaciones"])]}
     return {**d, "valor_sin_recibir": round(sum(t["valor"] for t in d["sin_recibir"]), 2),
-            "actualizado": time.strftime("%H:%M", time.localtime(hit[0]))}
+            "actualizado": _hora(hit[0])}
 
 
 @router.get("/api/inventarios/fisico/transito/{traspaso_id}/sobrantes")
