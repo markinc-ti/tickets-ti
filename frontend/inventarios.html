@@ -79,11 +79,13 @@ const dinero = v => Number(v || 0).toLocaleString('es-MX', { style: 'currency', 
 const num = v => Number(v || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
 let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
 if (!SES || !SES.token) location.href = '/';
-let RAP = false, PUNTO = null; try { RAP = localStorage.getItem('pp_rapido') === '1'; PUNTO = +localStorage.getItem('pp_punto') || null; } catch (e) {}
-const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null, rapido: RAP, ultimas: [], punto: PUNTO };
+let PUNTO = null; try { PUNTO = +localStorage.getItem('pp_punto') || null; } catch (e) {}
+let ALMACEN = null; try { ALMACEN = +localStorage.getItem('pp_almacen') || null; } catch (e) {}
+let RAP = false; try { RAP = localStorage.getItem('pp_rapido') === '1'; } catch (e) {}
+const S = { meta: null, tab: 'pp', caja: null, cajas: null, q: '', lotes: {}, lotePieza: '', n: 1, res: null, adm: null, rapido: RAP, ultimas: [], punto: PUNTO, almacen: ALMACEN };
 
 async function api(ruta, opts = {}) {
-  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(S.punto ? { 'X-PP-Punto': String(S.punto) } : {}), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(S.punto ? { 'X-PP-Punto': String(S.punto) } : {}), ...(S.almacen ? { 'X-PP-Almacen': String(S.almacen) } : {}), ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
   if (r.status === 401) { location.href = '/'; throw new Error('Sesión expirada'); }
   if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === 'string' ? e.detail : (Array.isArray(e.detail) ? e.detail.map(x => x.msg).join('; ') : 'No se pudo completar.')); }
   return r.json();
@@ -104,13 +106,25 @@ async function cargarMeta() {
     throw e;
   }
   S.punto = S.meta.punto_id || null;
-  const ps = S.meta.puntos || [];
-  $('subt').innerHTML = ps.length > 1
-    ? `Paquete a piezas · <select id="selPunto" onchange="cambiarPunto(+this.value)" style="width:auto; padding:4px 8px; font-size:13px; display:inline-block;">${ps.map(p => `<option value="${p.id}" ${p.id === S.punto ? 'selected' : ''}>${esc(p.nombre)} · ${esc(p.almacen)}</option>`).join('')}</select>`
-    : `Paquete a piezas · ${esc(S.meta.punto || 'sin sucursal')}${S.meta.almacen ? ' · ' + esc(S.meta.almacen) : ''}`;
+  S.almacen = S.meta.almacen_id || null;
+  const ps = S.meta.puntos || [], als = S.meta.almacenes || [];
+  const selSt = 'width:auto; padding:4px 8px; font-size:13px; display:inline-block;';
+  const suc = ps.length > 1
+    ? `<select id="selPunto" onchange="cambiarPunto(+this.value)" style="${selSt}">${ps.map(p => `<option value="${p.id}" ${p.id === S.punto ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select>`
+    : esc(S.meta.punto || 'sin sucursal');
+  const alm = als.length > 1
+    ? ` · Almacén <select id="selAlmacen" onchange="cambiarAlmacen(+this.value)" style="${selSt}">${als.map(a => `<option value="${a.almacen_id}" ${a.almacen_id === S.almacen ? 'selected' : ''}>${esc(a.nombre)}${a.principal ? ' (principal)' : ''}</option>`).join('')}</select>`
+    : (S.meta.almacen ? ' · ' + esc(S.meta.almacen) : '');
+  $('subt').innerHTML = `Paquete a piezas · ${suc}${alm}`;
 }
 async function cambiarPunto(id) {
-  S.punto = id; try { localStorage.setItem('pp_punto', String(id)); } catch (e) {}
+  S.punto = id; S.almacen = null; try { localStorage.setItem('pp_punto', String(id)); localStorage.removeItem('pp_almacen'); } catch (e) {}
+  S.caja = null; S.res = null; S.cajas = null; S.ultimas = [];
+  try { await cargarMeta(); } catch (e) { toast(e.message); }
+  irTab(S.tab); buscarCajas();
+}
+async function cambiarAlmacen(id) {
+  S.almacen = id; try { localStorage.setItem('pp_almacen', String(id)); } catch (e) {}
   S.caja = null; S.res = null; S.cajas = null; S.ultimas = [];
   try { await cargarMeta(); } catch (e) { toast(e.message); }
   irTab(S.tab); buscarCajas();
@@ -352,6 +366,8 @@ async function admin() {
   const a = S.adm, cfg = a.config, P = a.puntos || [];
   const nomP = id => (P.find(p => p.id === id) || {}).nombre || ('#' + id);
   const optAlm = sel => a.almacenes.map(x => `<option value="${x.almacen_id}" ${x.almacen_id === sel ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('');
+  const optExtra = p => { const ya = (p.almacenes || []).map(x => x.almacen_id);
+    return a.almacenes.filter(x => x.almacen_id !== p.almacen_id).map(x => `<option value="${x.almacen_id}" ${ya.includes(x.almacen_id) ? 'selected' : ''}>${esc(x.nombre)}</option>`).join(''); };
   const optSuc = sel => `<option value="">— la del último DCD/ENC del almacén —</option>` + (a.sucursales || []).map(x => `<option value="${x.sucursal_id}" ${x.sucursal_id === sel ? 'selected' : ''}>${esc(x.nombre)}</option>`).join('');
   const chkP = (pref, marcados) => P.map(p => `<label style="display:inline-flex; gap:4px; align-items:center; margin:2px 10px 2px 0; text-transform:none; font-size:12px; font-weight:600;">
       <input type="checkbox" class="${pref}" value="${p.id}" style="width:auto;" ${marcados.includes(p.id) ? 'checked' : ''} ${p.activo ? '' : 'disabled'}> ${esc(p.nombre)}</label>`).join('');
@@ -367,15 +383,18 @@ async function admin() {
     </div>
     <div class="tarjeta"><h2>🏬 Sucursales donde se convierte</h2>
       <div class="muted">Cada sucursal saca las cajas y mete las piezas en <b>su almacén</b>, con la <b>serie de folios de su sucursal de Microsip</b> (por ejemplo CEDIS = DCD/ENC, 13 Sur = DXP/ENS). Una sucursal pausada no la puede usar nadie.</div>
-      <table style="margin-top:10px;"><tr><th>Sucursal</th><th>Almacén de Microsip</th><th>Sucursal de Microsip (folios)</th><th>Estado</th><th></th></tr>
+      <div class="muted" style="margin-top:4px;">En <b>Otros almacenes</b> marca (Ctrl + clic) los demás almacenes de esa sucursal: reparaciones, laboratorio, etc. Arriba, junto a la sucursal, se elige el almacén y se ve solo lo de ese almacén. Los folios salen con la serie de la sucursal.</div>
+      <table style="margin-top:10px;"><tr><th>Sucursal</th><th>Almacén principal</th><th>Otros almacenes de la sucursal</th><th>Sucursal de Microsip (folios)</th><th>Estado</th><th></th></tr>
         ${P.map(p => `<tr><td><input id="pn${p.id}" value="${esc(p.nombre)}" style="max-width:160px;"></td>
           <td><select id="pa${p.id}" style="max-width:240px;">${optAlm(p.almacen_id)}</select></td>
+          <td><select id="pe${p.id}" multiple size="4" style="max-width:240px;" title="Ctrl + clic para marcar varios">${optExtra(p)}</select></td>
           <td><select id="ps${p.id}" style="max-width:240px;">${optSuc(p.sucursal_id)}</select></td>
           <td>${p.activo ? '<span class="tag ok">Activa</span>' : '<span class="tag warn">Pausada</span>'}</td>
           <td style="white-space:nowrap;"><button class="mini pri" onclick="guardarPunto(${p.id})">Guardar</button>
-            <button class="mini ${p.activo ? 'peligro' : ''}" onclick="guardarPunto(${p.id}, ${!p.activo})">${p.activo ? '⏸ Pausar' : '▶ Activar'}</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">Sin sucursales.</td></tr>'}
+            <button class="mini ${p.activo ? 'peligro' : ''}" onclick="guardarPunto(${p.id}, ${!p.activo})">${p.activo ? '⏸ Pausar' : '▶ Activar'}</button></td></tr>`).join('') || '<tr><td colspan="6" class="muted">Sin sucursales.</td></tr>'}
         <tr><td><input id="pnN" placeholder="Ej. 13 Sur" style="max-width:160px;"></td>
           <td><select id="paN" style="max-width:240px;"><option value="">— Almacén —</option>${optAlm(null)}</select></td>
+          <td><select id="peN" multiple size="4" style="max-width:240px;" title="Ctrl + clic para marcar varios">${optExtra({})}</select></td>
           <td><select id="psN" style="max-width:240px;">${optSuc(null)}</select></td><td></td>
           <td><button class="mini pri" onclick="guardarPunto(null)">➕ Agregar</button></td></tr></table>
     </div>
@@ -403,9 +422,10 @@ async function guardarCfg(d) {
   catch (e) { toast(e.message); }
 }
 async function guardarPunto(id, activo) {
-  const k = id === null ? 'N' : id, sa = $('pa' + k), ss = $('ps' + k);
+  const k = id === null ? 'N' : id, sa = $('pa' + k), ss = $('ps' + k), se = $('pe' + k);
   const d = { id, nombre: $('pn' + k).value.trim(), almacen_id: +sa.value || null, almacen_nombre: sa.value ? sa.selectedOptions[0].text : null,
-    sucursal_id: +ss.value || null, sucursal_nombre: ss.value ? ss.selectedOptions[0].text : null, sin_sucursal: !ss.value };
+    sucursal_id: +ss.value || null, sucursal_nombre: ss.value ? ss.selectedOptions[0].text : null, sin_sucursal: !ss.value,
+    almacenes: se ? [...se.selectedOptions].filter(o => +o.value !== +sa.value).map(o => ({ almacen_id: +o.value, nombre: o.text })) : undefined };
   if (activo !== undefined) d.activo = activo;
   if (id === null && (!d.nombre || !d.almacen_id)) { toast('Pon el nombre y el almacén de la sucursal'); return; }
   try { await api('/api/inventarios/paquete-piezas/puntos', { method: 'PUT', body: JSON.stringify(d) }); toast('Sucursal guardada'); await cargarMeta(); admin(); }

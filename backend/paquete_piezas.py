@@ -94,7 +94,8 @@ def _asegurar():
             ALTER TABLE pp_accesos ADD COLUMN IF NOT EXISTS puntos TEXT;          -- JSON [id,...]; vacío = la sucursal principal
             ALTER TABLE pp_accesos ADD COLUMN IF NOT EXISTS activo BOOLEAN NOT NULL DEFAULT TRUE;
             ALTER TABLE pp_conversiones ADD COLUMN IF NOT EXISTS punto_id INTEGER;
-            ALTER TABLE pp_conversiones ADD COLUMN IF NOT EXISTS punto TEXT;""")
+            ALTER TABLE pp_conversiones ADD COLUMN IF NOT EXISTS punto TEXT;
+            ALTER TABLE pp_puntos ADD COLUMN IF NOT EXISTS almacenes TEXT;      -- JSON [{almacen_id, nombre}]: otros almacenes de la sucursal""")
         conn.commit()
         cur.close(); conn.close()
         _LISTO = True
@@ -139,7 +140,62 @@ def _puntos(eid, cfg=None):
             filas = _q("SELECT * FROM pp_puntos WHERE empresa_id = %s ORDER BY id", (eid,), todos=True) or []
     for f in filas:
         f.pop("creado_en", None)
+        f["almacenes"] = _lista_almacenes(f.get("almacenes"), f.get("almacen_id"))
     return filas
+
+
+def _lista_almacenes(valor, principal=None):
+    """Otros almacenes de la sucursal (además del principal): [{almacen_id, nombre}]."""
+    try:
+        datos = json.loads(valor or "[]")
+    except (ValueError, TypeError):
+        return []
+    r, vistos = [], {principal}
+    for x in datos if isinstance(datos, list) else []:
+        try:
+            aid = int(x.get("almacen_id"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if aid not in vistos:
+            vistos.add(aid)
+            r.append({"almacen_id": aid, "nombre": str(x.get("nombre") or "")})
+    return r
+
+
+def almacenes_de(pt):
+    """Todos los almacenes de una sucursal: el principal primero y luego los demás."""
+    if not pt or not pt.get("almacen_id"):
+        return []
+    principal = pt.get("almacen_principal_id") or pt["almacen_id"]
+    nom = pt.get("almacen_principal_nombre") if pt.get("almacen_principal_id") else pt.get("almacen_nombre")
+    return [{"almacen_id": principal, "nombre": nom or "", "principal": True}] + \
+           [{**a, "principal": False} for a in pt.get("almacenes") or []]
+
+
+def con_almacen(pt, request):
+    """La sucursal con el almacén que se eligió (encabezado X-PP-Almacen o ?almacen=); si no es suyo, el principal."""
+    if not pt:
+        return pt
+    pedido = request.headers.get("x-pp-almacen") or request.query_params.get("almacen")
+    try:
+        pedido = int(pedido) if pedido else None
+    except ValueError:
+        pedido = None
+    for a in pt.get("almacenes") or []:
+        if a["almacen_id"] == pedido:
+            return {**pt, "almacen_principal_id": pt["almacen_id"], "almacen_principal_nombre": pt.get("almacen_nombre"),
+                    "almacen_id": a["almacen_id"], "almacen_nombre": a["nombre"]}
+    return pt
+
+
+def puntos_por_almacen(puntos):
+    """{almacen_id: sucursal} con el principal y los demás almacenes de cada sucursal activa."""
+    r = {}
+    for p in puntos:
+        if p.get("activo"):
+            for a in almacenes_de(p):
+                r.setdefault(a["almacen_id"], {**p, "almacen_id": a["almacen_id"], "almacen_nombre": a["nombre"]})
+    return r
 
 
 def _lista_puntos(valor):
@@ -203,7 +259,7 @@ def _dep(admin_solo=False):
         if pedido and pedido not in ids and not admin_solo:
             raise HTTPException(status_code=403, detail="No tienes acceso a esa sucursal en Paquete a piezas.")
         pid = pedido if pedido in ids else (ids[0] if ids else None)
-        return {**usuario, "permiso_pp": p, "puntos_pp": [puntos[i] for i in ids if i in puntos], "punto": puntos.get(pid)}
+        return {**usuario, "permiso_pp": p, "puntos_pp": [puntos[i] for i in ids if i in puntos], "punto": con_almacen(puntos.get(pid), request)}
     return dep
 
 
@@ -257,6 +313,7 @@ def api_meta(u: dict = Depends(usar)):
     return {"permiso": u["permiso_pp"], "almacen_id": pt.get("almacen_id"), "almacen": pt.get("almacen_nombre") or "",
             "punto_id": pt.get("id"), "punto": pt.get("nombre") or "", "modulo_activo": m.get("modulo_activo", True),
             "puntos": [{"id": x["id"], "nombre": x["nombre"], "almacen": x.get("almacen_nombre") or ""} for x in u.get("puntos_pp") or []],
+            "almacenes": almacenes_de(pt),
             "base": "pruebas" if pruebas else "real", "ruta_pruebas": cfg.get("microsip_ruta_db") if pruebas else None,
             "real_activo": m["real_activo"], "puede_guardar": pruebas or m["real_activo"]}
 
@@ -495,6 +552,7 @@ class PuntoIn(BaseModel):
     sucursal_nombre: Optional[str] = Field(default=None, max_length=200)
     sin_sucursal: bool = False   # True = sucursal_id NULL (la del último documento del almacén)
     activo: Optional[bool] = None
+    almacenes: Optional[List[dict]] = None   # otros almacenes de la sucursal [{almacen_id, nombre}] (None = no cambiar)
 
 
 @router.put("/api/inventarios/paquete-piezas/puntos")
@@ -512,6 +570,9 @@ def api_punto(datos: PuntoIn, u: dict = Depends(admin)):
            ((datos.nombre or act["nombre"]).strip(), datos.almacen_id or act["almacen_id"],
             datos.almacen_nombre if datos.almacen_id else act.get("almacen_nombre"), suc, sucn,
             act["activo"] if datos.activo is None else datos.activo, datos.id, eid), commit=True)
+        if datos.almacenes is not None:
+            _q("UPDATE pp_puntos SET almacenes = %s WHERE id = %s AND empresa_id = %s",
+               (json.dumps(_lista_almacenes(json.dumps(datos.almacenes), datos.almacen_id or act["almacen_id"]), ensure_ascii=False), datos.id, eid), commit=True)
         return {"ok": True, "id": datos.id}
     if not (datos.nombre or "").strip() or not datos.almacen_id:
         raise HTTPException(status_code=400, detail="Pon el nombre de la sucursal y su almacén.")
@@ -519,6 +580,9 @@ def api_punto(datos: PuntoIn, u: dict = Depends(admin)):
               VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
            (eid, datos.nombre.strip(), datos.almacen_id, datos.almacen_nombre, datos.sucursal_id, datos.sucursal_nombre,
             True if datos.activo is None else datos.activo, u.get("username")), uno=True, commit=True)
+    if datos.almacenes:
+        _q("UPDATE pp_puntos SET almacenes = %s WHERE id = %s",
+           (json.dumps(_lista_almacenes(json.dumps(datos.almacenes), datos.almacen_id), ensure_ascii=False), r["id"]), commit=True)
     return {"ok": True, "id": r["id"]}
 
 

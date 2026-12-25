@@ -6,6 +6,7 @@
 - Cada conteo guardado queda en if_conteos. Ver microsip_inv_fisico.py.
 """
 import json
+import re
 import os
 import threading
 import time
@@ -183,7 +184,7 @@ def _dep(admin_solo=False):
         if pedido and pedido not in ids and not admin_solo:
             raise HTTPException(status_code=403, detail="No tienes acceso a esa sucursal en Inventarios físicos.")
         pid = pedido if pedido in ids else (ids[0] if ids else None)
-        return {**usuario, "permiso_if": p, "puntos_if": [puntos[i] for i in ids if i in puntos], "punto": puntos.get(pid)}
+        return {**usuario, "permiso_if": p, "puntos_if": [puntos[i] for i in ids if i in puntos], "punto": pp.con_almacen(puntos.get(pid), request)}
     return dep
 
 
@@ -207,6 +208,7 @@ def api_meta(u: dict = Depends(usar)):
     return {"permiso": u["permiso_if"], "almacen_id": pt.get("almacen_id"), "almacen": pt.get("almacen_nombre") or "",
             "punto_id": pt.get("id"), "punto": pt.get("nombre") or "", "modulo_activo": m["modulo_activo"],
             "puntos": [{"id": x["id"], "nombre": x["nombre"], "almacen": x.get("almacen_nombre") or ""} for x in u.get("puntos_if") or []],
+            "almacenes": pp.almacenes_de(pt),
             "base": "pruebas" if pruebas else "real", "ruta_pruebas": cfg.get("microsip_ruta_db") if pruebas else None,
             "real_activo": m["real_activo"], "puede_guardar": pruebas or m["real_activo"]}
 
@@ -360,9 +362,9 @@ def api_transito_todos(u: dict = Depends(admin)):
         lista = mt.sin_recibir_todos(cfg)
     except Exception as e:
         raise pp._err(e)
-    puntos = {p["almacen_id"]: p["nombre"] for p in pp._puntos(u["empresa_id"]) if p["activo"]}
+    puntos = pp.puntos_por_almacen(pp._puntos(u["empresa_id"]))
     for x in lista:
-        x["sucursal_modulo"] = puntos.get(x["destino_id"])
+        x["sucursal_modulo"] = (puntos.get(x["destino_id"]) or {}).get("nombre")
     return {"traspasos": lista, "valor": round(sum(x["valor"] for x in lista), 2),
             "viejos": len([x for x in lista if x["dias"] > 7])}
 
@@ -390,6 +392,11 @@ def _destinatarios(eid, punto_id):
     return [x for x in usuarios if str(x["id"]) in ids or pp._norm(x.get("departamento")) in deptos]
 
 
+def _fol(folio):
+    """Folio como lo muestra Microsip: sin los ceros de en medio (CDS006932 → CDS6932)."""
+    return re.sub(r"^([A-Za-z]+)0+(?=\d)", r"\1", str(folio or ""))
+
+
 def revisar_sin_recibir():
     """Diario: a quien cuenta en la sucursal destino, push por cada traspaso que lleva 3+ días sin recibir (cada 3 días)."""
     try:
@@ -405,7 +412,7 @@ def revisar_sin_recibir():
             cfg = pp._config(eid)
             if not cfg:
                 continue
-            puntos = {p["almacen_id"]: p for p in pp._puntos(eid, cfg) if p["activo"]}
+            puntos = pp.puntos_por_almacen(pp._puntos(eid, cfg))
             for t in mt.sin_recibir_todos(cfg):
                 pt = puntos.get(t["destino_id"])
                 if not pt or t["dias"] < DIAS_AVISO:
@@ -414,8 +421,9 @@ def revisar_sin_recibir():
                         (eid, t["folio"]), uno=True)
                 if ya:
                     continue
-                titulo = f"🚚 Traspaso sin recibir: {t['folio']}"
-                texto = (f"El traspaso {t['folio']} de {t['origen']} a {pt['nombre']} lleva {t['dias']} días sin recibirse "
+                fol = _fol(t["folio"])
+                titulo = f"🚚 Traspaso sin recibir: {fol}"
+                texto = (f"El traspaso {fol} de {t['origen']} a {pt['nombre']} ({pt['almacen_nombre']}) lleva {t['dias']} días sin recibirse "
                          f"({t['articulos']} artículos, {t['unidades']:g} unidades). Recíbelo en Microsip (Recepción de mercancía); "
                          "si algo no llegó, al recibir queda la observación.")
                 enviados = 0
