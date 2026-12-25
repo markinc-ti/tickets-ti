@@ -350,10 +350,12 @@ def sin_recibir_todos(config):
 # ---------------------------------------------------------------- limpieza de tránsito (sobrante sin traspaso pendiente)
 
 def _pendientes_obs_total(cur):
-    """Cuántas observaciones de recepción quedan pendientes en toda la empresa (sin resolver o faltante sin merma)."""
+    """Cuántas observaciones de recepción siguen SIN RESOLVER en Microsip en toda la empresa (traspasos recibidos).
+    Las que alguien ya marcó como resueltas en Microsip no cuentan aunque nunca se haya hecho merma: lo que haya quedado de
+    ellas en tránsito es justo el sobrante que se limpia aquí."""
     try:
         cur.execute("""SELECT COUNT(*) FROM OBSERVACIONES_VERIF_ART o JOIN TRASPASOS_IN t ON t.TRASPASO_IN_ID = o.DOCTO_ID
-                       WHERE o.NOM_TABLA = 'TRASPASOS_IN' AND t.ESTATUS = 'R'""" + _SQL_PEND)
+                       WHERE o.NOM_TABLA = 'TRASPASOS_IN' AND t.ESTATUS = 'R' AND o.RESUELTA IS DISTINCT FROM TRUE""")
         return int(cur.fetchone()[0] or 0)
     except Exception:
         return -1
@@ -516,16 +518,11 @@ def recepciones(config):
                   FROM OBSERVACIONES_VERIF_ART o JOIN TRASPASOS_IN t ON t.TRASPASO_IN_ID = o.DOCTO_ID
                   WHERE o.NOM_TABLA = 'TRASPASOS_IN'"""
         try:
-            cur.execute(base + _SQL_PEND)
-            filas, ya = cur.fetchall(), None
+            cur.execute(base + " AND o.RESUELTA IS DISTINCT FROM TRUE")
+            filas = cur.fetchall()
         except Exception:
             cur.execute(base)
-            filas, ya = cur.fetchall(), set()
-            ids_f = [f[0] for f in filas if _f(f[3]) > _f(f[5])]
-            for i in range(0, len(ids_f), 300):
-                parte = ids_f[i:i + 300]
-                cur.execute(f"SELECT OBSERVACION_FALTANTE_ID FROM OBS_RESUELTAS_TRASPASO_IN WHERE OBSERVACION_FALTANTE_ID IN ({','.join('?' * len(parte))})", parte)
-                ya.update(r[0] for r in cur.fetchall())
+            filas = [f for f in cur.fetchall() if not _resuelta(f[7])]
         hoy = esc._ahora().date()
 
         def dias(fe):
@@ -535,8 +532,6 @@ def recepciones(config):
         por = {}
         for oid, doc, art, esp, cap, ace, dif, res, txt, folio, fecha, est, o, d in filas:
             resuelta, faltante = _resuelta(res), _f(esp) > _f(ace)
-            if ya is not None and resuelta and not (faltante and oid not in ya):
-                continue
             t = por.setdefault(doc, {"id": doc, "folio": _t(folio), "fecha": _iso(fecha), "dias": dias(fecha), "estatus": _t(est),
                                      "origen_id": o, "destino_id": d, "observaciones": [], "faltante": 0.0, "sobrante": 0.0})
             tipo = "faltante" if faltante else ("sobrante" if _f(ace) > _f(esp) else ("otro lote" if _resuelta(dif) else "diferencia"))
