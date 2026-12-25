@@ -157,7 +157,7 @@ def sin_recibir(cur, almacen_id, articulo_id=None):
     """Traspasos ENVIADOS a ese almacén que todavía no se reciben (estatus E): [{folio, fecha, articulo_id, unidades}].
     Mientras no se reciban, la mercancía está en tránsito: si se cuenta antes, al recibirla queda al doble."""
     sql = """SELECT t.FOLIO, t.FECHA, d.ARTICULO_ID, SUM(d.UNIDADES) FROM TRASPASOS_IN t
-             JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+             JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID AND d.TIPO_MOVTO = 'S' AND d.ALMACEN_ID = t.ALMACEN_ORIGEN_ID
              WHERE t.ESTATUS = 'E' AND t.ALMACEN_DESTINO_ID = ?""" + (" AND d.ARTICULO_ID = ?" if articulo_id else "") + \
           " GROUP BY t.FOLIO, t.FECHA, d.ARTICULO_ID"
     try:

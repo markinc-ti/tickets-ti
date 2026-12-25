@@ -44,7 +44,9 @@ def _por_articulo(cur, docto_id):
     out = {}
     if not docto_id:
         return out
-    cur.execute("SELECT DOCTO_IN_DET_ID, ARTICULO_ID, UNIDADES, COSTO_UNITARIO FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ?", (docto_id,))
+    # Solo el renglón de salida: los traspasos de Microsip traen dos renglones por artículo (salida del almacén de donde
+    # sale y entrada al almacén a donde llega); contar los dos duplica las unidades.
+    cur.execute("SELECT DOCTO_IN_DET_ID, ARTICULO_ID, UNIDADES, COSTO_UNITARIO FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ? AND TIPO_MOVTO = 'S'", (docto_id,))
     dets = cur.fetchall()
     for det, art, uds, costo in dets:
         x = out.setdefault(art, {"unidades": 0.0, "costo": 0.0, "lotes": {}})
@@ -167,6 +169,7 @@ def pendientes(config, almacen_id):
         # enviados sin recibir: una sola consulta
         cur.execute("""SELECT t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, COUNT(d.DOCTO_IN_DET_ID), COALESCE(SUM(d.UNIDADES), 0), COALESCE(SUM(d.COSTO_TOTAL), 0)
                        FROM TRASPASOS_IN t LEFT JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+                            AND d.TIPO_MOVTO = 'S' AND d.ALMACEN_ID = t.ALMACEN_ORIGEN_ID
                        WHERE t.ESTATUS = 'E' AND t.ALMACEN_DESTINO_ID = ?
                        GROUP BY t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID""", (almacen_id,))
         hoy = esc._ahora().date()
@@ -327,6 +330,7 @@ def sin_recibir_todos(config):
         cur.execute("""SELECT t.TRASPASO_IN_ID, t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID,
                               COUNT(d.DOCTO_IN_DET_ID), COALESCE(SUM(d.UNIDADES), 0), COALESCE(SUM(d.COSTO_TOTAL), 0)
                        FROM TRASPASOS_IN t LEFT JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+                            AND d.TIPO_MOVTO = 'S' AND d.ALMACEN_ID = t.ALMACEN_ORIGEN_ID
                        WHERE t.ESTATUS = 'E'
                        GROUP BY t.TRASPASO_IN_ID, t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID""")
         filas = cur.fetchall()
@@ -339,5 +343,158 @@ def sin_recibir_todos(config):
                         "destino_id": d, "destino": alms.get(d, str(d)), "articulos": int(n or 0), "unidades": _f(u), "valor": round(_f(v), 2)})
         out.sort(key=lambda x: -x["dias"])
         return out
+    finally:
+        con.close()
+
+
+# ---------------------------------------------------------------- limpieza de tránsito (sobrante sin traspaso pendiente)
+
+def _pendientes_obs_total(cur):
+    """Cuántas observaciones de recepción quedan pendientes en toda la empresa (sin resolver o faltante sin merma)."""
+    try:
+        cur.execute("""SELECT COUNT(*) FROM OBSERVACIONES_VERIF_ART o JOIN TRASPASOS_IN t ON t.TRASPASO_IN_ID = o.DOCTO_ID
+                       WHERE o.NOM_TABLA = 'TRASPASOS_IN' AND t.ESTATUS = 'R'""" + _SQL_PEND)
+        return int(cur.fetchone()[0] or 0)
+    except Exception:
+        return -1
+
+
+def _sobrante_transito(cur, transito):
+    """Lo que hay en tránsito que NO viene en un traspaso enviado sin recibir (estatus E): por artículo, con sus lotes.
+    Es lo que quedó de recepciones viejas o de ajustes (p. ej. Z00396089) y ya no corresponde a ningún envío en camino."""
+    cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
+                   WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID""", (transito,))
+    capas = {a: (_f(e), _f(v)) for a, e, v in cur.fetchall() if abs(_f(e)) > 0.0001}
+    # lo que viene en camino (envíos E): renglón de salida del almacén origen
+    cur.execute("""SELECT d.DOCTO_IN_DET_ID, d.ARTICULO_ID, d.UNIDADES FROM TRASPASOS_IN t
+                   JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+                   WHERE t.ESTATUS = 'E' AND d.TIPO_MOVTO = 'S' AND d.ALMACEN_ID = t.ALMACEN_ORIGEN_ID AND d.ALMACEN_ID <> ?""", (transito,))
+    pend, dets = {}, []
+    for det, a, u in cur.fetchall():
+        pend[a] = pend.get(a, 0.0) + _f(u)
+        dets.append(det)
+    pend_lote = {}
+    for i in range(0, len(dets), 300):
+        parte = dets[i:i + 300]
+        cur.execute(f"SELECT ART_DISCRETO_ID, SUM(UNIDADES) FROM DESGLOSE_EN_DISCRETOS WHERE DOCTO_IN_DET_ID IN ({','.join('?' * len(parte))}) GROUP BY ART_DISCRETO_ID", parte)
+        for d, u in cur.fetchall():
+            pend_lote[d] = pend_lote.get(d, 0.0) + _f(u)
+    cur.execute("""SELECT e.ART_DISCRETO_ID, d.ARTICULO_ID, TRIM(d.CLAVE), e.EXISTENCIA FROM EXIS_DISCRETOS e
+                   JOIN ARTICULOS_DISCRETOS d ON d.ART_DISCRETO_ID = e.ART_DISCRETO_ID
+                   WHERE e.ALMACEN_ID = ? AND e.EXISTENCIA > 0""", (transito,))
+    lotes = {}
+    for disc, a, clave, ex in cur.fetchall():
+        q = _f(ex) - pend_lote.get(disc, 0.0)
+        if q > 0.0001:
+            lotes.setdefault(a, []).append({"art_discreto_id": disc, "lote": _t(clave), "unidades": q})
+    out = []
+    for a, (ex, valor) in capas.items():
+        sob = round(ex - pend.get(a, 0.0), 6)
+        if sob <= 0.0001:
+            continue
+        costo = valor / ex if ex > 0 and valor > 0 else 0.0
+        ls, resto = [], sob
+        for l in sorted(lotes.get(a, []), key=lambda x: -x["unidades"]):
+            if resto <= 0.0001:
+                break
+            q = min(l["unidades"], resto)
+            ls.append({**l, "unidades": round(q, 6)})
+            resto -= q
+        out.append({"articulo_id": a, "unidades": sob, "costo": costo, "valor": round(sob * costo, 2), "lotes": ls,
+                    "sin_lote": round(max(resto, 0.0), 6), "existencia": ex, "en_camino": pend.get(a, 0.0)})
+    return out
+
+
+def limpieza_preview(config):
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        transito = _almacen_transito(cur)
+        if not transito:
+            raise esc.ErrorMicrosip("Almacén", "No encontré el almacén de mercancía en tránsito")
+        sob = _sobrante_transito(cur, transito)
+        arts = _nombres(cur, "ARTICULOS", "ARTICULO_ID", [x["articulo_id"] for x in sob])
+        for x in sob:
+            x["nombre"] = arts.get(x["articulo_id"], str(x["articulo_id"]))
+        sob.sort(key=lambda x: -x["valor"])
+        return {"articulos": sob, "valor": round(sum(x["valor"] for x in sob), 2), "unidades": sum(x["unidades"] for x in sob),
+                "observaciones_pendientes": _pendientes_obs_total(cur)}
+    finally:
+        con.close()
+
+
+def limpieza_aplicar(config, *, articulos, usuario=None, probar=False, forzar=False):
+    """Saca de tránsito el sobrante de los artículos elegidos con una «Merma por tránsito» (descripción: Limpieza de tránsito)."""
+    con = esc._conectar(config)
+    try:
+        cur = con.cursor()
+        esq = esc._Esquema(cur, usuario)
+        transito = _almacen_transito(cur)
+        if not transito:
+            raise esc.ErrorMicrosip("Almacén", "No encontré el almacén de mercancía en tránsito")
+        pend = _pendientes_obs_total(cur)
+        if pend > 0 and not forzar:
+            raise esc.ErrorMicrosip("Observaciones pendientes", f"Todavía hay {pend} observación(es) de recepción sin resolver. "
+                                    "Resuélvelas primero en 🚚 Tránsito (así salen con su traspaso), o marca «continuar de todos modos».")
+        elegidos = {int(a) for a in articulos}
+        sob = [x for x in _sobrante_transito(cur, transito) if x["articulo_id"] in elegidos]
+        resultado = {"probar": probar, "base_pruebas": bool(config.get("_pruebas")), "merma": None, "articulos": len(sob)}
+        if not sob:
+            con.rollback()
+            resultado.update(guardado=False, sin_cambios=True)
+            return resultado
+        conc = _concepto_merma(cur)
+        pl, pld = mpp._plantilla(esq, conc, transito)
+        folio = mpp._folio(esq, conc, pl)
+        ahora = esc._ahora()
+        hdr = {"CONCEPTO_IN_ID": conc, "ALMACEN_ID": transito, "FOLIO": folio, "FECHA": ahora.date(), "NATURALEZA_CONCEPTO": "S",
+               "DESCRIPCION": "Limpieza de tránsito: sobrante sin traspaso pendiente (tickets-ti)", "APLICADO": "N", "CANCELADO": "N",
+               "CONTABILIZADO": "N", "SISTEMA_ORIGEN": "IN", "ALMACEN_DESTINO_ID": None, "FECHA_HORA_CREACION": ahora,
+               "FECHA_HORA_ULT_MODIF": ahora, "USUARIO_CREADOR": esq.usuario, "USUARIO_ULT_MODIF": esq.usuario, "SUCURSAL_ID": pl.get("SUCURSAL_ID")}
+        doc = esc._insertar(esq, "DOCTOS_IN", hdr, plantilla=pl, copiar=("FORMA_EMITIDA",), id_col="DOCTO_IN_ID", generador="ID_DOCTOS")
+        antes, total = {}, 0.0
+        for s in sob:
+            cur.execute("SELECT FIRST 1 CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID = ?", (s["articulo_id"],))
+            r = cur.fetchone()
+            det = esc._insertar(esq, "DOCTOS_IN_DET", {"DOCTO_IN_ID": doc, "ALMACEN_ID": transito, "CONCEPTO_IN_ID": conc, "TIPO_MOVTO": "S",
+                                                       "FECHA": ahora.date(), "APLICADO": "N", "CANCELADO": "N", "ARTICULO_ID": s["articulo_id"],
+                                                       "CLAVE_ARTICULO": _t(r[0]) if r else "", "UNIDADES": s["unidades"],
+                                                       "COSTO_UNITARIO": round(s["costo"], 6), "COSTO_TOTAL": round(s["costo"] * s["unidades"], 2)},
+                                plantilla=pld, copiar=("METODO_COSTEO", "COSTEO_PEND", "PEDIMENTO_PEND", "ROL"),
+                                id_col="DOCTO_IN_DET_ID", generador="ID_DOCTOS")
+            total += s["costo"] * s["unidades"]
+            for l in s["lotes"]:
+                esc._insertar(esq, "DESGLOSE_EN_DISCRETOS", {"DOCTO_IN_DET_ID": det, "ART_DISCRETO_ID": l["art_discreto_id"], "UNIDADES": l["unidades"]},
+                              id_col="DESGLOSE_DISCRETO_ID", generador="ID_DOCTOS")
+                antes[l["art_discreto_id"]] = mpp._exis_lote(cur, l["art_discreto_id"], transito)
+            antes[("art", s["articulo_id"])] = mpp.existencia(cur, s["articulo_id"], transito)[0]
+        mpp._aplicar(esq, doc)
+        problemas = []
+        for s in sob:
+            for l in s["lotes"]:
+                d = mpp._exis_lote(cur, l["art_discreto_id"], transito)
+                if abs((antes[l["art_discreto_id"]] - d) - l["unidades"]) > 0.001:
+                    problemas.append(f"artículo {s['articulo_id']} lote {l['lote']}: {antes[l['art_discreto_id']]:g} → {d:g}")
+            d = mpp.existencia(cur, s["articulo_id"], transito)[0]
+            if abs((antes[("art", s["articulo_id"])] - d) - s["unidades"]) > 0.001:
+                problemas.append(f"artículo {s['articulo_id']}: {antes[('art', s['articulo_id'])]:g} → {d:g}")
+        if problemas:
+            con.rollback()
+            resultado.update(guardado=False, error="Microsip no sacó de tránsito lo esperado (" + "; ".join(problemas[:5]) + "). No se guardó nada.")
+            return resultado
+        resultado["merma"] = {"folio": folio, "docto_in_id": doc, "unidades": sum(s["unidades"] for s in sob), "costo_total": round(total, 2)}
+        if probar:
+            con.rollback()
+            resultado["guardado"] = False
+        else:
+            con.commit()
+            resultado["guardado"] = True
+        return resultado
+    except Exception:
+        try:
+            con.rollback()
+        except Exception:
+            pass
+        raise
     finally:
         con.close()

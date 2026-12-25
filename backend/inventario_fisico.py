@@ -445,6 +445,50 @@ def _programar_avisos():
     sched.start()
 
 
+@router.get("/api/inventarios/fisico/transito/limpieza")
+def api_limpieza(u: dict = Depends(admin)):
+    """Administrador: lo que hay en tránsito que no viene en ningún traspaso enviado sin recibir."""
+    cfg = pp._microsip(u)
+    try:
+        return mt.limpieza_preview(cfg)
+    except Exception as e:
+        raise pp._err(e)
+
+
+class LimpiezaIn(BaseModel):
+    articulos: List[int]
+    probar: bool = False
+    forzar: bool = False
+
+
+@router.post("/api/inventarios/fisico/transito/limpieza")
+def api_limpieza_aplicar(datos: LimpiezaIn, u: dict = Depends(admin)):
+    cfg = pp._microsip(u)
+    pruebas = bool(cfg.get("_pruebas"))
+    if not datos.probar and not pruebas and not _cfg(u["empresa_id"])["real_activo"]:
+        raise HTTPException(status_code=403, detail="La base real todavía no está activada para Inventarios físicos.")
+    llave_tr = (u["empresa_id"], "limpieza")
+    with _CANDADO_TR:
+        if llave_tr in _RESOLVIENDO:
+            raise HTTPException(status_code=409, detail="La limpieza ya se está haciendo. Espera a que termine.")
+        _RESOLVIENDO.add(llave_tr)
+    try:
+        r = mt.limpieza_aplicar(cfg, articulos=datos.articulos, usuario=u.get("username") or "TICKETS-TI", probar=datos.probar, forzar=datos.forzar)
+    except Exception as e:
+        raise pp._err(e)
+    finally:
+        with _CANDADO_TR:
+            _RESOLVIENDO.discard(llave_tr)
+    if r.get("guardado"):
+        mm = r.get("merma") or {}
+        _q("""INSERT INTO if_mermas (empresa_id, usuario_id, usuario, base, punto_id, punto, traspaso, folio_merma, unidades, costo_total,
+                                     observaciones, detalle) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+           (u["empresa_id"], u["id"], u.get("nombre_completo") or u.get("username"), "pruebas" if pruebas else "real", None, "Tránsito",
+            "LIMPIEZA", mm.get("folio"), mm.get("unidades") or 0, mm.get("costo_total") or 0, 0,
+            json.dumps({"articulos": datos.articulos}, ensure_ascii=False)), commit=True)
+    return r
+
+
 class ResolverIn(BaseModel):
     traspaso_id: int
     probar: bool = False

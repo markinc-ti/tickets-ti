@@ -366,6 +366,10 @@ function pintarTransito() {
         <button onclick="resolverTr(${t.id}, true)">🧪 Probar</button>
         <button class="pri" onclick="resolverTr(${t.id}, false)" ${m.puede_guardar ? '' : 'disabled'}>${sb && !sb.error && !sb.cargando && !sb.sobrantes.length ? '✓ Marcar resuelta' : '❌ No llegó → merma y resolver'}</button></div>
       <div id="rtr${t.id}"></div></div>`; }).join('') || '<div class="tarjeta muted">🎉 No hay recepciones con observación pendiente para esta sucursal.</div>'}
+    ${esAdmin() ? `<div class="tarjeta"><div class="fila" style="justify-content:space-between;"><h2 style="margin:0;">🧹 Limpiar tránsito (admin)</h2>
+      <button class="mini" onclick="limpiezaVer()">${S.limp ? '↻ Recalcular' : 'Calcular sobrante'}</button></div>
+      <div class="muted">Lo que hay en «Mercancía en tránsito» que <b>no viene en ningún traspaso enviado sin recibir</b> (restos de recepciones viejas o de ajustes). Sale con una <b>Merma por tránsito</b> «Limpieza de tránsito». Lo que viene en camino no se toca.</div>
+      <div id="limpBox">${S.limp ? pintarLimpieza() : ''}</div></div>` : ''}
     ${esAdmin() ? `<div class="tarjeta"><div class="fila" style="justify-content:space-between;"><h2 style="margin:0;">Todas las sucursales y almacenes: enviados sin recibir</h2>
       <button class="mini" onclick="todosSinRecibir()">${S.todos ? '↻ Actualizar' : 'Ver todos'}</button></div><div id="todosSR">${S.todos ? pintarTodos() : '<div class="muted">Solo administradores. Incluye almacenes que no son sucursal del módulo (Reparaciones, Licitaciones, Expo…).</div>'}</div></div>` : ''}
     <div class="tarjeta"><h2>Enviados que no se han recibido</h2>
@@ -414,6 +418,47 @@ async function correrVarios2(ids, probar) {
     <div class="muted" style="max-height:220px; overflow:auto; margin-top:6px;">${linea.join('<br>')}</div></div>`;
   flotante(fin, true);
   if (!probar) { toast(`${ok} traspaso(s) resuelto(s)`); S.selTr = {}; S.sob = {}; await transito(true); flotante(fin, true); }
+}
+async function limpiezaVer() {
+  $('limpBox').innerHTML = '<div class="muted" style="margin-top:8px;">Leyendo tránsito en Microsip…</div>';
+  try { S.limp = await api('/api/inventarios/fisico/transito/limpieza'); } catch (e) { $('limpBox').innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
+  S.limpSel = {}; S.limp.articulos.forEach(x => S.limpSel[x.articulo_id] = true);
+  $('limpBox').innerHTML = pintarLimpieza();
+}
+function pintarLimpieza() {
+  const d = S.limp, sel = d.articulos.filter(x => S.limpSel[x.articulo_id]);
+  const val = sel.reduce((t, x) => t + x.valor, 0);
+  return `${d.observaciones_pendientes > 0 ? `<div class="base bloq" style="margin-top:10px;">⏳ Todavía hay <b>${d.observaciones_pendientes}</b> observación(es) de recepción sin resolver. Termina primero de resolverlas (así salen con su traspaso); mientras, la limpieza está bloqueada.
+      <label style="display:flex; gap:6px; align-items:center; margin-top:6px; text-transform:none; font-size:12px;"><input type="checkbox" style="width:auto;" ${S.limpForzar ? 'checked' : ''} onchange="S.limpForzar=this.checked; $('limpBox').innerHTML = pintarLimpieza();"> Continuar de todos modos</label></div>` : ''}
+    <div class="kpis" style="margin:10px 0;"><div class="kpi"><div class="t">Artículos sobrantes</div><div class="v">${d.articulos.length}</div></div>
+      <div class="kpi"><div class="t">Seleccionados</div><div class="v">${sel.length}</div></div><div class="kpi"><div class="t">Valor seleccionado</div><div class="v">${dinero(val)}</div></div></div>
+    <div class="fila" style="gap:10px;">
+      <label style="display:flex; gap:6px; align-items:center; text-transform:none; font-size:13px;"><input type="checkbox" style="width:auto;" ${sel.length === d.articulos.length ? 'checked' : ''} onchange="S.limp.articulos.forEach(x => S.limpSel[x.articulo_id] = this.checked); $('limpBox').innerHTML = pintarLimpieza();"> Todos</label>
+      <button onclick="limpiezaCorrer(true)" ${sel.length ? '' : 'disabled'}>🧪 Probar</button>
+      <button class="pri" onclick="limpiezaConfirmar()" ${sel.length && S.meta.puede_guardar && (d.observaciones_pendientes <= 0 || S.limpForzar) ? '' : 'disabled'}>🧹 Sacar de tránsito (${sel.length})</button></div>
+    <div id="limpRes"></div>
+    <div style="max-height:420px; overflow:auto; margin-top:8px;"><table><tr><th></th><th>Producto</th><th>Lotes</th><th style="text-align:right;">En tránsito</th><th style="text-align:right;">Viene en camino</th><th style="text-align:right;">Sobrante</th><th style="text-align:right;">Valor</th></tr>
+      ${d.articulos.map(x => `<tr><td><input type="checkbox" style="width:auto;" ${S.limpSel[x.articulo_id] ? 'checked' : ''} onchange="S.limpSel[${x.articulo_id}]=this.checked; $('limpBox').innerHTML = pintarLimpieza();"></td>
+        <td>${esc(x.nombre)}</td><td class="muted">${x.lotes.map(l => `${esc(l.lote)} (${num(l.unidades)})`).join(', ')}${x.sin_lote > 0 ? `${x.lotes.length ? ', ' : ''}sin lote (${num(x.sin_lote)})` : ''}</td>
+        <td style="text-align:right;">${num(x.existencia)}</td><td style="text-align:right;">${num(x.en_camino)}</td><td style="text-align:right;"><b>${num(x.unidades)}</b></td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table></div>`;
+}
+function limpiezaConfirmar() {
+  const sel = S.limp.articulos.filter(x => S.limpSel[x.articulo_id]); const val = sel.reduce((t, x) => t + x.valor, 0);
+  flotante(`<b>¿Sacar de tránsito ${sel.length} artículo(s) por ${dinero(val)} en la base ${S.meta.base === 'pruebas' ? 'DE PRUEBAS' : 'REAL'}?</b>
+    <div class="muted" style="margin:6px 0 10px;">Se hace una sola <b>Merma por tránsito</b> «Limpieza de tránsito». Lo que viene en traspasos sin recibir no se toca.</div>
+    <div class="fila"><button class="pri" onclick="$('flotante').remove(); limpiezaCorrer(false)">Sí, sacar</button><button onclick="$('flotante').remove()">Cancelar</button></div>`);
+}
+async function limpiezaCorrer(probar) {
+  if (S.corriendo) { toast('Ya se está procesando, espera'); return; }
+  const ids = S.limp.articulos.filter(x => S.limpSel[x.articulo_id]).map(x => x.articulo_id);
+  S.corriendo = true; flotante(`<b>${probar ? '🧪 Probando' : '⏳ Sacando de tránsito'} ${ids.length} artículo(s)…</b><div class="muted">No cierres esta página.</div>`);
+  let r; try { r = await api('/api/inventarios/fisico/transito/limpieza', { method: 'POST', body: JSON.stringify({ articulos: ids, probar, forzar: !!S.limpForzar }) }); }
+  catch (e) { S.corriendo = false; flotante(`<div class="err">${esc(e.message)}</div>`, true); return; }
+  S.corriendo = false;
+  const mm = r.merma;
+  flotante(`<div class="resul ${r.error ? 'mal' : r.guardado ? '' : 'prueba'}" style="margin:0;"><b>${r.error ? '❌ ' + esc(r.error) : r.sin_cambios ? 'No había nada que sacar.' : r.guardado ? '✅ Guardado en Microsip' : '🧪 Prueba correcta (no se guardó nada)'}</b>
+    ${mm ? `<div>Merma por tránsito <b>${esc(mm.folio)}</b> · ${r.articulos} artículos · ${num(mm.unidades)} unidades · ${dinero(mm.costo_total)}</div>` : ''}</div>`, true);
+  if (r.guardado) limpiezaVer();
 }
 async function verSobrantes(id) {
   S.sob[id] = { cargando: true }; pintarTransito();
