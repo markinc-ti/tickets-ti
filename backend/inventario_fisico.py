@@ -343,6 +343,50 @@ def api_transito(recargar: bool = False, u: dict = Depends(usar)):
             "actualizado": _hora(hit[0])}
 
 
+@router.get("/api/inventarios/fisico/recepciones")
+def api_recepciones(todas: bool = False, recargar: bool = False, u: dict = Depends(usar)):
+    """📦 Recepciones (solo consulta): observaciones sin resolver, enviados sin recibir y lo que queda en tránsito.
+    Normal: lo que va a los almacenes de mi sucursal. Administrador con todas=1: toda la empresa."""
+    cfg = pp._microsip(u)
+    pt = _punto(u)
+    todas = bool(todas and u.get("permiso_if") == "admin")
+    llave = ("rec", u["empresa_id"], bool(cfg.get("_pruebas")))
+    hit = _CACHE.get(llave)
+    if recargar or not hit or time.time() - hit[0] > 180:
+        try:
+            datos = mt.recepciones(cfg)
+        except Exception as e:
+            raise pp._err(e)
+        _CACHE[llave] = hit = (time.time(), datos)
+    d = hit[1]
+    puntos = pp.puntos_por_almacen(pp._puntos(u["empresa_id"]))
+    def suc(aid):
+        return (puntos.get(aid) or {}).get("nombre")
+    if todas:
+        obs, sr = d["observaciones"], d["sin_recibir"]
+        tr = d["transito"]
+    else:
+        mios = {a["almacen_id"] for a in pp.almacenes_de(pt)}
+        obs = [t for t in d["observaciones"] if t["destino_id"] in mios]
+        sr = [t for t in d["sin_recibir"] if t["destino_id"] in mios]
+        tr = []
+        for x in d["transito"]:
+            dest = [y for y in x["destinos"] if y["almacen_id"] in mios]
+            if dest:
+                q = sum(y["unidades"] for y in dest)
+                tr.append({**x, "destinos": dest, "en_camino": q, "existencia": q, "valor": round(q * x["costo"], 2),
+                           "sobrante": 0, "valor_sobrante": 0})
+    for t in obs + sr:
+        t["sucursal"] = suc(t["destino_id"])
+    return {"todas": todas, "almacenes": [a["nombre"] for a in pp.almacenes_de(pt)],
+            "observaciones": obs, "sin_recibir": sr, "transito": tr,
+            "resumen": {"observaciones": len(obs), "faltante": sum(t["faltante"] for t in obs),
+                        "sin_recibir": len(sr), "valor_sin_recibir": round(sum(t["valor"] for t in sr), 2),
+                        "transito": len(tr), "valor_transito": round(sum(x["valor"] for x in tr), 2),
+                        "valor_sobrante": round(sum(x["valor_sobrante"] for x in tr), 2)},
+            "actualizado": _hora(hit[0])}
+
+
 @router.get("/api/inventarios/fisico/transito/{traspaso_id}/sobrantes")
 def api_sobrantes(traspaso_id: int, u: dict = Depends(usar)):
     """Lo que de ese traspaso sigue en tránsito (se pide al abrir el traspaso)."""

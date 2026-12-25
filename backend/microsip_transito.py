@@ -498,3 +498,118 @@ def limpieza_aplicar(config, *, articulos, usuario=None, probar=False, forzar=Fa
         raise
     finally:
         con.close()
+
+
+# ---------------------------------------------------------------- 📦 Recepciones (solo consulta, toda la empresa)
+
+def recepciones(config):
+    """Todo lo que está pendiente de recepciones entre sucursales, de toda la empresa (solo lectura):
+    - observaciones: traspasos con observación sin resolver o faltante que nunca se mandó a merma (cualquier estatus);
+    - sin_recibir: traspasos enviados que no se han recibido (estatus E);
+    - transito: lo que hay en «Mercancía en tránsito» por artículo: cuánto viene en camino (y a qué almacén) y cuánto
+      sobra sin ningún traspaso pendiente."""
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        base = """SELECT o.OBSERVACION_VERIF_ART_ID, o.DOCTO_ID, o.ARTICULO_ID, o.UNID_ESPERADAS, o.UNID_CAPTURADAS, o.UNID_ACEPTADAS,
+                         o.DIF_EN_DISCRETOS, o.RESUELTA, o.OBSERVACIONES, t.FOLIO, t.FECHA, t.ESTATUS, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID
+                  FROM OBSERVACIONES_VERIF_ART o JOIN TRASPASOS_IN t ON t.TRASPASO_IN_ID = o.DOCTO_ID
+                  WHERE o.NOM_TABLA = 'TRASPASOS_IN'"""
+        try:
+            cur.execute(base + _SQL_PEND)
+            filas, ya = cur.fetchall(), None
+        except Exception:
+            cur.execute(base)
+            filas, ya = cur.fetchall(), set()
+            ids_f = [f[0] for f in filas if _f(f[3]) > _f(f[5])]
+            for i in range(0, len(ids_f), 300):
+                parte = ids_f[i:i + 300]
+                cur.execute(f"SELECT OBSERVACION_FALTANTE_ID FROM OBS_RESUELTAS_TRASPASO_IN WHERE OBSERVACION_FALTANTE_ID IN ({','.join('?' * len(parte))})", parte)
+                ya.update(r[0] for r in cur.fetchall())
+        hoy = esc._ahora().date()
+
+        def dias(fe):
+            d = fe if isinstance(fe, datetime.date) else (datetime.date.fromisoformat(str(fe)[:10]) if fe else hoy)
+            return (hoy - d).days
+
+        por = {}
+        for oid, doc, art, esp, cap, ace, dif, res, txt, folio, fecha, est, o, d in filas:
+            resuelta, faltante = _resuelta(res), _f(esp) > _f(ace)
+            if ya is not None and resuelta and not (faltante and oid not in ya):
+                continue
+            t = por.setdefault(doc, {"id": doc, "folio": _t(folio), "fecha": _iso(fecha), "dias": dias(fecha), "estatus": _t(est),
+                                     "origen_id": o, "destino_id": d, "observaciones": [], "faltante": 0.0, "sobrante": 0.0})
+            tipo = "faltante" if faltante else ("sobrante" if _f(ace) > _f(esp) else ("otro lote" if _resuelta(dif) else "diferencia"))
+            t["observaciones"].append({"articulo_id": art, "esperadas": _f(esp), "capturadas": _f(cap), "aceptadas": _f(ace),
+                                       "tipo": tipo, "resuelta": resuelta, "comentario": _t(txt).strip()})
+            if _t(est) == "C":
+                continue   # cancelado: no hay nada en tránsito, solo quedó la observación
+            if faltante:
+                t["faltante"] += _f(esp) - _f(ace)
+            elif _f(ace) > _f(esp):
+                t["sobrante"] += _f(ace) - _f(esp)
+        obs = sorted(por.values(), key=lambda t: -t["dias"])
+
+        # enviados sin recibir, con su detalle por artículo (renglón de salida del almacén origen)
+        cur.execute("""SELECT t.TRASPASO_IN_ID, t.FOLIO, t.FECHA, t.ALMACEN_ORIGEN_ID, t.ALMACEN_DESTINO_ID, d.ARTICULO_ID, d.UNIDADES, d.COSTO_TOTAL
+                       FROM TRASPASOS_IN t LEFT JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
+                            AND d.TIPO_MOVTO = 'S' AND d.ALMACEN_ID = t.ALMACEN_ORIGEN_ID
+                       WHERE t.ESTATUS = 'E'""")
+        sr, camino = {}, {}
+        for tid, folio, fecha, o, d, art, u, v in cur.fetchall():
+            t = sr.setdefault(tid, {"id": tid, "folio": _t(folio), "fecha": _iso(fecha), "dias": dias(fecha), "origen_id": o, "destino_id": d,
+                                    "articulos": [], "unidades": 0.0, "valor": 0.0})
+            if art:
+                t["articulos"].append({"articulo_id": art, "unidades": _f(u), "valor": round(_f(v), 2)})
+                t["unidades"] += _f(u)
+                t["valor"] += _f(v)
+                camino.setdefault(art, {}).setdefault(d, 0.0)
+                camino[art][d] += _f(u)
+        sin_recibir = sorted(sr.values(), key=lambda t: -t["dias"])
+        for t in sin_recibir:
+            t["valor"] = round(t["valor"], 2)
+
+        # lo que hay en tránsito por artículo
+        transito_id = _almacen_transito(cur)
+        transito = []
+        if transito_id:
+            cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
+                           WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID""", (transito_id,))
+            for a, e, v in cur.fetchall():
+                ex, valor = _f(e), _f(v)
+                if abs(ex) <= 0.0001:
+                    continue
+                costo = valor / ex if ex > 0 and valor > 0 else 0.0
+                en_camino = camino.get(a, {})
+                tot = sum(en_camino.values())
+                transito.append({"articulo_id": a, "existencia": ex, "costo": costo, "valor": round(ex * costo, 2),
+                                 "en_camino": tot, "destinos": [{"almacen_id": k, "unidades": q} for k, q in en_camino.items()],
+                                 "sobrante": round(max(ex - tot, 0.0), 6), "valor_sobrante": round(max(ex - tot, 0.0) * costo, 2)})
+            transito.sort(key=lambda x: -x["valor"])
+
+        arts_ids = [x["articulo_id"] for t in obs for x in t["observaciones"]] + [x["articulo_id"] for t in sin_recibir for x in t["articulos"]] + \
+                   [x["articulo_id"] for x in transito]
+        noms = _nombres(cur, "ARTICULOS", "ARTICULO_ID", arts_ids)
+        claves = {}
+        ids = list(set(arts_ids))
+        for i in range(0, len(ids), 300):
+            parte = ids[i:i + 300]
+            cur.execute(f"SELECT ARTICULO_ID, CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(parte))})", parte)
+            for a, c in cur.fetchall():
+                claves.setdefault(a, _t(c))
+        alms = _nombres(cur, "ALMACENES", "ALMACEN_ID", [t["origen_id"] for t in obs + sin_recibir] + [t["destino_id"] for t in obs + sin_recibir] +
+                        [d["almacen_id"] for x in transito for d in x["destinos"]])
+        for t in obs + sin_recibir:
+            t["origen"] = alms.get(t["origen_id"], str(t["origen_id"]))
+            t["destino"] = alms.get(t["destino_id"], str(t["destino_id"]))
+            for x in t.get("observaciones", []) + t.get("articulos", []):
+                x["nombre"] = noms.get(x["articulo_id"], str(x["articulo_id"]))
+                x["clave"] = claves.get(x["articulo_id"], "")
+        for x in transito:
+            x["nombre"] = noms.get(x["articulo_id"], str(x["articulo_id"]))
+            x["clave"] = claves.get(x["articulo_id"], "")
+            for d in x["destinos"]:
+                d["almacen"] = alms.get(d["almacen_id"], str(d["almacen_id"]))
+        return {"observaciones": obs, "sin_recibir": sin_recibir, "transito": transito}
+    finally:
+        con.close()

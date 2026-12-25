@@ -103,10 +103,10 @@ const nomLote = () => S.art && S.art.seguimiento === 'S' ? 'serie' : 'lote';
 function cantSinLote(v) { S.conteo = v === '' ? [] : [{ lote: '', cantidad: Math.max(0, +v || 0) }]; panelArt(); }
 
 function tabs() {
-  const t = [['pend', '📋 Por arreglar'], ['tran', '🚚 Tránsito'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
+  const t = [['pend', '📋 Por arreglar'], ['rec', '📦 Recepciones'], ['tran', '🚚 Tránsito'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
   $('tabs').innerHTML = t.map(([k, n]) => `<div class="tab ${S.tab === k ? 'on' : ''}" onclick="irTab('${k}')">${n}</div>`).join('');
 }
-function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : k === 'tran' ? transito() : pintar(); }
+function irTab(k) { S.tab = k; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : k === 'tran' ? transito() : k === 'rec' ? recepciones() : pintar(); }
 
 async function cargarMeta() {
   try { S.meta = await api('/api/inventarios/fisico/meta'); }
@@ -345,6 +345,61 @@ function resultado(r) {
 }
 
 // ---------------------------------------------------------------- tránsito y observaciones de recepción
+// ---------------------------------------------------------------- 📦 Recepciones (solo consulta)
+async function recepciones(recargar = false) {
+  S.rv = S.rv || 'obs'; S.rq = S.rq || '';
+  $('main').innerHTML = banner() + '<div class="tarjeta">Leyendo recepciones en Microsip… (puede tardar)</div>';
+  try { S.rec = await api('/api/inventarios/fisico/recepciones?' + (S.rTodas ? 'todas=1&' : '') + (recargar ? 'recargar=1' : '')); }
+  catch (e) { $('main').innerHTML = banner() + `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  pintarRec();
+}
+const ESTATUS_TR = { R: ['Recibido', 'ok'], C: ['Cancelado', 'no'], E: ['Enviado', 'warn'], P: ['Sin enviar', 'no'] };
+function recFiltro(...txt) { const q = norm(S.rq); return !q || txt.some(x => norm(x).includes(q)); }
+function pintarRec() {
+  const d = S.rec, r = d.resumen;
+  const vistas = [['obs', 'Observaciones sin resolver', r.observaciones], ['sr', 'Enviados sin recibir', r.sin_recibir], ['tr', 'Lo que queda en tránsito', r.transito]];
+  const dondeTxt = d.todas ? 'toda la empresa' : esc(S.meta.punto) + ' (' + d.almacenes.map(esc).join(', ') + ')';
+  let cuerpo = '';
+  if (S.rv === 'obs') {
+    const l = d.observaciones.filter(t => recFiltro(t.folio, t.origen, t.destino, t.sucursal, ...t.observaciones.map(x => x.nombre + ' ' + x.clave)));
+    cuerpo = l.length ? l.map(t => { const [en, ec] = ESTATUS_TR[t.estatus] || [t.estatus, 'no']; return `<div class="tarjeta">
+        <div class="fila" style="justify-content:space-between;"><div><b>${fol(t.folio)}</b> <span class="tag ${ec}">${en}</span>
+          <div class="muted">${esc(t.fecha)} · hace ${t.dias} día(s) · ${esc(t.origen)} → <b>${esc(t.destino)}</b>${t.sucursal ? ' · ' + esc(t.sucursal) : ''}</div></div>
+          <div style="text-align:right;">${t.faltante ? `<span class="tag mal">faltan ${num(t.faltante)}</span>` : ''}${t.sobrante ? `<span class="tag warn">sobran ${num(t.sobrante)}</span>` : ''}</div></div>
+        <table style="margin-top:6px;"><tr><th>Clave</th><th>Producto</th><th style="text-align:right;">Enviado</th><th style="text-align:right;">Escaneado</th><th style="text-align:right;">Aceptado</th><th>Qué pasó</th></tr>
+        ${t.observaciones.map(x => `<tr><td>${esc(x.clave)}</td><td>${esc(x.nombre)}${x.comentario ? `<div class="muted">${esc(x.comentario)}</div>` : ''}</td>
+          <td style="text-align:right;">${num(x.esperadas)}</td><td style="text-align:right;">${num(x.capturadas)}</td><td style="text-align:right;">${num(x.aceptadas)}</td>
+          <td><span class="tag ${x.tipo === 'faltante' ? 'mal' : 'warn'}">${esc(x.tipo)}</span>${x.resuelta ? '<span class="tag no">marcada resuelta, sin merma</span>' : ''}</td></tr>`).join('')}</table>
+        ${t.estatus === 'C' ? '<div class="muted">El traspaso está cancelado: no hay nada en tránsito, solo quedó la observación.</div>' : ''}</div>`; }).join('')
+      : '<div class="tarjeta muted">No hay observaciones sin resolver. 🎉</div>';
+  } else if (S.rv === 'sr') {
+    const l = d.sin_recibir.filter(t => recFiltro(t.folio, t.origen, t.destino, t.sucursal, ...t.articulos.map(x => x.nombre + ' ' + x.clave)));
+    cuerpo = l.length ? `<div class="tarjeta"><table><tr><th>Traspaso</th><th>Enviado</th><th style="text-align:right;">Días</th><th>Viene de</th><th>Va a</th><th style="text-align:right;">Artículos</th><th style="text-align:right;">Piezas</th><th style="text-align:right;">Valor</th></tr>
+      ${l.map(t => `<tr style="cursor:pointer;" onclick="S.rAbre=S.rAbre===${t.id}?null:${t.id}; pintarRec()"><td><b>${fol(t.folio)}</b> ${S.rAbre === t.id ? '▾' : '▸'}</td><td>${esc(t.fecha)}</td>
+          <td style="text-align:right;" class="${t.dias >= 7 ? 'neg' : ''}">${t.dias}</td><td>${esc(t.origen)}</td><td>${esc(t.destino)}${t.sucursal ? `<div class="muted">${esc(t.sucursal)}</div>` : ''}</td>
+          <td style="text-align:right;">${t.articulos.length}</td><td style="text-align:right;">${num(t.unidades)}</td><td style="text-align:right;">${dinero(t.valor)}</td></tr>
+        ${S.rAbre === t.id ? `<tr><td colspan="8" style="background:#fafbfc;"><table>${t.articulos.map(x => `<tr><td>${esc(x.clave)}</td><td>${esc(x.nombre)}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table></td></tr>` : ''}`).join('')}</table></div>`
+      : '<div class="tarjeta muted">No hay traspasos enviados sin recibir.</div>';
+  } else {
+    const l = d.transito.filter(x => recFiltro(x.nombre, x.clave, ...x.destinos.map(y => y.almacen)));
+    cuerpo = l.length ? `<div class="tarjeta"><div class="muted" style="margin-bottom:6px;">Existencia en «Mercancía en tránsito». <b>En camino</b> = viene en un traspaso enviado que todavía no se recibe. ${d.todas ? '<b>Sobrante</b> = no corresponde a ningún traspaso pendiente (se saca con 🧹 Limpiar tránsito).' : ''}</div>
+      <table><tr><th>Clave</th><th>Producto</th><th style="text-align:right;">En tránsito</th><th style="text-align:right;">En camino</th><th>A dónde</th>${d.todas ? '<th style="text-align:right;">Sobrante</th>' : ''}<th style="text-align:right;">Valor</th></tr>
+      ${l.map(x => `<tr><td>${esc(x.clave)}</td><td>${esc(x.nombre)}</td><td style="text-align:right;">${num(x.existencia)}</td><td style="text-align:right;">${num(x.en_camino)}</td>
+        <td>${x.destinos.map(y => `<div class="muted">${esc(y.almacen)}: ${num(y.unidades)}</div>`).join('') || '—'}</td>
+        ${d.todas ? `<td style="text-align:right;" class="${x.sobrante > 0 ? 'neg' : ''}">${num(x.sobrante)}</td>` : ''}<td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table></div>`
+      : '<div class="tarjeta muted">No hay nada en tránsito para ' + dondeTxt + '.</div>';
+  }
+  $('main').innerHTML = banner() + `<div class="tarjeta"><h2>📦 Recepciones de ${dondeTxt}</h2>
+      <div class="muted">Solo consulta. Para mandar a merma lo que no llegó, ve a <a href="#" onclick="irTab('tran'); return false;">🚚 Tránsito</a>.</div>
+      <div class="kpis" style="margin-top:10px;"><div class="kpi"><div class="t">Piezas faltantes</div><div class="v">${num(r.faltante)}</div></div>
+        <div class="kpi"><div class="t">Valor sin recibir</div><div class="v">${dinero(r.valor_sin_recibir)}</div></div>
+        <div class="kpi"><div class="t">Valor en tránsito</div><div class="v">${dinero(r.valor_transito)}</div></div>
+        <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(d.actualizado)} <button class="mini" onclick="recepciones(true)">↻</button></div></div></div>
+      <div class="chips" style="margin-top:10px;">${vistas.map(([k, n, c]) => `<div class="chip ${S.rv === k ? 'on' : ''}" onclick="S.rv='${k}'; pintarRec()">${n}<b>${c}</b></div>`).join('')}</div>
+      <div class="fila" style="margin-top:8px; gap:10px; flex-wrap:wrap;"><input id="rq" placeholder="Buscar folio, almacén, producto o clave" value="${esc(S.rq)}" style="max-width:340px;" oninput="S.rq=this.value; clearTimeout(S.rqT); S.rqT=setTimeout(()=>{pintarRec(); const i=$('rq'); i.focus(); i.setSelectionRange(i.value.length,i.value.length);},250)">
+        ${esAdmin() ? `<label style="font-size:13px; display:flex; align-items:center; gap:6px; white-space:nowrap;"><input type="checkbox" style="width:auto; margin:0;" ${S.rTodas ? 'checked' : ''} onchange="S.rTodas=this.checked; recepciones()"> Todas las sucursales y almacenes</label>` : ''}</div></div>` + cuerpo;
+}
+
 async function transito(recargar = false) {
   $('main').innerHTML = banner() + '<div class="tarjeta">Leyendo traspasos en Microsip… (puede tardar)</div>';
   try { S.tr = await api('/api/inventarios/fisico/transito' + (recargar ? '?recargar=1' : '')); }
