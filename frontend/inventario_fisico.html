@@ -337,15 +337,23 @@ async function transito(recargar = false) {
   pintarTransito();
 }
 function pintarTransito() {
-  const d = S.tr, m = S.meta; S.sob = S.sob || {};
+  const d = S.tr, m = S.meta; S.sob = S.sob || {}; S.selTr = S.selTr || {};
+  const nSel = d.traspasos.filter(t => S.selTr[t.id]).length;
   const falt = d.traspasos.reduce((x, t) => x + (t.faltante || 0), 0);
   $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Recepciones con observación para ${esc(m.punto)}</h2>
       <div class="muted">Cuando al recibir con el escáner algo no llega (o llega con otro lote), Microsip lo deja en <b>«Mercancía en tránsito»</b> con una observación. <b>No llegó → merma</b> saca de tránsito lo que falta con una <b>Merma por tránsito</b> (folio MC…), igual que en Microsip, y deja resueltas las observaciones del traspaso. Lo que sí llegó pero entró sin lote o con otro lote se arregla en 📋 Por arreglar.</div>
       <div class="kpis" style="margin-top:10px;"><div class="kpi"><div class="t">Traspasos con pendiente</div><div class="v">${d.traspasos.length}</div></div>
         <div class="kpi"><div class="t">Piezas faltantes</div><div class="v">${num(falt)}</div></div>
-        <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(d.actualizado)} <button class="mini" onclick="S.sob={}; transito(true)">↻</button></div></div></div></div>
-    ${d.traspasos.map(t => { const sb = S.sob[t.id]; return `<div class="tarjeta" id="tr${t.id}"><div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(t.folio)}</h2>
-        <div class="muted">${esc(t.fecha)} · de ${esc(t.origen)}</div></div>${sb && !sb.error ? `<div><b>${dinero(sb.valor)}</b> en tránsito</div>` : ''}</div>
+        <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(d.actualizado)} <button class="mini" onclick="S.sob={}; transito(true)">↻</button></div></div></div>
+      ${d.traspasos.length ? `<div class="fila" style="margin-top:10px; gap:10px; position:sticky; top:0; background:var(--tarjeta, #fff); padding:8px 0; z-index:5;">
+        <label style="display:flex; gap:6px; align-items:center; text-transform:none; font-size:13px; cursor:pointer;"><input type="checkbox" style="width:auto;" ${nSel === d.traspasos.length ? 'checked' : ''} onchange="S.tr.traspasos.forEach(t => S.selTr[t.id] = this.checked); pintarTransito();"> Seleccionar todos</label>
+        <span class="muted">${nSel} seleccionado(s)</span>
+        <button onclick="resolverVarios(true)" ${nSel ? '' : 'disabled'}>🧪 Probar seleccionados</button>
+        <button class="pri" onclick="resolverVarios(false)" ${nSel && m.puede_guardar ? '' : 'disabled'}>✅ Resolver seleccionados (${nSel})</button></div>
+      <div id="resVarios"></div>` : ''}</div>
+    ${d.traspasos.map(t => { const sb = S.sob[t.id]; return `<div class="tarjeta" id="tr${t.id}" style="${S.selTr[t.id] ? 'outline:2px solid var(--acento);' : ''}"><div class="fila" style="justify-content:space-between;"><div style="display:flex; gap:10px; align-items:flex-start;">
+        <input type="checkbox" style="width:20px; height:20px; margin-top:4px;" ${S.selTr[t.id] ? 'checked' : ''} onchange="S.selTr[${t.id}]=this.checked; pintarTransito();"><div><h2 style="margin:0;">${esc(t.folio)}</h2>
+        <div class="muted">${esc(t.fecha)} · de ${esc(t.origen)}</div></div></div>${sb && !sb.error && !sb.cargando ? `<div><b>${dinero(sb.valor)}</b> en tránsito</div>` : ''}</div>
       <table><tr><th>Producto</th><th style="text-align:right;">Se mandó</th><th style="text-align:right;">Se recibió</th><th>Nota</th></tr>
         ${t.observaciones.map(o => `<tr><td>${esc(o.nombre)}${o.dif_lotes ? ' <span class="tag warn">otro lote</span>' : ''}${o.resuelta ? ' <span class="tag no">resuelta, falta la merma</span>' : ''}</td><td style="text-align:right;">${num(o.esperadas)}</td>
           <td style="text-align:right;" class="${o.aceptadas < o.esperadas ? 'neg' : o.aceptadas > o.esperadas ? 'pos' : ''}">${num(o.aceptadas)}</td><td class="muted">${esc(o.comentario)}</td></tr>`).join('')}</table>
@@ -365,6 +373,25 @@ function pintarTransito() {
         ${d.sin_recibir.map(x => `<tr><td><b>${esc(x.folio)}</b></td><td>${esc(x.fecha)}</td><td style="text-align:right;" class="${x.dias > 7 ? 'neg' : ''}">${x.dias}</td><td>${esc(x.origen)}</td>
           <td style="text-align:right;">${x.articulos}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table>
         <div class="muted" style="margin-top:6px;">Estos se reciben en Microsip (Recepción de mercancía con el escáner). Si algo no llega, al recibir queda la observación y aparece arriba.</div>` : '<div class="muted">Ninguno.</div>'}</div>`;
+}
+async function resolverVarios(probar) {
+  const ids = S.tr.traspasos.filter(t => S.selTr[t.id]).map(t => t.id);
+  if (!ids.length) return;
+  if (!probar && !confirm(`¿Resolver ${ids.length} traspaso(s)? Lo que no llegó (o llegó con otro lote) y siga en tránsito sale como MERMA por tránsito y sus observaciones quedan resueltas.`)) return;
+  const box = $('resVarios'); let ok = 0, mal = 0, total = 0, mermas = [];
+  const linea = [];
+  for (let i = 0; i < ids.length; i++) {
+    const t = S.tr.traspasos.find(x => x.id === ids[i]);
+    box.innerHTML = `<div class="muted" style="margin-top:8px;">${probar ? 'Probando' : 'Resolviendo'} ${i + 1} de ${ids.length}: ${esc(t.folio)}…</div>`;
+    try {
+      const r = await api('/api/inventarios/fisico/transito/resolver', { method: 'POST', body: JSON.stringify({ traspaso_id: ids[i], probar }) });
+      if (r.error) { mal++; linea.push(`❌ ${esc(t.folio)}: ${esc(r.error)}`); }
+      else { ok++; if (r.merma) { total += r.merma.costo_total || 0; mermas.push(r.merma.folio); } linea.push(`✅ ${esc(t.folio)}${r.merma ? ` · merma ${esc(r.merma.folio)} ${dinero(r.merma.costo_total)}` : r.sin_cambios ? ' · ya no tenía nada' : ' · sin merma (nada en tránsito)'}`); }
+    } catch (e) { mal++; linea.push(`❌ ${esc(t.folio)}: ${esc(e.message)}`); }
+  }
+  box.innerHTML = `<div class="resul ${mal ? 'mal' : probar ? 'prueba' : ''}" style="margin-top:10px;"><b>${probar ? '🧪 Prueba (no se guardó nada)' : '✅ Listo'}: ${ok} bien${mal ? `, ${mal} con error` : ''} · mermas ${dinero(total)}</b>
+    <div class="muted" style="max-height:220px; overflow:auto; margin-top:6px;">${linea.join('<br>')}</div></div>`;
+  if (!probar) { toast(`${ok} traspaso(s) resuelto(s)`); S.selTr = {}; S.sob = {}; setTimeout(async () => { const keep = box.innerHTML; await transito(true); if ($('resVarios')) $('resVarios').innerHTML = keep; }, 800); }
 }
 async function verSobrantes(id) {
   S.sob[id] = { cargando: true }; pintarTransito();
