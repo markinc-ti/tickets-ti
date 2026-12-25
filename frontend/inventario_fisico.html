@@ -337,25 +337,27 @@ async function transito(recargar = false) {
   pintarTransito();
 }
 function pintarTransito() {
-  const d = S.tr, m = S.meta;
+  const d = S.tr, m = S.meta; S.sob = S.sob || {};
+  const falt = d.traspasos.reduce((x, t) => x + (t.faltante || 0), 0);
   $('main').innerHTML = banner() + `<div class="tarjeta"><h2>Recepciones con observación para ${esc(m.punto)}</h2>
-      <div class="muted">Cuando al recibir con el escáner algo no llega (o llega con otro lote), Microsip lo deja en <b>«Mercancía en tránsito»</b> con una observación. Aquí ves lo que se quedó allá. <b>No llegó → merma</b> lo saca de tránsito con una <b>Merma por tránsito</b> (folio MC…), igual que en Microsip, y deja resueltas las observaciones del traspaso. Lo que sí llegó pero entró sin lote o con otro lote se arregla después en 📋 Por arreglar.</div>
+      <div class="muted">Cuando al recibir con el escáner algo no llega (o llega con otro lote), Microsip lo deja en <b>«Mercancía en tránsito»</b> con una observación. <b>No llegó → merma</b> saca de tránsito lo que falta con una <b>Merma por tránsito</b> (folio MC…), igual que en Microsip, y deja resueltas las observaciones del traspaso. Lo que sí llegó pero entró sin lote o con otro lote se arregla en 📋 Por arreglar.</div>
       <div class="kpis" style="margin-top:10px;"><div class="kpi"><div class="t">Traspasos con pendiente</div><div class="v">${d.traspasos.length}</div></div>
-        <div class="kpi"><div class="t">Valor que sigue en tránsito</div><div class="v">${dinero(d.valor)}</div></div>
-        <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(d.actualizado)} <button class="mini" onclick="transito(true)">↻</button></div></div></div></div>
-    ${d.traspasos.map(t => `<div class="tarjeta" id="tr${t.id}"><div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(t.folio)}</h2>
-        <div class="muted">${esc(t.fecha)} · de ${esc(t.origen)}</div></div><div><b>${dinero(t.valor)}</b> en tránsito</div></div>
-      ${t.observaciones.length ? `<h3>Observaciones sin resolver</h3><table><tr><th>Producto</th><th style="text-align:right;">Se mandó</th><th style="text-align:right;">Se recibió</th><th>Nota</th></tr>
-        ${t.observaciones.map(o => `<tr><td>${esc(o.nombre)}${o.dif_lotes ? ' <span class="tag warn">otro lote</span>' : ''}</td><td style="text-align:right;">${num(o.esperadas)}</td>
-          <td style="text-align:right;" class="${o.aceptadas < o.esperadas ? 'neg' : o.aceptadas > o.esperadas ? 'pos' : ''}">${num(o.aceptadas)}</td><td class="muted">${esc(o.comentario)}</td></tr>`).join('')}</table>` : ''}
+        <div class="kpi"><div class="t">Piezas faltantes</div><div class="v">${num(falt)}</div></div>
+        <div class="kpi"><div class="t">Leído de Microsip</div><div class="v">${esc(d.actualizado)} <button class="mini" onclick="S.sob={}; transito(true)">↻</button></div></div></div></div>
+    ${d.traspasos.map(t => { const sb = S.sob[t.id]; return `<div class="tarjeta" id="tr${t.id}"><div class="fila" style="justify-content:space-between;"><div><h2 style="margin:0;">${esc(t.folio)}</h2>
+        <div class="muted">${esc(t.fecha)} · de ${esc(t.origen)}</div></div>${sb && !sb.error ? `<div><b>${dinero(sb.valor)}</b> en tránsito</div>` : ''}</div>
+      <table><tr><th>Producto</th><th style="text-align:right;">Se mandó</th><th style="text-align:right;">Se recibió</th><th>Nota</th></tr>
+        ${t.observaciones.map(o => `<tr><td>${esc(o.nombre)}${o.dif_lotes ? ' <span class="tag warn">otro lote</span>' : ''}${o.resuelta ? ' <span class="tag no">resuelta, falta la merma</span>' : ''}</td><td style="text-align:right;">${num(o.esperadas)}</td>
+          <td style="text-align:right;" class="${o.aceptadas < o.esperadas ? 'neg' : o.aceptadas > o.esperadas ? 'pos' : ''}">${num(o.aceptadas)}</td><td class="muted">${esc(o.comentario)}</td></tr>`).join('')}</table>
       <h3>Lo que sigue en tránsito</h3>
-      ${t.sobrantes.length ? `<table><tr><th>Producto</th><th>Lotes</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Valor</th></tr>
-        ${t.sobrantes.map(x => `<tr><td>${esc(x.nombre)}</td><td class="muted">${x.lotes.map(l => `${esc(l.lote)} (${num(l.unidades)})`).join(', ') || '—'}</td>
+      ${!sb ? `<button class="mini" onclick="verSobrantes(${t.id})">Ver qué sigue en tránsito</button>` : sb.cargando ? '<div class="muted">Leyendo Microsip…</div>' : sb.error ? `<div class="err">${esc(sb.error)}</div>` :
+        sb.sobrantes.length ? `<table><tr><th>Producto</th><th>Lotes</th><th style="text-align:right;">Unidades</th><th style="text-align:right;">Valor</th></tr>
+        ${sb.sobrantes.map(x => `<tr><td>${esc(x.nombre)}</td><td class="muted">${x.lotes.map(l => `${esc(l.lote)} (${num(l.unidades)})`).join(', ') || '—'}</td>
           <td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.unidades * x.costo)}</td></tr>`).join('')}</table>` : '<div class="muted">Nada: solo falta marcar las observaciones como resueltas.</div>'}
       <div class="fila" style="margin-top:10px;">
         <button onclick="resolverTr(${t.id}, true)">🧪 Probar</button>
-        <button class="pri" onclick="resolverTr(${t.id}, false)" ${m.puede_guardar ? '' : 'disabled'}>${t.sobrantes.length ? '❌ No llegó → merma y resolver' : '✓ Marcar resuelta'}</button></div>
-      <div id="rtr${t.id}"></div></div>`).join('') || '<div class="tarjeta muted">🎉 No hay recepciones con observación pendiente para esta sucursal.</div>'}
+        <button class="pri" onclick="resolverTr(${t.id}, false)" ${m.puede_guardar ? '' : 'disabled'}>${sb && !sb.error && !sb.cargando && !sb.sobrantes.length ? '✓ Marcar resuelta' : '❌ No llegó → merma y resolver'}</button></div>
+      <div id="rtr${t.id}"></div></div>`; }).join('') || '<div class="tarjeta muted">🎉 No hay recepciones con observación pendiente para esta sucursal.</div>'}
     ${esAdmin() ? `<div class="tarjeta"><div class="fila" style="justify-content:space-between;"><h2 style="margin:0;">Todas las sucursales y almacenes: enviados sin recibir</h2>
       <button class="mini" onclick="todosSinRecibir()">${S.todos ? '↻ Actualizar' : 'Ver todos'}</button></div><div id="todosSR">${S.todos ? pintarTodos() : '<div class="muted">Solo administradores. Incluye almacenes que no son sucursal del módulo (Reparaciones, Licitaciones, Expo…).</div>'}</div></div>` : ''}
     <div class="tarjeta"><h2>Enviados que no se han recibido</h2>
@@ -363,6 +365,11 @@ function pintarTransito() {
         ${d.sin_recibir.map(x => `<tr><td><b>${esc(x.folio)}</b></td><td>${esc(x.fecha)}</td><td style="text-align:right;" class="${x.dias > 7 ? 'neg' : ''}">${x.dias}</td><td>${esc(x.origen)}</td>
           <td style="text-align:right;">${x.articulos}</td><td style="text-align:right;">${num(x.unidades)}</td><td style="text-align:right;">${dinero(x.valor)}</td></tr>`).join('')}</table>
         <div class="muted" style="margin-top:6px;">Estos se reciben en Microsip (Recepción de mercancía con el escáner). Si algo no llega, al recibir queda la observación y aparece arriba.</div>` : '<div class="muted">Ninguno.</div>'}</div>`;
+}
+async function verSobrantes(id) {
+  S.sob[id] = { cargando: true }; pintarTransito();
+  try { S.sob[id] = await api(`/api/inventarios/fisico/transito/${id}/sobrantes`); } catch (e) { S.sob[id] = { error: e.message }; }
+  pintarTransito();
 }
 async function todosSinRecibir() {
   $('todosSR').innerHTML = '<div class="muted">Leyendo Microsip…</div>';
@@ -381,17 +388,17 @@ function pintarTodos() {
     <div class="muted" style="margin-top:6px;">Si ya llegó: recíbelo en Microsip. Si nunca salió: cancela el traspaso en Microsip y regresa al almacén de origen. Cada día a las 9:20 se manda aviso a la app de quien cuenta en la sucursal destino cuando un traspaso lleva 3 días o más.</div>`;
 }
 async function resolverTr(id, probar) {
-  const t = S.tr.traspasos.find(x => x.id === id);
-  if (!probar && !confirm(t.sobrantes.length ? `¿Sacar de tránsito como MERMA lo que no llegó del ${t.folio} (${dinero(t.valor)}) y dejar resueltas sus observaciones?` : `¿Marcar resueltas las observaciones del ${t.folio}?`)) return;
+  const t = S.tr.traspasos.find(x => x.id === id), sb = S.sob[id];
+  if (!probar && !confirm(`¿Sacar de tránsito como MERMA lo que no llegó del ${t.folio}${sb && sb.valor ? ` (${dinero(sb.valor)})` : ''} y dejar resueltas sus observaciones?`)) return;
   const box = $('rtr' + id); box.innerHTML = '<div class="muted" style="margin-top:8px;">Guardando en Microsip…</div>';
   let r; try { r = await api('/api/inventarios/fisico/transito/resolver', { method: 'POST', body: JSON.stringify({ traspaso_id: id, probar }) }); }
   catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   const mm = r.merma;
   box.innerHTML = `<div class="resul ${r.error ? 'mal' : r.guardado ? '' : 'prueba'}" style="margin-top:10px;">
     <b>${r.error ? '❌ ' + esc(r.error) : r.sin_cambios ? 'Ya estaba resuelto.' : r.guardado ? '✅ Guardado en Microsip' : '🧪 Prueba correcta (no se guardó nada)'}</b>
-    ${mm ? `<div>Merma por tránsito <b>${esc(mm.folio)}</b> · ${num(mm.unidades)} unidades · ${dinero(mm.costo_total)}</div>` : ''}
+    ${mm ? `<div>Merma por tránsito <b>${esc(mm.folio)}</b> · ${num(mm.unidades)} unidades · ${dinero(mm.costo_total)}</div>` : (r.error || r.sin_cambios ? '' : '<div>No quedaba nada en tránsito: no se hizo merma.</div>')}
     ${r.observaciones ? `<div>${r.observaciones} observación(es) quedan resueltas.</div>` : ''}</div>`;
-  if (r.guardado) { toast('Traspaso resuelto'); setTimeout(() => transito(), 1200); }
+  if (r.guardado || (r.sin_cambios && !probar)) { toast(r.guardado ? 'Traspaso resuelto' : 'Ya no tenía nada pendiente: se quita de la lista'); delete S.sob[id]; setTimeout(() => transito(true), 1200); }
 }
 
 // ---------------------------------------------------------------- historial

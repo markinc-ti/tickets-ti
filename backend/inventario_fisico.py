@@ -74,6 +74,12 @@ def _asegurar():
                 detalle TEXT                     -- JSON: movimientos por lote
             );
             ALTER TABLE if_conteos ADD COLUMN IF NOT EXISTS nota TEXT;
+            CREATE TABLE IF NOT EXISTS if_revisados (     -- traspasos ya revisados sin nada en tránsito (se ocultan)
+                empresa_id INTEGER NOT NULL,
+                traspaso_id BIGINT NOT NULL,
+                creado_en TIMESTAMP DEFAULT NOW(),
+                PRIMARY KEY (empresa_id, traspaso_id)
+            );
             CREATE TABLE IF NOT EXISTS if_avisos (
                 empresa_id INTEGER NOT NULL,
                 folio TEXT NOT NULL,
@@ -309,7 +315,21 @@ def api_transito(recargar: bool = False, u: dict = Depends(usar)):
             raise pp._err(e)
         _CACHE[llave] = hit = (time.time(), datos)
     d = hit[1]
-    return {**d, "valor": round(sum(t["valor"] for t in d["traspasos"]), 2), "actualizado": time.strftime("%H:%M", time.localtime(hit[0]))}
+    ocultos = {r["traspaso_id"] for r in (_q("SELECT traspaso_id FROM if_revisados WHERE empresa_id = %s", (u["empresa_id"],), todos=True) or [])}
+    d = {**d, "traspasos": [t for t in d["traspasos"] if t["id"] not in ocultos or any(not o["resuelta"] for o in t["observaciones"])]}
+    return {**d, "valor_sin_recibir": round(sum(t["valor"] for t in d["sin_recibir"]), 2),
+            "actualizado": time.strftime("%H:%M", time.localtime(hit[0]))}
+
+
+@router.get("/api/inventarios/fisico/transito/{traspaso_id}/sobrantes")
+def api_sobrantes(traspaso_id: int, u: dict = Depends(usar)):
+    """Lo que de ese traspaso sigue en tránsito (se pide al abrir el traspaso)."""
+    cfg = pp._microsip(u)
+    pt = _punto(u)
+    try:
+        return mt.sobrantes_traspaso(cfg, traspaso_id, pt["almacen_id"])
+    except Exception as e:
+        raise pp._err(e)
 
 
 @router.get("/api/inventarios/fisico/transito/todos")
@@ -423,6 +443,9 @@ def api_resolver(datos: ResolverIn, u: dict = Depends(usar)):
                         probar=datos.probar)
     except Exception as e:
         raise pp._err(e)
+    if r.get("sin_cambios") and not datos.probar:
+        # ya no queda nada en tránsito y las observaciones ya estaban resueltas: se deja de mostrar
+        _q("INSERT INTO if_revisados (empresa_id, traspaso_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (u["empresa_id"], datos.traspaso_id), commit=True)
     if r.get("guardado"):
         mm = r.get("merma") or {}
         _q("""INSERT INTO if_mermas (empresa_id, usuario_id, usuario, base, punto_id, punto, traspaso, folio_merma, unidades, costo_total,
