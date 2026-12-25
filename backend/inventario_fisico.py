@@ -30,6 +30,19 @@ _CANDADO = threading.Lock()
 _CACHE = {}   # (empresa, almacén, base) → (hora, lista)
 
 
+_RESOLVIENDO = set()          # traspasos que se están resolviendo ahorita (evita hacer la merma dos veces)
+_CANDADO_TR = threading.Lock()
+
+
+def _mx(dt):
+    """TIMESTAMP de Postgres (UTC, sin zona) → texto en hora de México."""
+    if not dt:
+        return None
+    import datetime as _dt
+    from zoneinfo import ZoneInfo
+    return dt.replace(tzinfo=_dt.timezone.utc).astimezone(ZoneInfo("America/Mexico_City")).strftime("%Y-%m-%d %H:%M")
+
+
 def _hora(ts):
     """Hora de México de un time.time() (el servidor está en UTC)."""
     import datetime as _dt
@@ -445,11 +458,19 @@ def api_resolver(datos: ResolverIn, u: dict = Depends(usar)):
     if not datos.probar and not pruebas and not m["real_activo"]:
         raise HTTPException(status_code=403, detail="La base real todavía no está activada para Inventarios físicos: solo puedes «Probar».")
     pt = _punto(u)
+    llave_tr = (u["empresa_id"], datos.traspaso_id)
+    with _CANDADO_TR:
+        if llave_tr in _RESOLVIENDO:
+            raise HTTPException(status_code=409, detail="Ese traspaso ya se está resolviendo (¿le diste dos veces?). Espera a que termine.")
+        _RESOLVIENDO.add(llave_tr)
     try:
         r = mt.resolver(cfg, traspaso_id=datos.traspaso_id, almacen_id=pt["almacen_id"], usuario=u.get("username") or "TICKETS-TI",
                         probar=datos.probar)
     except Exception as e:
         raise pp._err(e)
+    finally:
+        with _CANDADO_TR:
+            _RESOLVIENDO.discard(llave_tr)
     if r.get("sin_cambios") and not datos.probar:
         # ya no queda nada en tránsito y las observaciones ya estaban resueltas: se deja de mostrar
         _q("INSERT INTO if_revisados (empresa_id, traspaso_id) VALUES (%s, %s) ON CONFLICT DO NOTHING", (u["empresa_id"], datos.traspaso_id), commit=True)
@@ -475,7 +496,7 @@ def api_historial(u: dict = Depends(usar)):
     else:
         filas = _q(sql + " AND punto_id = ANY(%s) ORDER BY id DESC LIMIT 300", (u["empresa_id"], ids or [0]), todos=True) or []
     for f in filas:
-        f["creado_en"] = f["creado_en"].strftime("%Y-%m-%d %H:%M") if f.get("creado_en") else None
+        f["creado_en"] = _mx(f.get("creado_en"))
         for k in ("existencia_antes", "existencia_despues", "costo_entrada", "costo_salida"):
             f[k] = float(f[k]) if f.get(k) is not None else None
         try:
@@ -488,7 +509,7 @@ def api_historial(u: dict = Depends(usar)):
     else:
         mermas = _q(sqlm + " AND punto_id = ANY(%s) ORDER BY id DESC LIMIT 200", (u["empresa_id"], ids or [0]), todos=True) or []
     for f in mermas:
-        f["creado_en"] = f["creado_en"].strftime("%Y-%m-%d %H:%M") if f.get("creado_en") else None
+        f["creado_en"] = _mx(f.get("creado_en"))
         f["unidades"], f["costo_total"] = float(f["unidades"] or 0), float(f["costo_total"] or 0)
     return {"conteos": filas, "mermas": mermas}
 

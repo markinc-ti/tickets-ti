@@ -391,6 +391,11 @@ function resolverVarios(probar) {
     <button onclick="$('flotante').remove()">Cancelar</button></div>`);
 }
 async function correrVarios(ids, probar) {
+  if (S.corriendo) { toast('Ya se está resolviendo, espera a que termine'); return; }
+  S.corriendo = true;
+  try { await correrVarios2(ids, probar); } finally { S.corriendo = false; }
+}
+async function correrVarios2(ids, probar) {
   const box = { set innerHTML(h) { flotante(h, false); const r = $('resVarios'); if (r) r.innerHTML = h; } };
   let ok = 0, mal = 0, total = 0, mermas = [];
   const linea = [];
@@ -432,6 +437,7 @@ function pintarTodos() {
     <div class="muted" style="margin-top:6px;">Si ya llegó: recíbelo en Microsip. Si nunca salió: cancela el traspaso en Microsip y regresa al almacén de origen. Cada día a las 9:20 se manda aviso a la app de quien cuenta en la sucursal destino cuando un traspaso lleva 3 días o más.</div>`;
 }
 async function resolverTr(id, probar) {
+  if (S.corriendo) { toast('Ya se está resolviendo, espera a que termine'); return; }
   const t = S.tr.traspasos.find(x => x.id === id), sb = S.sob[id];
   if (!probar && !S.confTr) {
     flotante(`<b>¿Sacar de tránsito como MERMA lo que no llegó del ${esc(t.folio)}${sb && sb.valor ? ` (${dinero(sb.valor)})` : ''} y dejar resueltas sus observaciones?</b>
