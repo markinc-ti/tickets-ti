@@ -361,12 +361,29 @@ def _pendientes_obs_total(cur):
         return -1
 
 
+def _existencias_almacen(cur, almacen_id):
+    """{articulo_id: (existencia, valor)} de un almacén. La existencia es la de Microsip (SALDOS_IN); el valor es
+    existencia × costo promedio de las capas. Las capas pueden estar descuadradas (capas con piezas que la existencia
+    ya no tiene), así que la existencia nunca se toma de las capas."""
+    cur.execute("""SELECT ARTICULO_ID, SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) FROM SALDOS_IN WHERE ALMACEN_ID = ?
+                   GROUP BY ARTICULO_ID""", (almacen_id,))
+    ex = {a: round(_f(e), 6) for a, e in cur.fetchall()}
+    cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
+                   WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID""", (almacen_id,))
+    cap = {a: (_f(e), _f(v)) for a, e, v in cur.fetchall()}
+    out = {}
+    for a, e in ex.items():
+        if abs(e) <= 0.0001:
+            continue
+        ec, vc = cap.get(a, (0.0, 0.0))
+        out[a] = (e, (vc / ec) * e if ec > 0 and vc > 0 and e > 0 else 0.0)
+    return out
+
+
 def _sobrante_transito(cur, transito):
     """Lo que hay en tránsito que NO viene en un traspaso enviado sin recibir (estatus E): por artículo, con sus lotes.
     Es lo que quedó de recepciones viejas o de ajustes (p. ej. Z00396089) y ya no corresponde a ningún envío en camino."""
-    cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
-                   WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID""", (transito,))
-    capas = {a: (_f(e), _f(v)) for a, e, v in cur.fetchall() if abs(_f(e)) > 0.0001}
+    capas = _existencias_almacen(cur, transito)
     # lo que viene en camino (envíos E): renglón de salida del almacén origen
     cur.execute("""SELECT d.DOCTO_IN_DET_ID, d.ARTICULO_ID, d.UNIDADES FROM TRASPASOS_IN t
                    JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_ID = t.DOCTO_IN_ID
@@ -568,12 +585,7 @@ def recepciones(config):
         transito_id = _almacen_transito(cur)
         transito = []
         if transito_id:
-            cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
-                           WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID""", (transito_id,))
-            for a, e, v in cur.fetchall():
-                ex, valor = _f(e), _f(v)
-                if abs(ex) <= 0.0001:
-                    continue
+            for a, (ex, valor) in _existencias_almacen(cur, transito_id).items():
                 costo = valor / ex if ex > 0 and valor > 0 else 0.0
                 en_camino = camino.get(a, {})
                 tot = sum(en_camino.values())

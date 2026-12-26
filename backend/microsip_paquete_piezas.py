@@ -72,12 +72,24 @@ def articulo_por_clave(cur, clave):
 
 
 def existencia(cur, articulo_id, almacen_id):
-    """(existencia, costo promedio) del artículo en ese almacén, según las capas de costo de Microsip."""
+    """(existencia, costo promedio) del artículo en ese almacén.
+    La existencia es la de Microsip (SALDOS_IN: entradas − salidas, lo que muestra Microsip en pantalla).
+    El costo es el promedio de las capas de costo. OJO: las capas pueden estar descuadradas contra la existencia
+    (p. ej. capas con 30 y existencia 0); por eso la existencia NO se toma de las capas."""
+    cur.execute("""SELECT SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) FROM SALDOS_IN
+                   WHERE ARTICULO_ID = ? AND ALMACEN_ID = ?""", (articulo_id, almacen_id))
+    r = cur.fetchone()
+    exis = round(_f(r[0]) if r else 0.0, 6)
+    ec, valor = existencia_capas(cur, articulo_id, almacen_id)
+    return exis, (valor / ec if ec > 0 and valor > 0 else 0.0)
+
+
+def existencia_capas(cur, articulo_id, almacen_id):
+    """(existencia, valor) según las capas de costo (CAPAS_COSTOS)."""
     cur.execute("""SELECT SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
                    WHERE ARTICULO_ID = ? AND ALMACEN_ID = ? AND CAPA_AGOTADA = 'N'""", (articulo_id, almacen_id))
     r = cur.fetchone() or (0, 0)
-    exis, valor = _f(r[0]), _f(r[1])
-    return exis, (valor / exis if exis > 0 and valor > 0 else 0.0)
+    return _f(r[0]), _f(r[1])
 
 
 def lotes(cur, articulo_id, almacen_id, solo_con_existencia=True):

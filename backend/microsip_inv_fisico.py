@@ -109,10 +109,20 @@ def problemas(config, almacen_id, dias=90):
             else:
                 p["buenos"] += ex
         malos = {a: p for a, p in por.items() if p["sin_lote"] != 0 or p["negativo"] < 0}
-        # existencia total (capas) contra la suma de los lotes: negativos y existencia sin ningún lote asignado
+        # existencia total de Microsip (SALDOS_IN) contra la suma de los lotes: negativos y existencia sin ningún lote asignado.
+        # El costo sale de las capas; la existencia NO (las capas pueden estar descuadradas: capas 30 con existencia 0).
+        cur.execute("""SELECT ARTICULO_ID, SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) FROM SALDOS_IN WHERE ALMACEN_ID = ?
+                       GROUP BY ARTICULO_ID""", (almacen_id,))
+        exis_ms = {a: round(_f(e), 6) for a, e in cur.fetchall()}
         cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N'
                        GROUP BY ARTICULO_ID""", (almacen_id,))
-        totales = {a: (_f(e), _f(v)) for a, e, v in cur.fetchall()}
+        capas = {a: (_f(e), _f(v)) for a, e, v in cur.fetchall()}
+        totales = {}
+        for a in set(exis_ms) | set(capas):
+            e = exis_ms.get(a, 0.0)
+            ec, vc = capas.get(a, (0.0, 0.0))
+            totales[a] = (e, (vc / ec) * e if ec > 0 and vc > 0 and e > 0 else 0.0)
+        totales = {a: v for a, v in totales.items() if abs(v[0]) > 0.0001 or a in por}
         vacio = {"sin_lote": 0.0, "negativo": 0.0, "lotes_negativos": 0, "buenos": 0.0, "lotes": 0, "suma": 0.0}
         dudosos = [a for a, (e, _v) in totales.items() if a not in malos and (e < 0 or abs(e - por.get(a, vacio)["suma"]) > 0.001)]
         dudosos += [a for a, p in por.items() if a not in malos and a not in totales and abs(p["suma"]) > 0.001]
