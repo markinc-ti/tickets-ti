@@ -2551,9 +2551,9 @@ def _inv_periodo(usuario, desde, hasta, agrupar, almacenes, valores_clasif):
             permitidos = microsip._articulos_con_clasificador(cur, _parsear_valores_clasif(valores_clasif))
             capas = None
             try:
-                filtro = f" AND ALMACEN_ID IN ({','.join(str(a) for a in alms)})" if alms else ""
-                cur.execute("SELECT SUM(CAST(VALOR_TOTAL AS DOUBLE PRECISION)) FROM CAPAS_COSTOS WHERE CAPA_AGOTADA = 'N'" + filtro)
-                capas = round(float(cur.fetchone()[0] or 0), 2) if permitidos is None else None
+                # valor de hoy = existencia de Microsip × costo promedio de capas (igual que la tarjeta "Valor del inventario")
+                capas = round(sum(v for a, _art, _e, v in microsip.existencias_reales(cur) if not alms or a in alms), 2) \
+                    if permitidos is None else None
             except Exception:
                 capas = None
             return microsip_inventario_hist.historial(cur, desde, hasta, agrupar, alms, permitidos, capas)

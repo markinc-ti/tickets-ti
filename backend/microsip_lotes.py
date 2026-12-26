@@ -2,7 +2,7 @@
 Artículos que en Microsip piden lote o serie (seguimiento por lotes/series)
 pero cuya existencia no tiene lote o serie asignado, por almacén.
 
-Solo lectura. Existencia del almacén = CAPAS_COSTOS activas (mismo criterio
+Solo lectura. Existencia del almacén = SALDOS_IN (lo que muestra Microsip; no las capas)  (antes: mismo criterio
 que Valor del inventario). Existencia con lote/serie = EXIS_DISCRETOS unido
 con ARTICULOS_DISCRETOS. Lo que falta = existencia − con lote/serie.
 
@@ -45,9 +45,7 @@ def articulos_sin_lote_serie(config):
         cur.execute(f'SELECT ARTICULO_ID, TRIM("{col_seg}") FROM ARTICULOS')
         seguimiento = {aid: (v or "").upper() for aid, v in cur.fetchall() if (v or "").strip().upper() not in SIN_SEGUIMIENTO}
 
-        cur.execute("""SELECT cc.ALMACEN_ID, cc.ARTICULO_ID, SUM(cc.EXISTENCIA) FROM CAPAS_COSTOS cc
-                       WHERE cc.CAPA_AGOTADA = 'N' GROUP BY cc.ALMACEN_ID, cc.ARTICULO_ID""")
-        existencia = {(a, art): float(e or 0) for a, art, e in cur.fetchall() if art in seguimiento}
+        existencia = {(a, art): e for a, art, e, _v in microsip.existencias_reales(cur, con_valor=False) if art in seguimiento}
 
         # Existencia que sí tiene lote/serie.
         con_discreto = {}

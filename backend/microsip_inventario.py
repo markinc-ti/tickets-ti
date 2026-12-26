@@ -4,7 +4,7 @@ Microsip para contar sin cerrar la sucursal.
 
 Lectura (nunca mueve existencias):
 - Producto por clave / código de barras: nombre, claves, seguimiento
-  (lote / serie / ninguno), existencia en el almacén (CAPAS_COSTOS activas,
+  (lote / serie / ninguno), existencia en el almacén (SALDOS_IN, como Microsip;
   mismo criterio que el resto del sistema), lotes o series con su caducidad
   y su existencia en ese almacén (ARTICULOS_DISCRETOS + EXIS_DISCRETOS).
 - Ubicación, máximo, mínimo y punto de reorden (NIVELES_ARTICULOS).
@@ -119,10 +119,9 @@ def _lotes(cur, articulo_id, almacen_id):
 
 
 def _existencia_almacen(cur, articulo_id, almacen_id):
-    cur.execute("""SELECT SUM(EXISTENCIA) FROM CAPAS_COSTOS
-                   WHERE ARTICULO_ID = ? AND ALMACEN_ID = ? AND CAPA_AGOTADA = 'N'""", (articulo_id, almacen_id))
-    r = cur.fetchone()
-    return float(r[0] or 0) if r else 0.0
+    # existencia de Microsip (SALDOS_IN), no de las capas de costo (pueden estar descuadradas)
+    r = microsip.existencias_reales(cur, almacen_id=almacen_id, articulo_id=articulo_id, con_valor=False)
+    return r[0][2] if r else 0.0
 
 
 def _niveles(cur, articulo_id, almacen_id):
@@ -294,9 +293,7 @@ def con_existencia_en_almacen(config, almacen_id):
     con = microsip._conectar(config)
     try:
         cur = con.cursor()
-        cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA) FROM CAPAS_COSTOS
-                       WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID HAVING SUM(EXISTENCIA) > 0""", (almacen_id,))
-        exis = {a: float(e or 0) for a, e in cur.fetchall()}
+        exis = {art: e for _a, art, e, _v in microsip.existencias_reales(cur, almacen_id=almacen_id, con_valor=False) if e > 0}
         ids = sorted(exis)
         salida = {a: {"articulo_id": a, "nombre": None, "clave": None, "existencia": exis[a]} for a in ids}
         for i in range(0, len(ids), 400):

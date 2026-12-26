@@ -334,9 +334,7 @@ def api_cajas(q: str = "", u: dict = Depends(usar)):
         con = microsip._conectar(cfg)
         try:
             cur = con.cursor()
-            cur.execute("""SELECT ARTICULO_ID, SUM(EXISTENCIA) FROM CAPAS_COSTOS WHERE ALMACEN_ID = ? AND CAPA_AGOTADA = 'N'
-                           GROUP BY ARTICULO_ID HAVING SUM(EXISTENCIA) > 0""", (m["almacen_id"],))
-            exis = {a: float(e or 0) for a, e in cur.fetchall()}
+            exis = {art: e for _a, art, e, _v in microsip.existencias_reales(cur, almacen_id=m["almacen_id"], con_valor=False) if e > 0}
         finally:
             con.close()
     except Exception as e:

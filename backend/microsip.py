@@ -42,6 +42,43 @@ def _dsn(config: dict) -> str:
     return f"{host}/{puerto}:{ruta}"
 
 
+
+# ---------------------------------------------------------------- existencia real
+# OJO: la EXISTENCIA de Microsip es la de SALDOS_IN (entradas − salidas por mes): es lo que Microsip muestra en
+# pantalla. Las capas de costo (CAPAS_COSTOS) sirven para el COSTO, pero pueden estar descuadradas contra la
+# existencia (dic 2026: TIRA DE TABLETA REVELADORA con capas 30 y existencia 0; CARTUCHO DE TURBOCAINA en nov) porque
+# los costos no se han recalculado. Por eso la existencia SIEMPRE se toma de aquí y el valor = existencia × costo
+# promedio de las capas.
+
+def existencias_reales(cur, almacen_id=None, articulo_id=None, con_valor=True, incluir_ceros=False):
+    """[(almacen_id, articulo_id, existencia, valor)] con existencia ≠ 0 (o todos con incluir_ceros).
+    valor = existencia × costo promedio de capas no agotadas del mismo almacén (0 si no hay costo o la existencia ≤ 0)."""
+    cond, params = [], []
+    if almacen_id is not None:
+        cond.append("ALMACEN_ID = ?"); params.append(almacen_id)
+    if articulo_id is not None:
+        cond.append("ARTICULO_ID = ?"); params.append(articulo_id)
+    where = (" WHERE " + " AND ".join(cond)) if cond else ""
+    cur.execute(f"""SELECT ALMACEN_ID, ARTICULO_ID, SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) FROM SALDOS_IN{where}
+                    GROUP BY ALMACEN_ID, ARTICULO_ID""", tuple(params))
+    ex = {(a, art): round(float(e or 0), 6) for a, art, e in cur.fetchall()}
+    costo = {}
+    if con_valor:
+        wc = (" AND " + " AND ".join(cond)) if cond else ""
+        cur.execute(f"""SELECT ALMACEN_ID, ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
+                        WHERE CAPA_AGOTADA = 'N'{wc} GROUP BY ALMACEN_ID, ARTICULO_ID""", tuple(params))
+        for a, art, e, v in cur.fetchall():
+            e, v = float(e or 0), float(v or 0)
+            if e > 0 and v > 0:
+                costo[(a, art)] = v / e
+    out = []
+    for (a, art), e in ex.items():
+        if not incluir_ceros and abs(e) <= 0.000001:
+            continue
+        out.append((a, art, e, round(e * costo.get((a, art), 0.0), 6) if e > 0 else 0.0))
+    return out
+
+
 def _conectar(config: dict):
     _asegurar_cargado()
     return fdb.connect(dsn=_dsn(config), user=config["microsip_usuario"], password=config["microsip_password"])
@@ -503,6 +540,15 @@ def _consultar_producto_por_articulo_id(cur, articulo_id):
             costo_mas_reciente = valor / existencia
 
     costo_promedio = costo_mas_reciente
+
+    # La existencia por almacén es la de Microsip (SALDOS_IN), no la de las capas (pueden estar descuadradas).
+    reales = {a: e for a, _art, e, _v in existencias_reales(cur, articulo_id=articulo_id, con_valor=False)}
+    for almacen_id, acumulado in capas_por_almacen.items():
+        acumulado["existencia"] = reales.get(almacen_id, 0.0)
+    for almacen_id, e in reales.items():
+        if almacen_id not in capas_por_almacen:
+            capas_por_almacen[almacen_id] = {"existencia": e, "costo": 0.0, "capa_id": -1}
+    total_existencia = sum(x["existencia"] for x in capas_por_almacen.values())
 
     cur.execute(
         "SELECT ALMACEN_ID, UNIDADES_COMPROM FROM COMPROM_ARTICULOS WHERE ARTICULO_ID = ?",
@@ -1112,8 +1158,8 @@ def articulos_sin_clasificador(config: dict, palabras=("MARCA", "PROVEEDOR")):
 
         existencias = {}
         if _columnas_tabla(cur, "CAPAS_COSTOS"):
-            cur.execute("SELECT ARTICULO_ID, SUM(EXISTENCIA) FROM CAPAS_COSTOS WHERE CAPA_AGOTADA = 'N' GROUP BY ARTICULO_ID")
-            existencias = {aid: float(ex or 0) for aid, ex in cur.fetchall()}
+            for _a, aid, ex, _v in existencias_reales(cur, con_valor=False):
+                existencias[aid] = existencias.get(aid, 0.0) + ex
     finally:
         con.close()
 
@@ -1345,13 +1391,7 @@ def obtener_valor_inventario_por_almacen(config: dict, valores_clasif_ids: list 
 
     articulos_permitidos = _articulos_con_clasificador(cur, valores_clasif_ids)
 
-    cur.execute("""
-        SELECT cc.ALMACEN_ID, cc.ARTICULO_ID, SUM(cc.EXISTENCIA), SUM(cc.VALOR_TOTAL)
-        FROM CAPAS_COSTOS cc
-        WHERE cc.CAPA_AGOTADA = 'N'
-        GROUP BY cc.ALMACEN_ID, cc.ARTICULO_ID
-    """)
-    filas_articulos = cur.fetchall()
+    filas_articulos = existencias_reales(cur)   # existencia de Microsip × costo promedio de capas
     if articulos_permitidos is not None:
         filas_articulos = [f for f in filas_articulos if f[1] in articulos_permitidos]
 
@@ -1359,7 +1399,7 @@ def obtener_valor_inventario_por_almacen(config: dict, valores_clasif_ids: list 
     for almacen_id, articulo_id, existencia, valor in filas_articulos:
         t = totales.setdefault(almacen_id, {"almacen_id": almacen_id, "sucursal": None, "valor_total": 0.0, "unidades_totales": 0.0})
         t["valor_total"] += float(valor or 0)
-        t["unidades_totales"] += float(existencia or 0)
+        t["unidades_totales"] += max(float(existencia or 0), 0.0)   # un negativo no resta piezas
 
     if totales:
         placeholders_a = ",".join("?" for _ in totales)
@@ -1488,15 +1528,9 @@ def obtener_articulos_sin_movimiento_por_almacen(config: dict, fecha_inicio: str
 
     # Existencia ACTIVA ahora mismo (mismo criterio de siempre para "con
     # stock" — CAPA_AGOTADA='N', rápido).
-    cur.execute("""
-        SELECT cc.ALMACEN_ID, cc.ARTICULO_ID, SUM(cc.EXISTENCIA)
-        FROM CAPAS_COSTOS cc
-        WHERE cc.CAPA_AGOTADA = 'N'
-        GROUP BY cc.ALMACEN_ID, cc.ARTICULO_ID
-    """)
     existencia_activa = {}
-    for almacen_id, articulo_id, existencia in cur.fetchall():
-        existencia_activa[(almacen_id, articulo_id)] = float(existencia or 0)
+    for almacen_id, articulo_id, existencia, _v in existencias_reales(cur, con_valor=False):
+        existencia_activa[(almacen_id, articulo_id)] = existencia
 
     candidatos = set(existencia_activa.keys())
     if filtro_stock in ("sin_stock", "todos", "negativos"):
@@ -1644,13 +1678,7 @@ def obtener_valor_inventario_precio_venta_por_almacen(config: dict, valores_clas
 
     articulos_permitidos = _articulos_con_clasificador(cur, valores_clasif_ids)
 
-    cur.execute("""
-        SELECT cc.ALMACEN_ID, cc.ARTICULO_ID, SUM(cc.EXISTENCIA)
-        FROM CAPAS_COSTOS cc
-        WHERE cc.CAPA_AGOTADA = 'N'
-        GROUP BY cc.ALMACEN_ID, cc.ARTICULO_ID
-    """)
-    filas_existencia = cur.fetchall()
+    filas_existencia = [(a, art, e) for a, art, e, _v in existencias_reales(cur, con_valor=False)]
     if articulos_permitidos is not None:
         filas_existencia = [f for f in filas_existencia if f[1] in articulos_permitidos]
 
@@ -2574,12 +2602,10 @@ def obtener_inventario_completo_todos_almacenes(config: dict):
     con = _conectar(config)
     cur = con.cursor()
 
-    cur.execute("""
-        SELECT cc.ALMACEN_ID, cc.ARTICULO_ID, SUM(cc.EXISTENCIA), SUM(cc.VALOR_TOTAL)
-        FROM CAPAS_COSTOS cc
-        GROUP BY cc.ALMACEN_ID, cc.ARTICULO_ID
-    """)
-    filas_cc = cur.fetchall()
+    cur.execute("SELECT DISTINCT ALMACEN_ID, ARTICULO_ID FROM CAPAS_COSTOS")
+    con_capa = {(a, art) for a, art in cur.fetchall()}
+    reales = {(a, art): (e, v) for a, art, e, v in existencias_reales(cur, incluir_ceros=True)}
+    filas_cc = [(a, art) + reales.get((a, art), (0.0, 0.0)) for a, art in con_capa | set(reales)]
 
     cur.execute("SELECT ALMACEN_ID, NOMBRE FROM ALMACENES")
     nombres_almacen = {aid: (nombre or "Sin nombre").strip() for aid, nombre in cur.fetchall()}
