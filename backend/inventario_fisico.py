@@ -398,6 +398,16 @@ def api_sobrantes(traspaso_id: int, u: dict = Depends(usar)):
         raise pp._err(e)
 
 
+@router.get("/api/inventarios/fisico/auditoria-costos")
+def api_auditoria_costos(u: dict = Depends(admin)):
+    """Administrador, solo lectura: artículos con costo raro y la entrada (folio, concepto, usuario) que lo causó."""
+    cfg = pp._microsip(u)
+    try:
+        return {"articulos": mt.auditoria_costos(cfg)}
+    except Exception as e:
+        raise pp._err(e)
+
+
 @router.get("/api/inventarios/fisico/transito/todos")
 def api_transito_todos(u: dict = Depends(admin)):
     """Administrador: todos los traspasos enviados que no se han recibido, de todas las sucursales y almacenes."""

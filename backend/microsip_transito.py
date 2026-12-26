@@ -620,3 +620,88 @@ def recepciones(config):
         return {"observaciones": obs, "sin_recibir": sin_recibir, "transito": transito}
     finally:
         con.close()
+
+
+# ---------------------------------------------------------------- Auditoría de costos (solo lectura)
+
+def auditoria_costos(config):
+    """Artículos con costo raro (más de 1.5× su precio de lista, costo 0 con precio > $50, o costo negativo) y la
+    entrada que lo causó: folio, fecha, concepto (compra, saldo inicial, recepción de traspaso, inventario físico…),
+    sistema de origen y usuario. Costo = promedio de capas; existencia = SALDOS_IN; precio de lista con IVA."""
+    import microsip
+    con = esc._conectar(dict(config, _escritura_bloqueada=None))
+    try:
+        cur = con.cursor()
+        transito = _almacen_transito(cur)
+        cur.execute("""SELECT ALMACEN_ID, ARTICULO_ID, SUM(EXISTENCIA), SUM(VALOR_TOTAL) FROM CAPAS_COSTOS
+                       WHERE CAPA_AGOTADA = 'N' GROUP BY ALMACEN_ID, ARTICULO_ID""")
+        capas = {(a, art): (_f(e), _f(v)) for a, art, e, v in cur.fetchall()}
+        reales = {(a, art): e for a, art, e, _v in microsip.existencias_reales(cur, con_valor=False) if e > 0 and a != transito}
+        ids = sorted({art for _a, art in reales})
+        precio, iva = {}, {}
+        for i in range(0, len(ids), 400):
+            parte = ids[i:i + 400]
+            cur.execute(f"SELECT ARTICULO_ID, PRECIO FROM PRECIOS_ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(parte))})", parte)
+            for a, p in cur.fetchall():
+                if a not in precio and p is not None:
+                    precio[a] = _f(p)
+            iva.update(microsip.tasas_iva_articulos(cur, parte))
+        objetivos = {}
+        for (a, art), ex in reales.items():
+            ec, vc = capas.get((a, art), (0.0, 0.0))
+            cu = vc / ec if ec else None
+            pv = round(precio[art] * (1 + iva.get(art, 16.0) / 100), 2) if art in precio else 0.0
+            tipo = None
+            if pv > 0 and cu is not None and cu > pv * 1.5:
+                tipo = "alto"
+            elif cu is not None and cu < 0:
+                tipo = "negativo"
+            elif pv > 50 and (cu is None or cu < pv * 0.02):
+                tipo = "cero"
+            if tipo:
+                objetivos[(a, art)] = {"tipo": tipo, "almacen_id": a, "articulo_id": art, "existencia": ex,
+                                       "costo": round(cu, 4) if cu is not None else 0.0, "precio": pv}
+        arts = sorted({art for _a, art in objetivos})
+        entradas = {}
+        for i in range(0, len(arts), 300):
+            parte = arts[i:i + 300]
+            cur.execute(f"""SELECT d.ALMACEN_ID, d.ARTICULO_ID, d.DOCTO_IN_ID, d.FECHA, d.UNIDADES, d.COSTO_UNITARIO,
+                                   i.FOLIO, i.USUARIO_CREADOR, i.SISTEMA_ORIGEN, c.NOMBRE, i.DESCRIPCION
+                            FROM DOCTOS_IN_DET d JOIN DOCTOS_IN i ON i.DOCTO_IN_ID = d.DOCTO_IN_ID
+                            LEFT JOIN CONCEPTOS_IN c ON c.CONCEPTO_IN_ID = d.CONCEPTO_IN_ID
+                            WHERE d.TIPO_MOVTO = 'E' AND COALESCE(d.CANCELADO, 'N') = 'N' AND COALESCE(i.CANCELADO, 'N') = 'N'
+                              AND d.ARTICULO_ID IN ({','.join('?' * len(parte))})""", parte)
+            for a, art, doc, fe, u, c, folio, usr, sis, conc, desc in cur.fetchall():
+                if (a, art) in objetivos:
+                    entradas.setdefault((a, art), []).append({"docto_in_id": doc, "fecha": _iso(fe), "unidades": _f(u), "costo": _f(c),
+                                                             "folio": _t(folio), "usuario": _t(usr), "sistema": _t(sis),
+                                                             "concepto": _t(conc), "descripcion": _t(desc)[:120]})
+        noms = _nombres(cur, "ARTICULOS", "ARTICULO_ID", arts)
+        alms = _nombres(cur, "ALMACENES", "ALMACEN_ID", [a for a, _art in objetivos])
+        claves = {}
+        for i in range(0, len(arts), 300):
+            parte = arts[i:i + 300]
+            cur.execute(f"SELECT ARTICULO_ID, CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(parte))})", parte)
+            for a, c in cur.fetchall():
+                claves.setdefault(a, _t(c))
+        out = []
+        for k, o in objetivos.items():
+            m = entradas.get(k, [])
+            o.update(almacen=alms.get(o["almacen_id"], str(o["almacen_id"])), nombre=noms.get(o["articulo_id"], ""),
+                     clave=claves.get(o["articulo_id"], ""), entradas=len(m), primera_entrada=min((x["fecha"] for x in m), default=None))
+            if o["tipo"] == "alto":
+                malas = [x for x in m if x["costo"] > o["precio"] * 1.5]
+                el = max(m, key=lambda x: x["costo"]) if m else None
+            elif o["tipo"] == "cero":
+                malas = [x for x in m if x["costo"] <= 0]
+                el = max(malas, key=lambda x: (x["unidades"], x["fecha"] or "")) if malas else (max(m, key=lambda x: x["fecha"] or "") if m else None)
+            else:
+                malas = []
+                el = max(m, key=lambda x: x["fecha"] or "") if m else None
+            o["entradas_malas"] = len(malas)
+            o["documento"] = el
+            out.append(o)
+        out.sort(key=lambda x: (x["tipo"], x["almacen"], x["clave"]))
+        return out
+    finally:
+        con.close()
