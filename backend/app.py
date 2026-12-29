@@ -20640,6 +20640,118 @@ def api_eliminar_kit_visual(kit_id: int, usuario: dict = Depends(requiere_admin_
     return {"ok": True}
 
 
+# ---- 🧾 Folio de la orden de compra → Datos particulares del pedido (cada 15 min) ----
+# Pedido de David (29 dic 2026). Escribe en Microsip SOLO el dato particular «(COMPRAS) FOLIO ORDEN DE COMPRA»
+# de los pedidos que lo tienen vacío. Base de pruebas (MARK INC SALDOS) o real, según la configuración.
+
+class OcPedidoConfigIn(BaseModel):
+    activa: bool = False
+    base: str = "pruebas"
+
+
+def _oc_pedido_cfg(empresa_id, base):
+    cfg = db.obtener_config_microsip_escritura(empresa_id) or {}
+    if not cfg.get("microsip_host"):
+        raise HTTPException(status_code=400, detail="Microsip no está configurado todavía (Administrar → Microsip).")
+    cfg = {k: v for k, v in cfg.items() if k != "_escritura_bloqueada"}
+    if base == "real":
+        return cfg
+    p = db.config_microsip_pruebas(empresa_id, cfg)
+    if not p:
+        raise HTTPException(status_code=400, detail="No hay base de pruebas configurada (Administrar → Microsip → 🧪 Base de pruebas).")
+    return p
+
+
+def _oc_pedido_correr(empresa_id, base, probar):
+    import microsip_oc_pedido
+    cfg = _oc_pedido_cfg(empresa_id, base)
+    r = microsip_oc_pedido.sincronizar(cfg, probar=probar)
+    r["base_nombre"] = "real" if base == "real" else "pruebas"
+    r["fecha_hora"] = db.ahora().strftime("%Y-%m-%d %H:%M")
+    return r
+
+
+def _resumen_oc_pedido(r):
+    return {k: r.get(k) for k in ("fecha_hora", "probar", "base_nombre", "base", "columna", "pedidos_con_oc")} | {
+        "llenados": (r.get("llenados") or [])[:300], "n_llenados": len(r.get("llenados") or []),
+        "n_ya_tenian": len(r.get("ya_tenian") or []), "n_sin_datos": len(r.get("sin_datos_particulares") or []),
+        "recortados": r.get("recortados") or [], "error": r.get("error")}
+
+
+def _revisar_oc_pedidos():
+    """Cada 15 min: en cada empresa con esto activado, llena el folio de OC en los pedidos que lo tienen vacío."""
+    candado = db.oc_pedido_candado()
+    if candado is None:
+        return
+    try:
+        for empresa in db.listar_empresas():
+            if not empresa.get("activo"):
+                continue
+            c = db.obtener_oc_pedido(empresa["id"])
+            if not c.get("activa"):
+                continue
+            try:
+                r = _oc_pedido_correr(empresa["id"], c.get("base") or "pruebas", False)
+            except Exception as e:
+                r = {"fecha_hora": db.ahora().strftime("%Y-%m-%d %H:%M"), "base_nombre": c.get("base"), "error": str(getattr(e, "detail", e))[:500]}
+                print(f"[oc-pedido] empresa {empresa['id']}: {r['error']}")
+            c["ultima"] = _resumen_oc_pedido(r)
+            if r.get("llenados"):
+                c["historial"] = ([{"fecha_hora": r["fecha_hora"], "base": r["base_nombre"], **x} for x in r["llenados"]] + (c.get("historial") or []))[:1000]
+            db.guardar_oc_pedido(empresa["id"], c)
+    finally:
+        candado.close()
+
+
+@app.on_event("startup")
+def iniciar_scheduler_oc_pedidos():
+    if not APSCHEDULER_DISPONIBLE or not MICROSIP_DISPONIBLE:
+        return
+    sched = BackgroundScheduler(timezone=str(db.ZONA_MX))
+    sched.add_job(_revisar_oc_pedidos, "interval", minutes=15, id="oc_pedidos",
+                  next_run_time=db.ahora() + timedelta(minutes=2), max_instances=1, coalesce=True)
+    sched.start()
+
+
+@app.get("/api/microsip/oc-pedido")
+def api_oc_pedido_ver(usuario: dict = Depends(requiere_admin_completo)):
+    c = db.obtener_oc_pedido(usuario["empresa_id"])
+    pr = db.obtener_microsip_pruebas(usuario["empresa_id"])
+    return {"activa": bool(c.get("activa")), "base": c.get("base") or "pruebas", "ultima": c.get("ultima"),
+            "historial": (c.get("historial") or [])[:200], "ruta_pruebas": (pr.get("ruta_db") or "").strip() or None}
+
+
+@app.put("/api/microsip/oc-pedido")
+def api_oc_pedido_guardar(payload: OcPedidoConfigIn, usuario: dict = Depends(requiere_admin_completo)):
+    if payload.base not in ("pruebas", "real"):
+        raise HTTPException(status_code=400, detail="Base inválida")
+    c = db.obtener_oc_pedido(usuario["empresa_id"])
+    c.update(activa=payload.activa, base=payload.base, cambiado_por=usuario.get("username"), cambiado_el=db.ahora().strftime("%Y-%m-%d %H:%M"))
+    db.guardar_oc_pedido(usuario["empresa_id"], c)
+    return api_oc_pedido_ver(usuario)
+
+
+@app.post("/api/microsip/oc-pedido/correr")
+def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: dict = Depends(requiere_admin_completo)):
+    """probar=True: dice qué llenaría y no guarda nada (ROLLBACK). probar=False: lo guarda ya en esa base."""
+    _requiere_microsip_disponible()
+    if base not in ("pruebas", "real"):
+        raise HTTPException(status_code=400, detail="Base inválida")
+    try:
+        r = _oc_pedido_correr(usuario["empresa_id"], base, probar)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo: {e}")
+    if not probar:
+        c = db.obtener_oc_pedido(usuario["empresa_id"])
+        c["ultima"] = _resumen_oc_pedido(r)
+        if r.get("llenados"):
+            c["historial"] = ([{"fecha_hora": r["fecha_hora"], "base": r["base_nombre"], **x} for x in r["llenados"]] + (c.get("historial") or []))[:1000]
+        db.guardar_oc_pedido(usuario["empresa_id"], c)
+    return r
+
+
 @app.get("/api/microsip/tablas")
 def api_listar_tablas_microsip(usuario: dict = Depends(requiere_admin_completo)):
     _requiere_microsip_disponible()

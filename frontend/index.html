@@ -31256,6 +31256,7 @@ async function renderAdmin() {
       ['ms_otra', '📅 Ventas de otra base', esAdmin],
       ['ms_pruebas', '🧪 Base de pruebas', esAdmin],
       ['ms_checador', '🏷️ Checador de precio', esAdmin],
+      ['ms_ocped', '🧾 Folio OC → pedidos', esAdmin],
       ['explorador_microsip', '🔍 Explorador de tablas', esAdmin],
     ] },
     { titulo: '🔗 Otras integraciones', tabs: [
@@ -31325,7 +31326,7 @@ async function renderAdmin() {
   } else if (ADMIN_TAB === 'terminologia' && esAdmin) {
     const datos = await api('/api/terminos/editables');
     renderTerminologiaAdmin(tabs, datos);
-  } else if (['microsip', 'ms_escritura', 'ms_lab', 'ms_vac', 'ms_usr', 'ms_lote', 'ms_otra', 'ms_pruebas', 'ms_checador'].includes(ADMIN_TAB) && esAdmin) {
+  } else if (['microsip', 'ms_escritura', 'ms_lab', 'ms_vac', 'ms_usr', 'ms_lote', 'ms_otra', 'ms_pruebas', 'ms_checador', 'ms_ocped'].includes(ADMIN_TAB) && esAdmin) {
     const config = await api('/api/microsip/config');
     renderMicrosipAdmin(tabs, config, ADMIN_TAB);
   } else if (ADMIN_TAB === 'shopify' && esAdmin) {
@@ -32704,7 +32705,7 @@ function renderMicrosipAdmin(tabsHtml, config, seccion = 'microsip') {
     `;
     abrirModal(true);
     if (config.microsip_host) {
-      ({ ms_escritura: ms_cargarEscritura, ms_lab: ms_cargarLab, ms_vac: ms_cargarVac, ms_usr: ms_renderUsr, ms_lote: ms_renderLote, ms_otra: ms_renderOtra, ms_pruebas: ms_cargarPruebas, ms_checador: ms_cargarChecador })[seccion]();
+      ({ ms_escritura: ms_cargarEscritura, ms_lab: ms_cargarLab, ms_vac: ms_cargarVac, ms_usr: ms_renderUsr, ms_lote: ms_renderLote, ms_otra: ms_renderOtra, ms_pruebas: ms_cargarPruebas, ms_checador: ms_cargarChecador, ms_ocped: ms_cargarOcPedido })[seccion]();
     }
     return;
   }
@@ -33343,6 +33344,94 @@ async function ms_guardarLab(btn) {
     } catch (e) {
       ms_renderLab(`<div class="error-msg">${escapeHtml(e.message)}</div>`);
     }
+  });
+}
+
+// ---- 🧾 Folio de OC → Datos particulares del pedido (cada 15 min) ----
+let MS_OCP = null;
+async function ms_cargarOcPedido() {
+  const caja = document.getElementById('ms_ocped');
+  if (!caja) return;
+  caja.innerHTML = '<p style="color:var(--muted);">Cargando…</p>';
+  try { MS_OCP = await api('/api/microsip/oc-pedido'); } catch (e) { caja.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; return; }
+  ms_renderOcPedido();
+}
+
+function ms_ocpTabla(lista, cols) {
+  if (!lista || !lista.length) return '<p style="font-size:12px; color:var(--muted);">Ninguno.</p>';
+  return `<div style="max-height:260px; overflow:auto;"><table class="tabla" style="width:100%; font-size:12px;"><thead><tr>${cols.map(c => `<th style="text-align:left;">${c[1]}</th>`).join('')}</tr></thead>
+    <tbody>${lista.map(x => `<tr>${cols.map(c => `<td>${escapeHtml(String(x[c[0]] ?? ''))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+}
+
+function ms_ocpResultado(r) {
+  if (!r) return '';
+  if (r.error) return `<div class="error-msg">${escapeHtml(r.fecha_hora || '')} — ${escapeHtml(r.error)}</div>`;
+  const llen = r.llenados || [];
+  return `<div class="cv-caja" style="font-size:13px; margin-top:10px;">
+    <div><b>${r.probar ? '🔎 Prueba (no se guardó nada)' : '✔ Guardado'}</b> en la base <b>${r.base_nombre === 'real' ? 'REAL' : 'de pruebas'}</b>
+      <span style="color:var(--muted);">${escapeHtml(r.base || '')}${r.fecha_hora ? ' · ' + escapeHtml(r.fecha_hora) : ''}</span></div>
+    <div style="margin:6px 0;">Pedidos con orden de compra: <b>${r.pedidos_con_oc ?? '—'}</b> ·
+      ${r.probar ? 'se llenarían' : 'llenados'}: <b>${r.n_llenados ?? llen.length}</b> ·
+      ya tenían folio (no se tocan): <b>${r.n_ya_tenian ?? (r.ya_tenian || []).length}</b> ·
+      sin datos particulares capturados: <b>${r.n_sin_datos ?? (r.sin_datos_particulares || []).length}</b></div>
+    ${(r.recortados || []).length ? `<div style="color:#e8a33d;">⚠ ${r.recortados.length} no cabían completos en el campo y se recortaron.</div>` : ''}
+    ${ms_ocpTabla(llen, [['pedido', 'Pedido'], ['antes', 'Tenía'], ['oc', 'Folio OC que se pone']])}
+    ${(r.ya_tenian || []).length ? `<details style="margin-top:6px;"><summary>Ya tenían folio (${r.ya_tenian.length})</summary>${ms_ocpTabla(r.ya_tenian, [['pedido', 'Pedido'], ['tiene', 'Tiene'], ['oc', 'OC encontrada']])}</details>` : ''}
+    ${(r.sin_datos_particulares || []).length ? `<details style="margin-top:6px;"><summary>Sin datos particulares (${r.sin_datos_particulares.length})</summary>${ms_ocpTabla(r.sin_datos_particulares, [['pedido', 'Pedido'], ['oc', 'OC']])}</details>` : ''}
+  </div>`;
+}
+
+function ms_renderOcPedido(extra = '') {
+  const c = MS_OCP, caja = document.getElementById('ms_ocped');
+  if (!caja || !c) return;
+  cv_asegurarEstilos();
+  caja.innerHTML = `
+    <h3 style="margin:0 0 6px;">🧾 Folio de orden de compra → Datos particulares del pedido</h3>
+    <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
+      Cada 15 minutos busca las órdenes de compra que mencionan el folio de un pedido en su descripción (la misma liga de
+      «Pedidos: % pagado») y escribe su folio en el dato particular <b>(COMPRAS) FOLIO ORDEN DE COMPRA</b> del pedido.
+      <b>Solo si está vacío</b> o dice «AQUI NUMERO DE FOLIO»; si alguien ya escribió algo, no se toca. Varias OC van separadas por coma.
+      Usa el usuario de escritura de la pestaña 📤.</p>
+    <label style="display:flex; gap:8px; align-items:center; font-size:14px; margin-bottom:8px; cursor:pointer;">
+      <input type="checkbox" id="ms_ocp_activa" ${c.activa ? 'checked' : ''} style="width:auto;" /> Activado (cada 15 min)</label>
+    <div class="field"><label>Base donde escribe</label>
+      <select id="ms_ocp_base">
+        <option value="pruebas" ${c.base !== 'real' ? 'selected' : ''}>🧪 Pruebas ${escapeHtml(c.ruta_pruebas || '(sin configurar)')}</option>
+        <option value="real" ${c.base === 'real' ? 'selected' : ''}>⚠️ REAL (Microsip de todos)</option>
+      </select></div>
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
+      <button class="primary" style="flex:1;" onclick="ms_guardarOcPedido(this)">Guardar</button>
+      <button class="secondary" style="flex:1;" onclick="ms_correrOcPedido(this, true)">🔎 Probar (no guarda)</button>
+      <button class="secondary" style="flex:1;" onclick="ms_correrOcPedido(this, false)">▶ Correr ahora</button>
+    </div>
+    <div id="ms_ocp_res">${extra}</div>
+    ${c.ultima ? `<h4 style="margin:14px 0 4px;">Última vuelta automática</h4>${ms_ocpResultado(c.ultima)}` : ''}
+    ${(c.historial || []).length ? `<details style="margin-top:10px;"><summary>Bitácora: lo que se ha llenado (${c.historial.length})</summary>
+      ${ms_ocpTabla(c.historial, [['fecha_hora', 'Cuándo'], ['base', 'Base'], ['pedido', 'Pedido'], ['antes', 'Tenía'], ['oc', 'Folio OC']])}</details>` : ''}`;
+}
+
+async function ms_guardarOcPedido(btn) {
+  const activa = document.getElementById('ms_ocp_activa').checked, base = document.getElementById('ms_ocp_base').value;
+  if (base === 'real' && activa && !confirm('Esto va a escribir cada 15 min en el Microsip REAL (solo el folio de OC en pedidos que lo tienen vacío). ¿Seguro?')) return;
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      MS_OCP = await api('/api/microsip/oc-pedido', { method: 'PUT', body: JSON.stringify({ activa, base }) });
+      ms_renderOcPedido(`<p style="font-size:13px; color:#4caf50;">✔ Guardado — ${activa ? 'activado en la base ' + (base === 'real' ? 'REAL' : 'de pruebas') : 'apagado'}.</p>`);
+    } catch (e) { ms_renderOcPedido(`<div class="error-msg">${escapeHtml(e.message)}</div>`); }
+  });
+}
+
+async function ms_correrOcPedido(btn, probar) {
+  const base = document.getElementById('ms_ocp_base').value;
+  if (!probar && base === 'real' && !confirm('¿Escribir AHORA en el Microsip REAL?')) return;
+  const caja = document.getElementById('ms_ocp_res');
+  caja.innerHTML = '<p style="font-size:12px; color:var(--muted);">⏳ Revisando pedidos y órdenes de compra…</p>';
+  await conBloqueoDeBoton(btn, async () => {
+    try {
+      const r = await api(`/api/microsip/oc-pedido/correr?base=${base}&probar=${probar}`, { method: 'POST' });
+      if (!probar) MS_OCP = await api('/api/microsip/oc-pedido');
+      ms_renderOcPedido(ms_ocpResultado(r));
+    } catch (e) { caja.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
   });
 }
 

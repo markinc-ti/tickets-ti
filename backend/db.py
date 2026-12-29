@@ -2455,6 +2455,8 @@ CREATE TABLE IF NOT EXISTS cotizacion_items (
         -- Checador de precio: almacenes cuya existencia se muestra (NULL = todos).
         ALTER TABLE empresas ADD COLUMN IF NOT EXISTS checador_almacenes_json TEXT;
         ALTER TABLE empresas ADD COLUMN IF NOT EXISTS checador_reservados_json TEXT;
+        -- Folio de OC → datos particulares del pedido: activa, base (pruebas/real), última vuelta y bitácora.
+        ALTER TABLE empresas ADD COLUMN IF NOT EXISTS oc_pedido_json TEXT;
     """)
     conn.commit()
 
@@ -16084,6 +16086,40 @@ def hist_candado():
     conn = get_connection(directa=True)
     cur = conn.cursor()
     cur.execute("SELECT pg_try_advisory_lock(7740021) AS ok")
+    ok = cur.fetchone()["ok"]
+    cur.close()
+    if not ok:
+        conn.close()
+        return None
+    return conn
+
+
+# ---- Folio de OC → datos particulares del pedido (configuración y bitácora) ----
+def obtener_oc_pedido(empresa_id):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT oc_pedido_json FROM empresas WHERE id = %s", (empresa_id,))
+    row = cur.fetchone()
+    cur.close(); conn.close()
+    try:
+        return json.loads((row or {}).get("oc_pedido_json") or "{}") or {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def guardar_oc_pedido(empresa_id, datos):
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("UPDATE empresas SET oc_pedido_json = %s WHERE id = %s", (json.dumps(datos, ensure_ascii=False, default=str), empresa_id))
+    conn.commit()
+    cur.close(); conn.close()
+
+
+def oc_pedido_candado():
+    """Candado de Postgres: solo un proceso del servidor llena folios de OC a la vez (None si otro lo tiene)."""
+    conn = get_connection(directa=True)
+    cur = conn.cursor()
+    cur.execute("SELECT pg_try_advisory_lock(7740022) AS ok")
     ok = cur.fetchone()["ok"]
     cur.close()
     if not ok:
