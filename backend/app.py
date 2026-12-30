@@ -20755,7 +20755,7 @@ def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: di
 # ==================== TRASPASO → FACTURA (sin timbrar) ====================
 # Folio de traspaso → factura en Microsip con los mismos artículos, cantidades y series/lotes. Pedido de David (30 dic 2026).
 class TraspasoFacturaIn(BaseModel):
-    folio: str = Field(min_length=2, max_length=30)
+    folio: str = Field(min_length=2, max_length=300)
     cliente_id: int
     precios: dict
     base: str = "pruebas"
@@ -20840,6 +20840,55 @@ def api_tf_crear(datos: TraspasoFacturaIn, usuario: dict = Depends(requiere_admi
             _tf_bitacora(usuario["empresa_id"], quien, r, r["base_nombre"])
         except Exception:
             r.setdefault("avisos", []).append("La factura se creó, pero no se pudo anotar en la bitácora de tickets-ti.")
+    return r
+
+
+class CompletarFacturaIn(BaseModel):
+    factura: str = Field(min_length=2, max_length=30)
+    traspasos: str = Field(min_length=2, max_length=300)
+    base: str = "pruebas"
+    probar: bool = True
+
+
+@app.get("/api/microsip/traspaso-factura/completar")
+def api_tf_completar_ver(factura: str, traspasos: str, base: str = "pruebas", usuario: dict = Depends(requiere_admin_completo)):
+    import microsip_traspaso_factura as mtf
+    _requiere_microsip_disponible()
+    if base not in ("pruebas", "real"):
+        raise HTTPException(status_code=400, detail="Base inválida")
+    try:
+        return mtf.leer_completar(_oc_pedido_cfg(usuario["empresa_id"], base), factura, traspasos)
+    except microsip_escritura.ErrorMicrosip as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo revisar: {e}")
+
+
+@app.post("/api/microsip/traspaso-factura/completar")
+def api_tf_completar(datos: CompletarFacturaIn, usuario: dict = Depends(requiere_admin_completo)):
+    """Agrega a una factura empezada (sin timbrar) solo las series que le faltan. probar=True: lo deshace al final."""
+    import microsip_traspaso_factura as mtf
+    _requiere_microsip_disponible()
+    if datos.base not in ("pruebas", "real"):
+        raise HTTPException(status_code=400, detail="Base inválida")
+    cfg = _oc_pedido_cfg(usuario["empresa_id"], datos.base)
+    try:
+        r = mtf.completar_factura(cfg, folio_factura=datos.factura, folios_traspaso=datos.traspasos, probar=datos.probar, usuario="TICKETS-TI")
+    except microsip_escritura.ErrorMicrosip as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo completar: {e}")
+    r["base_nombre"] = "real" if datos.base == "real" else "pruebas"
+    if not datos.probar:
+        quien = (usuario.get("microsip_usuario") or usuario.get("usuario") or usuario.get("nombre") or "TICKETS-TI")
+        try:
+            _tf_bitacora(usuario["empresa_id"], quien, {"traspaso": r["traspaso"], "folio": r["folio"] + " (series agregadas)", "cliente": r["cliente"],
+                                                         "series_lotes": r["agregadas"], "importe_neto": 0, "total": 0,
+                                                         "salida_inventario": r["salida_inventario"], "partidas": r["renglones"]}, r["base_nombre"])
+        except Exception:
+            r.setdefault("avisos", []).append("Se guardó, pero no se pudo anotar en la bitácora de tickets-ti.")
     return r
 
 

@@ -50,6 +50,25 @@ def _partes(lista, n=_LOTE):
         yield lista[i:i + n]
 
 
+def _uno(cur, sql, args=()):
+    """Consulta en un cursor nuevo (fdb falla al reusar un cursor con la misma consulta: 'reclose a closed cursor')."""
+    c = cur.connection.cursor()
+    try:
+        c.execute(sql, args)
+        return c.fetchone()
+    finally:
+        c.close()
+
+
+def _todos(cur, sql, args=()):
+    c = cur.connection.cursor()
+    try:
+        c.execute(sql, args)
+        return c.fetchall()
+    finally:
+        c.close()
+
+
 def variantes_folio(folio):
     """'CDS8246' / 'cds-008246' → ['CDS8246', 'CDS008246', …] (Microsip guarda la serie + ceros a 9)."""
     f = re.sub(r"[\s\-#]", "", _t(folio).upper())
@@ -66,8 +85,7 @@ def variantes_folio(folio):
 
 def _nombre(cur, tabla, col_id, valor):
     try:
-        cur.execute(f"SELECT NOMBRE FROM {tabla} WHERE {col_id} = ?", (valor,))
-        r = cur.fetchone()
+        r = _uno(cur, f"SELECT NOMBRE FROM {tabla} WHERE {col_id} = ?", (valor,))
         return _t(r[0]) if r else None
     except fdb.DatabaseError:
         return None
@@ -75,32 +93,29 @@ def _nombre(cur, tabla, col_id, valor):
 
 def _pct_iva(cur, articulo_id):
     try:
-        cur.execute("""SELECT MAX(i.PCTJE_IMPUESTO) FROM IMPUESTOS_ARTICULOS ia JOIN IMPUESTOS i ON i.IMPUESTO_ID = ia.IMPUESTO_ID
+        r = _uno(cur, """SELECT MAX(i.PCTJE_IMPUESTO) FROM IMPUESTOS_ARTICULOS ia JOIN IMPUESTOS i ON i.IMPUESTO_ID = ia.IMPUESTO_ID
                        WHERE ia.ARTICULO_ID = ?""", (articulo_id,))
-        r = cur.fetchone()
         return _f(r[0]) if r and r[0] is not None else 16.0
     except fdb.DatabaseError:
         return 16.0
 
 
 def _ultimo_precio(cur, cliente_id, articulo_id):
-    cur.execute("""SELECT FIRST 1 dd.PRECIO_UNITARIO, v.FOLIO, v.FECHA FROM DOCTOS_VE_DET dd
+    r = _uno(cur, """SELECT FIRST 1 dd.PRECIO_UNITARIO, v.FOLIO, v.FECHA FROM DOCTOS_VE_DET dd
                    JOIN DOCTOS_VE v ON v.DOCTO_VE_ID = dd.DOCTO_VE_ID
                    WHERE v.CLIENTE_ID = ? AND v.TIPO_DOCTO = 'F' AND v.ESTATUS <> 'C' AND dd.ARTICULO_ID = ?
                      AND dd.PRECIO_UNITARIO > 0
                    ORDER BY v.FECHA DESC, v.DOCTO_VE_ID DESC""", (cliente_id, articulo_id))
-    r = cur.fetchone()
     return {"precio": round(_f(r[0]), 6), "folio": _t(r[1]), "fecha": _iso(r[2])} if r else None
 
 
-def _leer(cur, folio, cliente_id=None):
+def _leer_uno(cur, folio):
     vs = variantes_folio(folio)
     if not vs:
         raise ErrorMicrosip("Traspaso", "escribe el folio del traspaso (ej. CDS8246)")
-    cur.execute(f"""SELECT TRASPASO_IN_ID, FOLIO, FECHA, ESTATUS, SUCURSAL_ORIGEN_ID, ALMACEN_ORIGEN_ID, SUCURSAL_DESTINO_ID,
+    r = _uno(cur, f"""SELECT TRASPASO_IN_ID, FOLIO, FECHA, ESTATUS, SUCURSAL_ORIGEN_ID, ALMACEN_ORIGEN_ID, SUCURSAL_DESTINO_ID,
                            ALMACEN_DESTINO_ID, DESCRIPCION, FECHA_HORA_CANCELACION, USUARIO_CREADOR
                     FROM TRASPASOS_IN WHERE FOLIO IN ({','.join('?' * len(vs))}) ORDER BY TRASPASO_IN_ID DESC""", vs)
-    r = cur.fetchone()
     if not r:
         raise ErrorMicrosip("Traspaso", f"no encontré el traspaso {_t(folio).upper()} en esta base de Microsip")
     t = {"traspaso_in_id": r[0], "folio": _t(r[1]), "fecha": _iso(r[2]), "estatus": _t(r[3]),
@@ -113,10 +128,9 @@ def _leer(cur, folio, cliente_id=None):
     t["almacen_destino"] = _nombre(cur, "ALMACENES", "ALMACEN_ID", t["almacen_destino_id"])
     alm = t["almacen_destino_id"]
 
-    cur.execute("""SELECT d.TRASPASO_IN_DET_ID, d.ARTICULO_ID, d.CLAVE_ARTICULO, d.UNIDADES, a.NOMBRE, a.SEGUIMIENTO
+    dets = _todos(cur, """SELECT d.TRASPASO_IN_DET_ID, d.ARTICULO_ID, d.CLAVE_ARTICULO, d.UNIDADES, a.NOMBRE, a.SEGUIMIENTO
                    FROM TRASPASOS_IN_DET d LEFT JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
                    WHERE d.TRASPASO_IN_ID = ? ORDER BY d.POSICION, d.TRASPASO_IN_DET_ID""", (t["traspaso_in_id"],))
-    dets = cur.fetchall()
     partidas, por_det = {}, {}
     for det_id, art, clave, u, nombre, seg in dets:
         p = partidas.setdefault(art, {"articulo_id": art, "clave": _t(clave), "nombre": _t(nombre), "seguimiento": _t(seg).upper(),
@@ -125,22 +139,60 @@ def _leer(cur, folio, cliente_id=None):
         por_det[det_id] = p
     # series / lotes del traspaso y su existencia hoy en el almacén destino
     for parte in _partes(por_det):
-        cur.execute(f"""SELECT x.TRASPASO_IN_DET_ID, x.ART_DISCRETO_ID, x.UNIDADES, TRIM(a.CLAVE), a.TIPO,
+        filas = _todos(cur, f"""SELECT x.TRASPASO_IN_DET_ID, x.ART_DISCRETO_ID, x.UNIDADES, TRIM(a.CLAVE), a.TIPO,
                                (SELECT COALESCE(SUM(e.EXISTENCIA), 0) FROM EXIS_DISCRETOS e
                                  WHERE e.ART_DISCRETO_ID = x.ART_DISCRETO_ID AND e.ALMACEN_ID = ?)
                         FROM DESGLOSE_EN_DISCRETOS_TRAS_IN x JOIN ARTICULOS_DISCRETOS a ON a.ART_DISCRETO_ID = x.ART_DISCRETO_ID
                         WHERE x.TRASPASO_IN_DET_ID IN ({','.join('?' * len(parte))})""", [alm] + parte)
-        for det_id, disc, u, clave, tipo, exis in cur.fetchall():
+        for det_id, disc, u, clave, tipo, exis in filas:
             por_det[det_id]["discretos"].append({"id": disc, "clave": _t(clave), "tipo": _t(tipo), "unidades": _f(u), "existencia": _f(exis)})
+    t["_partidas"] = partidas
+    return t
+
+
+def separar_folios(texto):
+    return [f for f in re.split(r"[\s,;]+", _t(texto).upper()) if f]
+
+
+def _leer(cur, folios, cliente_id=None):
+    """Uno o varios traspasos (separados por coma) → una sola factura. Todos deben llegar a la misma sucursal y almacén."""
+    lista_f = separar_folios(folios) if isinstance(folios, str) else list(folios)
+    if not lista_f:
+        raise ErrorMicrosip("Traspaso", "escribe el folio del traspaso (ej. CDS8246)")
+    trs, vistos = [], set()
+    for f in lista_f:
+        x = _leer_uno(cur, f)
+        if x["traspaso_in_id"] in vistos:
+            continue
+        vistos.add(x["traspaso_in_id"])
+        trs.append(x)
+    t = dict(trs[0])
+    otros = [x["folio"] for x in trs if x["almacen_destino_id"] != t["almacen_destino_id"]]
+    if otros:
+        raise ErrorMicrosip("Traspasos", f"no llegaron al mismo almacén que {t['folio']} ({t['almacen_destino']}): " + ", ".join(otros))
+    partidas = {}
+    for x in trs:
+        for art, p in x["_partidas"].items():
+            q = partidas.setdefault(art, {**p, "unidades": 0.0, "discretos": []})
+            q["unidades"] += p["unidades"]
+            q["discretos"] += p["discretos"]
+    t["folio"] = ", ".join(x["folio"] for x in trs)
+    t["folios"] = [x["folio"] for x in trs]
+    t["traspasos"] = [{k: x[k] for k in ("folio", "fecha", "estatus", "estatus_texto", "sucursal_origen", "descripcion", "cancelado")} for x in trs]
+    no_recibidos = [x for x in trs if x["estatus"] != "R" or x["cancelado"]]
+    t["estatus"] = "R" if not no_recibidos else no_recibidos[0]["estatus"]
+    t["estatus_texto"] = "Recibido" if not no_recibidos else ", ".join(f"{x['folio']}: {x['estatus_texto']}" for x in no_recibidos)
+    t["cancelado"] = any(x["cancelado"] for x in trs)
+    t["descripcion"] = " | ".join(x["descripcion"] for x in trs if x["descripcion"])
     # ¿qué facturas ya traen esas series/lotes?
     todos = {d["id"]: p for p in partidas.values() for d in p["discretos"]}
     en_facturas = {}
     for parte in _partes(todos):
-        cur.execute(f"""SELECT v.FOLIO, x.ART_DISCRETO_ID FROM DESGLOSE_EN_DISCRETOS_VE x
+        filas = _todos(cur, f"""SELECT v.FOLIO, x.ART_DISCRETO_ID FROM DESGLOSE_EN_DISCRETOS_VE x
                         JOIN DOCTOS_VE_DET dd ON dd.DOCTO_VE_DET_ID = x.DOCTO_VE_DET_ID
                         JOIN DOCTOS_VE v ON v.DOCTO_VE_ID = dd.DOCTO_VE_ID
                         WHERE v.TIPO_DOCTO IN ('F', 'R') AND v.ESTATUS <> 'C' AND x.ART_DISCRETO_ID IN ({','.join('?' * len(parte))})""", parte)
-        for fol, disc in cur.fetchall():
+        for fol, disc in filas:
             en_facturas.setdefault(todos[disc]["articulo_id"], {}).setdefault(_t(fol), set()).add(disc)
 
     lista = []
@@ -152,8 +204,7 @@ def _leer(cur, folio, cliente_id=None):
         ya = en_facturas.get(p["articulo_id"], {})
         precio_lista = None
         try:
-            cur.execute("SELECT FIRST 1 PRECIO FROM PRECIOS_ARTICULOS WHERE ARTICULO_ID = ?", (p["articulo_id"],))
-            x = cur.fetchone()
+            x = _uno(cur, "SELECT FIRST 1 PRECIO FROM PRECIOS_ARTICULOS WHERE ARTICULO_ID = ?", (p["articulo_id"],))
             precio_lista = round(_f(x[0]), 6) if x and x[0] is not None else None
         except fdb.DatabaseError:
             pass
@@ -171,9 +222,11 @@ def _leer(cur, folio, cliente_id=None):
     t["total_series"] = sum(x["series"] for x in lista)
     t["total_unidades"] = sum(x["unidades"] for x in lista)
     # facturas que ya dicen este traspaso en la descripción
-    cur.execute("""SELECT FOLIO, FECHA FROM DOCTOS_VE WHERE TIPO_DOCTO = 'F' AND ESTATUS <> 'C' AND DESCRIPCION CONTAINING ?""",
-                (t["folio"],))
-    t["facturas_con_folio"] = [{"folio": _t(a), "fecha": _iso(b)} for a, b in cur.fetchall()]
+    t["facturas_con_folio"] = []
+    for fol in t["folios"]:
+        for a, b in _todos(cur, """SELECT FOLIO, FECHA FROM DOCTOS_VE WHERE TIPO_DOCTO = 'F' AND ESTATUS <> 'C' AND DESCRIPCION CONTAINING ?""", (fol,)):
+            if _t(a) not in [x["folio"] for x in t["facturas_con_folio"]]:
+                t["facturas_con_folio"].append({"folio": _t(a), "fecha": _iso(b)})
     return t
 
 
@@ -196,12 +249,12 @@ def buscar_clientes(config, texto, limite=20):
     con = esc._conectar({k: v for k, v in config.items() if k != "_escritura_bloqueada"})
     try:
         cur = con.cursor()
-        cur.execute(f"""SELECT FIRST {int(limite)} c.CLIENTE_ID, c.NOMBRE,
+        filas = _todos(cur, f"""SELECT FIRST {int(limite)} c.CLIENTE_ID, c.NOMBRE,
                                (SELECT FIRST 1 k.CLAVE_CLIENTE FROM CLAVES_CLIENTES k WHERE k.CLIENTE_ID = c.CLIENTE_ID)
                         FROM CLIENTES c
                         WHERE UPPER(c.NOMBRE) CONTAINING ? OR EXISTS (SELECT 1 FROM CLAVES_CLIENTES k WHERE k.CLIENTE_ID = c.CLIENTE_ID AND k.CLAVE_CLIENTE = ?)
                         ORDER BY c.NOMBRE""", (texto.upper(), texto))
-        return [{"cliente_id": a, "nombre": _t(b), "clave": _t(c)} for a, b, c in cur.fetchall()]
+        return [{"cliente_id": a, "nombre": _t(b), "clave": _t(c)} for a, b, c in filas]
     finally:
         con.close()
 
@@ -220,8 +273,7 @@ def _plantilla(esq, sucursal_id, cliente_id):
 
 def _ids(esq, n):
     """Reserva n IDs seguidos del generador ID_DOCTOS (una sola vuelta al servidor)."""
-    esq.cur.execute(f"SELECT GEN_ID(ID_DOCTOS, {int(n)}) FROM RDB$DATABASE")
-    ultimo = esq.cur.fetchone()[0]
+    ultimo = _uno(esq.cur, f"SELECT GEN_ID(ID_DOCTOS, {int(n)}) FROM RDB$DATABASE")[0]
     return list(range(ultimo - n + 1, ultimo + 1))
 
 
@@ -232,15 +284,18 @@ def _insertar_desglose(esq, filas):
         partes = [f"INSERT INTO DESGLOSE_EN_DISCRETOS_VE (DESGLOSE_DISCRETO_VE_ID, DOCTO_VE_DET_ID, ART_DISCRETO_ID, UNIDADES) "
                   f"VALUES ({int(ids[i + j])}, {int(det)}, {int(disc)}, {float(u)!r});"
                   for j, (det, disc, u) in enumerate(filas[i:i + 300])]
-        esq.cur.execute("EXECUTE BLOCK AS BEGIN " + " ".join(partes) + " END")
+        c = esq.cur.connection.cursor()
+        try:
+            c.execute("EXECUTE BLOCK AS BEGIN " + " ".join(partes) + " END")
+        finally:
+            c.close()
 
 
 def _existencia_discretos(cur, discretos, almacen_id):
     total = 0.0
     for parte in _partes(discretos):
-        cur.execute(f"""SELECT COALESCE(SUM(EXISTENCIA), 0) FROM EXIS_DISCRETOS WHERE ALMACEN_ID = ?
-                        AND ART_DISCRETO_ID IN ({','.join('?' * len(parte))})""", [almacen_id] + parte)
-        total += _f(cur.fetchone()[0])
+        total += _f(_uno(cur, f"""SELECT COALESCE(SUM(EXISTENCIA), 0) FROM EXIS_DISCRETOS WHERE ALMACEN_ID = ?
+                        AND ART_DISCRETO_ID IN ({','.join('?' * len(parte))})""", [almacen_id] + parte)[0])
     return total
 
 
@@ -256,7 +311,7 @@ def crear_factura(config, *, folio_traspaso, cliente_id, precios, probar=True, u
         if t["cancelado"] or t["estatus"] == "C":
             raise ErrorMicrosip("Traspaso", f"{t['folio']} está cancelado")
         if t["estatus"] != "R":
-            raise ErrorMicrosip("Traspaso", f"{t['folio']} no está recibido ({t['estatus_texto']}): las series siguen en tránsito, "
+            raise ErrorMicrosip("Traspaso", f"no está recibido ({t['estatus_texto']}): las series siguen en tránsito, "
                                             "primero hay que recibirlo en Microsip")
         if t["facturas_con_folio"] and not forzar:
             raise ErrorMicrosip("Traspaso", "ya hay factura con este traspaso en la descripción: " +
@@ -302,7 +357,7 @@ def crear_factura(config, *, folio_traspaso, cliente_id, precios, probar=True, u
             "CLAVE_CLIENTE": clave_cli, "CLIENTE_ID": cliente_id, "DIR_CLI_ID": dir_id, "DIR_CONSIG_ID": dir_id,
             "ALMACEN_ID": t["almacen_destino_id"], "SUCURSAL_ID": t["sucursal_destino_id"],
             "ESTATUS": "N", "APLICADO": "N", "CANCELADO": "N",
-            "DESCRIPCION": esc._txt(descripcion or f"Traspaso {t['folio']} (tickets-ti)", 200),
+            "DESCRIPCION": esc._txt(descripcion or ("Traspaso " if len(t["folios"]) == 1 else "Traspasos ") + t["folio"], 200),
             "DSCTO_PCTJE": 0, "DSCTO_IMPORTE": 0, "IMPORTE_NETO": 0, "TOTAL_IMPUESTOS": 0, "FLETES": 0, "OTROS_CARGOS": 0,
             "FORMA_EMITIDA": "N", "CONTABILIZADO": "N", "ENVIADO": "N", "CFDI_CERTIFICADO": "N", "SISTEMA_ORIGEN": "VE",
             "USUARIO_CREADOR": esq.usuario, "FECHA_HORA_CREACION": ahora,
@@ -352,18 +407,15 @@ def crear_factura(config, *, folio_traspaso, cliente_id, precios, probar=True, u
             raise ErrorMicrosip("Factura (aplicar)", esc._error_fb(e))
 
         # ¿Microsip generó la salida de inventario y el cargo de CxC?
-        cur.execute("SELECT CLAVE_SIS_DEST, DOCTO_DEST_ID FROM DOCTOS_ENTRE_SIS WHERE CLAVE_SIS_FTE = 'VE' AND DOCTO_FTE_ID = ?", (docto_id,))
         ligas = {}
-        for sis, dest in cur.fetchall():
+        for sis, dest in _todos(cur, "SELECT CLAVE_SIS_DEST, DOCTO_DEST_ID FROM DOCTOS_ENTRE_SIS WHERE CLAVE_SIS_FTE = 'VE' AND DOCTO_FTE_ID = ?", (docto_id,)):
             ligas.setdefault(_t(sis), []).append(dest)
         salida = None
         if ligas.get("IN"):
             in_id = ligas["IN"][0]
-            cur.execute("SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (in_id,))
-            r = cur.fetchone()
-            cur.execute("""SELECT COUNT(*), COALESCE(SUM(x.UNIDADES), 0) FROM DESGLOSE_EN_DISCRETOS x
+            r = _uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (in_id,))
+            n, u = _uno(cur, """SELECT COUNT(*), COALESCE(SUM(x.UNIDADES), 0) FROM DESGLOSE_EN_DISCRETOS x
                            JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_DET_ID = x.DOCTO_IN_DET_ID WHERE d.DOCTO_IN_ID = ?""", (in_id,))
-            n, u = cur.fetchone()
             salida = {"docto_in_id": in_id, "folio": _t(r[0]) if r else None, "series_lotes": int(n or 0)}
             if desglose and int(n or 0) != len(desglose):
                 raise ErrorMicrosip("Verificación", f"la salida de inventario trae {n} series/lotes y la factura {len(desglose)}; no se guardó nada")
@@ -399,3 +451,144 @@ def crear_factura(config, *, folio_traspaso, cliente_id, precios, probar=True, u
         "salida_inventario": salida, "cargo_cxc": bool(ligas.get("CC")), "timbrada": False,
         "modelo": pl.get("FOLIO"), "avisos": avisos,
     }
+
+
+# ------------------------------------------------- completar series de una factura ya empezada
+
+def _factura(cur, folio):
+    vs = variantes_folio(folio)
+    if not vs:
+        raise ErrorMicrosip("Factura", "escribe el folio de la factura (ej. FVC961)")
+    r = _uno(cur, f"""SELECT DOCTO_VE_ID, FOLIO, FECHA, ESTATUS, APLICADO, CFDI_CERTIFICADO, CLIENTE_ID, ALMACEN_ID, SUCURSAL_ID, USUARIO_ULT_MODIF,
+                             FECHA_HORA_ULT_MODIF
+                      FROM DOCTOS_VE WHERE TIPO_DOCTO = 'F' AND FOLIO IN ({','.join('?' * len(vs))}) ORDER BY DOCTO_VE_ID DESC""", vs)
+    if not r:
+        raise ErrorMicrosip("Factura", f"no encontré la factura {_t(folio).upper()} en esta base de Microsip")
+    f = {"docto_ve_id": r[0], "folio": _t(r[1]), "fecha": _iso(r[2]), "estatus": _t(r[3]), "aplicado": _t(r[4]) == "S",
+         "timbrada": _t(r[5]) == "S", "cliente_id": r[6], "almacen_id": r[7], "sucursal_id": r[8], "ult_modif": _t(r[9]),
+         "ult_modif_fecha": r[10].strftime("%Y-%m-%d %H:%M") if hasattr(r[10], "strftime") else None}
+    f["cliente"] = _nombre(cur, "CLIENTES", "CLIENTE_ID", f["cliente_id"])
+    f["almacen"] = _nombre(cur, "ALMACENES", "ALMACEN_ID", f["almacen_id"])
+    return f
+
+
+def _plan_completar(cur, folio_factura, folios_traspaso):
+    f = _factura(cur, folio_factura)
+    t = _leer(cur, folios_traspaso)
+    if t["almacen_destino_id"] != f["almacen_id"]:
+        raise ErrorMicrosip("Traspaso", f"{t['folio']} llegó a {t['almacen_destino']} y la factura sale de {f['almacen']}")
+    dets = _todos(cur, """SELECT d.DOCTO_VE_DET_ID, d.ARTICULO_ID, d.CLAVE_ARTICULO, d.UNIDADES, a.NOMBRE
+                          FROM DOCTOS_VE_DET d LEFT JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
+                          WHERE d.DOCTO_VE_ID = ? ORDER BY d.POSICION, d.DOCTO_VE_DET_ID""", (f["docto_ve_id"],))
+    ya = {}
+    tiene_det = {}
+    for parte in _partes([d[0] for d in dets]):
+        for det, disc, u in _todos(cur, f"""SELECT DOCTO_VE_DET_ID, ART_DISCRETO_ID, UNIDADES FROM DESGLOSE_EN_DISCRETOS_VE
+                                           WHERE DOCTO_VE_DET_ID IN ({','.join('?' * len(parte))})""", parte):
+            ya[disc] = True
+            tiene_det[det] = tiene_det.get(det, 0.0) + _f(u)
+    usados = set()
+    renglones, filas = [], []
+    for det_id, art, clave, u, nombre in dets:
+        p = t["_partidas"].get(art)
+        tiene = tiene_det.get(det_id, 0.0)
+        falta = round(_f(u) - tiene, 6)
+        agregar = []
+        no_disp = 0
+        if p and falta > 0:
+            for d in p["discretos"]:
+                if falta <= 1e-9:
+                    break
+                if d["id"] in ya or d["id"] in usados:
+                    continue
+                if d["existencia"] <= 1e-9:
+                    no_disp += 1
+                    continue
+                cuanto = min(d["unidades"], d["existencia"], falta)
+                agregar.append((det_id, d["id"], cuanto, d["clave"]))
+                usados.add(d["id"])
+                falta = round(falta - cuanto, 6)
+        filas += [(a, b, c) for a, b, c, _ in agregar]
+        renglones.append({"clave": _t(clave), "nombre": _t(nombre), "unidades": _f(u), "tiene": tiene,
+                          "se_agregan": round(sum(x[2] for x in agregar), 6), "quedan_faltando": max(falta, 0) if p or tiene < _f(u) else 0,
+                          "en_traspaso": bool(p), "no_disponibles": no_disp,
+                          "ejemplo": [x[3] for x in agregar[:3]] + (["…"] if len(agregar) > 3 else [])})
+    return f, t, renglones, filas
+
+
+def leer_completar(config, folio_factura, folios_traspaso):
+    con = esc._conectar({k: v for k, v in config.items() if k != "_escritura_bloqueada"})
+    try:
+        f, t, renglones, filas = _plan_completar(con.cursor(), folio_factura, folios_traspaso)
+        return {"factura": f, "traspaso": t["folio"], "traspasos": t["traspasos"], "renglones": renglones, "agregar": len(filas)}
+    finally:
+        con.close()
+
+
+def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, usuario=None):
+    """Agrega a una factura ya empezada (sin timbrar) solo las series/lotes que le faltan, sacados de los traspasos."""
+    avisos = []
+    con = esc._conectar(config)
+    try:
+        cur = con.cursor()
+        esq = esc._Esquema(cur, usuario)
+        f, t, renglones, filas = _plan_completar(cur, folio_factura, folios_traspaso)
+        if f["estatus"] == "C":
+            raise ErrorMicrosip("Factura", f"{f['folio']} está cancelada")
+        if f["timbrada"]:
+            raise ErrorMicrosip("Factura", f"{f['folio']} ya está timbrada; ya no se le pueden agregar series")
+        if not filas:
+            raise ErrorMicrosip("Series", "no hay nada que agregar: a la factura no le faltan series de los artículos de esos traspasos "
+                                          "o las que faltan ya no están en el almacén")
+        # si ya tiene cobros, no se toca (al re-aplicar Microsip rehace el cargo de CxC)
+        cobros = _uno(cur, """SELECT COUNT(*) FROM IMPORTES_DOCTOS_CC i JOIN DOCTOS_ENTRE_SIS s ON s.DOCTO_DEST_ID = i.DOCTO_CC_ACR_ID
+                              WHERE s.CLAVE_SIS_FTE = 'VE' AND s.CLAVE_SIS_DEST = 'CC' AND s.DOCTO_FTE_ID = ?
+                                AND i.TIPO_IMPTE = 'R' AND i.CANCELADO = 'N'""", (f["docto_ve_id"],))
+        if cobros and cobros[0]:
+            raise ErrorMicrosip("Factura", f"{f['folio']} ya tiene cobros aplicados; agrega las series en Microsip")
+        discretos = [x[1] for x in filas]
+        antes = _existencia_discretos(cur, discretos, f["almacen_id"])
+        ahora = esc._ahora()
+        try:
+            if f["aplicado"]:
+                esc._actualizar(esq, "DOCTOS_VE", "DOCTO_VE_ID", f["docto_ve_id"], {"APLICADO": "N"})
+            _insertar_desglose(esq, filas)
+            esc._actualizar(esq, "DOCTOS_VE", "DOCTO_VE_ID", f["docto_ve_id"],
+                            {"APLICADO": "S", "USUARIO_ULT_MODIF": esq.usuario, "FECHA_HORA_ULT_MODIF": ahora})
+        except fdb.DatabaseError as e:
+            raise ErrorMicrosip("Factura (series)", esc._error_fb(e))
+        total_ve = _uno(cur, """SELECT COUNT(*) FROM DESGLOSE_EN_DISCRETOS_VE x JOIN DOCTOS_VE_DET d ON d.DOCTO_VE_DET_ID = x.DOCTO_VE_DET_ID
+                                WHERE d.DOCTO_VE_ID = ?""", (f["docto_ve_id"],))[0]
+        ligas = {}
+        for sis, dest in _todos(cur, "SELECT CLAVE_SIS_DEST, DOCTO_DEST_ID FROM DOCTOS_ENTRE_SIS WHERE CLAVE_SIS_FTE = 'VE' AND DOCTO_FTE_ID = ?",
+                                (f["docto_ve_id"],)):
+            ligas.setdefault(_t(sis), []).append(dest)
+        if not ligas.get("IN"):
+            raise ErrorMicrosip("Verificación", "al volver a aplicar la factura Microsip no rehízo la salida de inventario; no se guardó nada")
+        n_in = _uno(cur, """SELECT COUNT(*) FROM DESGLOSE_EN_DISCRETOS x JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_DET_ID = x.DOCTO_IN_DET_ID
+                            WHERE d.DOCTO_IN_ID = ?""", (ligas["IN"][0],))[0]
+        if int(n_in or 0) != int(total_ve or 0):
+            raise ErrorMicrosip("Verificación", f"la salida de inventario quedó con {n_in} series/lotes y la factura con {total_ve}; no se guardó nada")
+        despues = _existencia_discretos(cur, discretos, f["almacen_id"])
+        esperado = sum(x[2] for x in filas)
+        if abs((antes - despues) - esperado) > 1e-6:
+            raise ErrorMicrosip("Verificación", f"las series bajaron {antes - despues:g} y debían bajar {esperado:g}; no se guardó nada")
+        if not ligas.get("CC"):
+            avisos.append("Microsip no rehízo el cargo en Cuentas por cobrar; revísalo en Microsip.")
+        r_in = _uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (ligas["IN"][0],))
+        if probar:
+            con.rollback()
+        else:
+            con.commit()
+    except fdb.DatabaseError as e:
+        con.rollback()
+        raise ErrorMicrosip("Microsip", esc._error_fb(e))
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return {"probado": probar, "folio": f["folio"], "cliente": f["cliente"], "traspaso": t["folio"], "renglones": renglones,
+            "agregadas": len(filas), "series_total": int(total_ve or 0),
+            "salida_inventario": {"folio": _t(r_in[0]) if r_in else None, "series_lotes": int(n_in or 0)},
+            "cargo_cxc": bool(ligas.get("CC")), "timbrada": False, "avisos": avisos}
