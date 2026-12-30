@@ -496,7 +496,7 @@ def _plan_completar(cur, folio_factura, folios_traspaso):
                                            FROM DESGLOSE_EN_DISCRETOS_VE x JOIN ARTICULOS_DISCRETOS a ON a.ART_DISCRETO_ID = x.ART_DISCRETO_ID
                                            WHERE x.DOCTO_VE_DET_ID IN ({','.join('?' * len(parte))})""", parte):
             if _es_comodin(cl):
-                comodin_det.setdefault(det, []).append([des_id, _f(u), _t(cl)])
+                comodin_det.setdefault(det, []).append([des_id, _f(u), _t(cl), disc])
                 continue
             ya[disc] = True
             tiene_det[det] = tiene_det.get(det, 0.0) + _f(u)
@@ -525,11 +525,11 @@ def _plan_completar(cur, folio_factura, folios_traspaso):
         filas += [(a, b, c) for a, b, c, _ in agregar]
         # lo agregado se descuenta de los renglones SIN SERIE (se borran o se reducen)
         por_quitar = sum(x[2] for x in agregar)
-        for des_id, cu, cl in comodin_det.get(det_id, []):
+        for des_id, cu, cl, disc in comodin_det.get(det_id, []):
             if por_quitar <= 1e-9:
                 break
             q = min(cu, por_quitar)
-            comodines.append((des_id, round(cu - q, 6)))
+            comodines.append((des_id, round(cu - q, 6), det_id, disc, q))
             por_quitar = round(por_quitar - q, 6)
         renglones.append({"clave": _t(clave), "nombre": _t(nombre), "unidades": _f(u), "tiene": tiene, "sin_serie": sin_serie,
                           "se_agregan": round(sum(x[2] for x in agregar), 6), "quedan_faltando": max(falta, 0) if p or tiene < _f(u) else 0,
@@ -574,36 +574,62 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
                                 AND i.TIPO_IMPTE = 'R' AND i.CANCELADO = 'N'""", (f["docto_ve_id"],))
         if cobros and cobros[0]:
             raise ErrorMicrosip("Factura", f"{f['folio']} ya tiene cobros aplicados; agrega las series en Microsip")
-        discretos = [x[1] for x in filas]
-        antes = _existencia_discretos(cur, discretos, f["almacen_id"])
-        ahora = esc._ahora()
-        try:
-            if f["aplicado"]:
-                esc._actualizar(esq, "DOCTOS_VE", "DOCTO_VE_ID", f["docto_ve_id"], {"APLICADO": "N"})
-            for des_id, resto in comodines:
-                c = cur.connection.cursor()
-                try:
-                    if resto <= 1e-9:
-                        c.execute("DELETE FROM DESGLOSE_EN_DISCRETOS_VE WHERE DESGLOSE_DISCRETO_VE_ID = ?", (des_id,))
-                    else:
-                        c.execute("UPDATE DESGLOSE_EN_DISCRETOS_VE SET UNIDADES = ? WHERE DESGLOSE_DISCRETO_VE_ID = ?", (resto, des_id))
-                finally:
-                    _cerrar(c)
-            _insertar_desglose(esq, filas)
-            esc._actualizar(esq, "DOCTOS_VE", "DOCTO_VE_ID", f["docto_ve_id"],
-                            {"APLICADO": "S", "USUARIO_ULT_MODIF": esq.usuario, "FECHA_HORA_ULT_MODIF": ahora})
-        except fdb.DatabaseError as e:
-            raise ErrorMicrosip("Factura (series)", esc._error_fb(e))
-        total_ve = _uno(cur, """SELECT COUNT(*) FROM DESGLOSE_EN_DISCRETOS_VE x JOIN DOCTOS_VE_DET d ON d.DOCTO_VE_DET_ID = x.DOCTO_VE_DET_ID
-                                WHERE d.DOCTO_VE_ID = ?""", (f["docto_ve_id"],))[0]
+        # Microsip no deja desaplicar una factura (EX_DESAPLICANDO): las series se agregan igual en la factura y en su
+        # salida de inventario (DOCTOS_IN ligado), que es lo que hace Microsip al guardar. Los triggers mueven la existencia.
         ligas = {}
         for sis, dest in _todos(cur, "SELECT CLAVE_SIS_DEST, DOCTO_DEST_ID FROM DOCTOS_ENTRE_SIS WHERE CLAVE_SIS_FTE = 'VE' AND DOCTO_FTE_ID = ?",
                                 (f["docto_ve_id"],)):
             ligas.setdefault(_t(sis), []).append(dest)
         if not ligas.get("IN"):
-            raise ErrorMicrosip("Verificación", "al volver a aplicar la factura Microsip no rehízo la salida de inventario; no se guardó nada")
+            raise ErrorMicrosip("Factura", f"{f['folio']} no tiene salida de inventario ligada; agrega las series en Microsip")
+        in_id = ligas["IN"][0]
+        art_de_det = {a: b for a, b in _todos(cur, "SELECT DOCTO_VE_DET_ID, ARTICULO_ID FROM DOCTOS_VE_DET WHERE DOCTO_VE_ID = ?", (f["docto_ve_id"],))}
+        in_det_de_art = {}
+        for a, b in _todos(cur, "SELECT ARTICULO_ID, DOCTO_IN_DET_ID FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ? ORDER BY DOCTO_IN_DET_ID", (in_id,)):
+            in_det_de_art.setdefault(a, b)
+        faltan_in = sorted({art_de_det[d] for d, _, _ in filas if art_de_det.get(d) not in in_det_de_art})
+        if faltan_in:
+            raise ErrorMicrosip("Factura", "la salida de inventario no trae todos los artículos de la factura; agrega las series en Microsip")
+
+        def _ejecutar(sql, args):
+            c = cur.connection.cursor()
+            try:
+                c.execute(sql, args)
+            finally:
+                _cerrar(c)
+
+        discretos = [x[1] for x in filas]
+        antes = _existencia_discretos(cur, discretos, f["almacen_id"])
+        try:
+            for des_id, resto, det_id, disc, quitar in comodines:
+                if resto <= 1e-9:
+                    _ejecutar("DELETE FROM DESGLOSE_EN_DISCRETOS_VE WHERE DESGLOSE_DISCRETO_VE_ID = ?", (des_id,))
+                else:
+                    _ejecutar("UPDATE DESGLOSE_EN_DISCRETOS_VE SET UNIDADES = ? WHERE DESGLOSE_DISCRETO_VE_ID = ?", (resto, des_id))
+                # lo mismo en la salida de inventario
+                in_det = in_det_de_art[art_de_det[det_id]]
+                r = _uno(cur, """SELECT FIRST 1 DESGLOSE_DISCRETO_ID, UNIDADES FROM DESGLOSE_EN_DISCRETOS
+                                 WHERE DOCTO_IN_DET_ID = ? AND ART_DISCRETO_ID = ? ORDER BY UNIDADES DESC""", (in_det, disc))
+                if not r or _f(r[1]) + 1e-9 < quitar:
+                    raise ErrorMicrosip("Verificación", "la salida de inventario no trae el renglón «SIN SERIE» igual que la factura; no se guardó nada")
+                if _f(r[1]) - quitar <= 1e-9:
+                    _ejecutar("DELETE FROM DESGLOSE_EN_DISCRETOS WHERE DESGLOSE_DISCRETO_ID = ?", (r[0],))
+                else:
+                    _ejecutar("UPDATE DESGLOSE_EN_DISCRETOS SET UNIDADES = ? WHERE DESGLOSE_DISCRETO_ID = ?", (round(_f(r[1]) - quitar, 6), r[0]))
+            _insertar_desglose(esq, filas)
+            filas_in = [(in_det_de_art[art_de_det[d]], disc, u) for d, disc, u in filas]
+            ids = _ids(esq, len(filas_in))
+            for k in range(0, len(filas_in), 300):
+                partes = [f"INSERT INTO DESGLOSE_EN_DISCRETOS (DESGLOSE_DISCRETO_ID, DOCTO_IN_DET_ID, ART_DISCRETO_ID, UNIDADES) "
+                          f"VALUES ({int(ids[k + m])}, {int(det)}, {int(disc)}, {float(u)!r});"
+                          for m, (det, disc, u) in enumerate(filas_in[k:k + 300])]
+                _ejecutar("EXECUTE BLOCK AS BEGIN " + " ".join(partes) + " END", ())
+        except fdb.DatabaseError as e:
+            raise ErrorMicrosip("Factura (series)", esc._error_fb(e))
+        total_ve = _uno(cur, """SELECT COUNT(*) FROM DESGLOSE_EN_DISCRETOS_VE x JOIN DOCTOS_VE_DET d ON d.DOCTO_VE_DET_ID = x.DOCTO_VE_DET_ID
+                                WHERE d.DOCTO_VE_ID = ?""", (f["docto_ve_id"],))[0]
         n_in = _uno(cur, """SELECT COUNT(*) FROM DESGLOSE_EN_DISCRETOS x JOIN DOCTOS_IN_DET d ON d.DOCTO_IN_DET_ID = x.DOCTO_IN_DET_ID
-                            WHERE d.DOCTO_IN_ID = ?""", (ligas["IN"][0],))[0]
+                            WHERE d.DOCTO_IN_ID = ?""", (in_id,))[0]
         if int(n_in or 0) != int(total_ve or 0):
             raise ErrorMicrosip("Verificación", f"la salida de inventario quedó con {n_in} series/lotes y la factura con {total_ve}; no se guardó nada")
         despues = _existencia_discretos(cur, discretos, f["almacen_id"])
@@ -611,8 +637,8 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
         if abs((antes - despues) - esperado) > 1e-6:
             raise ErrorMicrosip("Verificación", f"las series bajaron {antes - despues:g} y debían bajar {esperado:g}; no se guardó nada")
         if not ligas.get("CC"):
-            avisos.append("Microsip no rehízo el cargo en Cuentas por cobrar; revísalo en Microsip.")
-        r_in = _uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (ligas["IN"][0],))
+            avisos.append("La factura no tiene cargo en Cuentas por cobrar; revísalo en Microsip.")
+        r_in = _uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (in_id,))
         if probar:
             con.rollback()
         else:
