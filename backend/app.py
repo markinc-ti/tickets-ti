@@ -20757,6 +20757,26 @@ def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: di
 # Traspaso → factura: ahora es módulo aparte (traspaso_factura.py, página /traspaso-factura).
 
 
+class AjusteCierreIn(BaseModel):
+    folio: str = Field(min_length=2, max_length=30)
+    paso: str
+    probar: bool = True
+
+
+@app.post("/api/microsip/traspasos/cierre-ajuste")
+def api_ajuste_cierre_traspaso(datos: AjusteCierreIn, usuario: dict = Depends(requiere_admin_completo)):
+    """Camino A para recibir un traspaso cuya mercancía ya entró con otra recepción. probar=True: ROLLBACK."""
+    import microsip_cerrar_traspaso as mct
+    _requiere_microsip_disponible()
+    cfg = _oc_pedido_cfg(usuario["empresa_id"], "real")
+    try:
+        return mct.ajuste_cierre(cfg, datos.folio, datos.paso, probar=datos.probar, usuario="TICKETS-TI")
+    except microsip_escritura.ErrorMicrosip as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo: {e}")
+
+
 class CerrarTraspasoIn(BaseModel):
     folio: str = Field(min_length=2, max_length=30)
     nota: Optional[str] = Field(default=None, max_length=150)
