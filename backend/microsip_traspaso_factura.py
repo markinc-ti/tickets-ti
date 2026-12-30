@@ -390,7 +390,7 @@ def crear_factura(config, *, folio_traspaso, cliente_id, precios, probar=True, u
                    "UNIDADES": p["unidades"], "UNIDADES_COMPROM": 0, "UNIDADES_SURT_DEV": 0, "UNIDADES_A_SURTIR": 0,
                    "PRECIO_UNITARIO": precio, "PRECIO_UNITARIO_IMPTO": round(precio * (1 + pct / 100), 6),
                    "PCTJE_DSCTO": 0, "PCTJE_DSCTO_CLI": 0, "DSCTO_ART": 0, "DSCTO_EXTRA": 0, "PCTJE_DSCTO_VOL": 0,
-                   "PCTJE_DSCTO_PROMO": 0, "PRECIO_TOTAL_NETO": neto, "PRECIO_MODIFICADO": "S", "PCTJE_COMIS": 0, "POSICION": i}
+                   "PCTJE_DSCTO_PROMO": 0, "PRECIO_TOTAL_NETO": neto, "PRECIO_MODIFICADO": "N", "PCTJE_COMIS": 0, "POSICION": i}
             try:
                 det_id = esc._insertar(esq, "DOCTOS_VE_DET", det, pl_det, ("ROL",), "DOCTO_VE_DET_ID", "ID_DOCTOS")
             except fdb.DatabaseError as e:
