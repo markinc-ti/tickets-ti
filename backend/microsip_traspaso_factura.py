@@ -57,7 +57,7 @@ def _uno(cur, sql, args=()):
         c.execute(sql, args)
         return c.fetchone()
     finally:
-        c.close()
+        _cerrar(c)
 
 
 def _todos(cur, sql, args=()):
@@ -66,7 +66,7 @@ def _todos(cur, sql, args=()):
         c.execute(sql, args)
         return c.fetchall()
     finally:
-        c.close()
+        _cerrar(c)
 
 
 def variantes_folio(folio):
@@ -80,7 +80,15 @@ def variantes_folio(folio):
             if largo > len(serie):
                 out.append(serie + num.zfill(largo - len(serie)))
         out.append(serie + num)
-    return list(dict.fromkeys(out))
+    # FOLIO es CHAR(9) en Microsip: un parámetro más largo truena la consulta ("string truncation")
+    return [x for x in dict.fromkeys(out) if len(x) <= 9]
+
+
+def _cerrar(c):
+    try:
+        c.close()
+    except Exception:
+        pass
 
 
 def _nombre(cur, tabla, col_id, valor):
@@ -288,7 +296,7 @@ def _insertar_desglose(esq, filas):
         try:
             c.execute("EXECUTE BLOCK AS BEGIN " + " ".join(partes) + " END")
         finally:
-            c.close()
+            _cerrar(c)
 
 
 def _existencia_discretos(cur, discretos, almacen_id):
