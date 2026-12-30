@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Traspaso → factura</title>
+<style>
+  :root { --acento: #D8192F; --acento-osc: #A81222; --acento-suave: rgba(216,25,47,.09); --tinta: #16181d; --gris: #5b5d62; --linea: #e3e6ec; --fondo: #f6f4f4; --ok: #1f8a5b; --rojo: #c62828; --ambar: #b26a00; --pagado: #1a56c4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--fondo); color: var(--tinta); font-size: 14px; }
+  header { background: #fff; border-bottom: 3px solid var(--acento); padding: 12px 18px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 18px; margin: 0; }
+  header .sub { font-size: 12px; color: var(--gris); }
+  header .esp { flex: 1; }
+  nav.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tab { border: 1px solid var(--linea); background: #fff; border-radius: 9px; padding: 7px 12px; cursor: pointer; font-weight: 600; color: var(--gris); }
+  .tab.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  main { max-width: 1150px; margin: 0 auto; padding: 16px; }
+  .tarjeta { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size: 14px; margin: 0 0 10px; color: var(--acento); text-transform: uppercase; letter-spacing: .03em; }
+  h3 { font-size: 12px; margin: 14px 0 6px; color: var(--acento-osc); text-transform: uppercase; letter-spacing: .03em; }
+  button { font-family: inherit; font-size: 13px; border-radius: 9px; padding: 8px 13px; cursor: pointer; border: 1px solid var(--linea); background: #fff; color: var(--tinta); font-weight: 600; }
+  button.pri { background: var(--acento); color: #fff; border-color: var(--acento); }
+  button.mini { padding: 4px 9px; font-size: 12px; }
+  button.peligro { color: var(--rojo); border-color: #f0c4c4; }
+  button:disabled { opacity: .55; cursor: default; }
+  input, select, textarea { font-family: inherit; font-size: 13px; padding: 8px 9px; border: 1px solid #cfd4dc; border-radius: 8px; background: #fff; width: 100%; }
+  label.c { display: block; font-size: 11px; color: var(--gris); text-transform: uppercase; margin: 8px 0 3px; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; }
+  th { font-size: 11px; color: var(--gris); text-transform: uppercase; text-align: left; padding: 6px 5px; border-bottom: 1px solid var(--linea); }
+  td { padding: 6px 5px; border-bottom: 1px solid var(--linea); vertical-align: top; }
+  .fila { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0 12px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--linea); background: #fff; border-radius: 20px; padding: 5px 11px; cursor: pointer; font-size: 12px; font-weight: 600; color: var(--gris); }
+  .chip.on { background: var(--acento); color: #fff; border-color: var(--acento); }
+  .chip b { margin-left: 4px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+  .kpi { background: #fff; border-radius: 10px; padding: 9px 11px; border-left: 4px solid var(--acento); box-shadow: 0 1px 3px rgba(0,0,0,.05); }
+  .kpi .t { font-size: 11px; color: var(--gris); }
+  .kpi .v { font-size: 17px; font-weight: 800; margin-top: 2px; }
+  .muted { color: var(--gris); font-size: 12px; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 7px; padding: 2px 7px; margin: 2px 4px 0 0; }
+  .tag.ok { background: #e6f5ec; color: var(--ok); } .tag.warn { background: #fff3e0; color: var(--ambar); } .tag.no { background: #eef0f3; color: var(--gris); } .tag.mal { background: #fdecec; color: var(--rojo); }
+  .err { color: var(--rojo); font-weight: 600; min-height: 16px; font-size: 13px; margin-top: 6px; }
+  .base { border-radius: 10px; padding: 9px 13px; font-weight: 700; margin-bottom: 12px; font-size: 13px; }
+  .base.pruebas { background: #e8f0fe; color: #1a56c4; border: 1px solid #c7d8fb; }
+  .base.real { background: #e6f5ec; color: var(--ok); border: 1px solid #bfe3cd; }
+  .base.bloq { background: #fff3e0; color: var(--ambar); border: 1px solid #f3d6a8; }
+  #scan { font-size: 16px; font-family: ui-monospace, Menlo, monospace; min-height: 46px; }
+  .cajas div.it { padding: 8px 6px; border-bottom: 1px solid var(--linea); cursor: pointer; }
+  .cajas div.it:hover { background: var(--acento-suave); }
+  .flecha { font-size: 26px; text-align: center; color: var(--acento); font-weight: 900; }
+  .par { display: grid; grid-template-columns: 1fr 60px 1fr; gap: 10px; align-items: center; }
+  .caja-art { border: 1px solid var(--linea); border-radius: 10px; padding: 10px 12px; }
+  .caja-art .n { font-weight: 800; }
+  .num { font-size: 20px; font-weight: 900; }
+  .resul { border: 2px solid var(--ok); border-radius: 12px; padding: 12px 14px; background: #f3fbf6; }
+  .resul.prueba { border-color: #1a56c4; background: #f2f6ff; }
+  .resul.mal { border-color: var(--rojo); background: #fff6f6; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #16181d; color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 30; font-weight: 600; }
+  @media (max-width: 700px) { .par { grid-template-columns: 1fr; } .flecha { transform: rotate(90deg); } }
+  .pend tr.it { cursor: pointer; } .pend tr.it:hover td { background: var(--acento-suave); }
+  #scanArt, #scanLote { font-size: 16px; font-family: ui-monospace, Menlo, monospace; min-height: 44px; }
+  .cuenta td input { padding: 5px 7px; }
+  .neg { color: var(--rojo); font-weight: 800; } .pos { color: var(--ok); font-weight: 800; }
+  .nohay { border: 2px dashed #f0c4c4; border-radius: 10px; padding: 10px 12px; margin-top: 10px; display: flex; gap: 10px; align-items: center; cursor: pointer; }
+  .nohay.on { background: #fdecec; border-color: var(--rojo); }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>📄 Traspaso → factura</h1><div class="sub" id="subt">Cargando…</div></div>
+  <nav class="tabs" id="tabs"></nav>
+  <div class="esp"></div>
+  <button onclick="location.href='/'">← Menú principal</button>
+</header>
+<main id="main"><div class="tarjeta">Cargando…</div></main>
+<script>
+const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fol = s => esc(String(s ?? '').replace(/^([A-Za-z]+)0+(?=\d)/, '$1'));
+const $ = id => document.getElementById(id);
+const dinero = v => Number(v || 0).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const num = v => Number(v || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 });
+let SES = null; try { SES = JSON.parse(localStorage.getItem('sesion_tickets_ti') || 'null'); } catch (e) {}
+if (!SES || !SES.token) location.href = '/';
+const S = { meta: null, tab: 'nueva', base: 'real', tras: null, cliente: null, clientes: [], comp: null, res: '', adm: null, hist: null };
+try { const c = JSON.parse(localStorage.getItem('tf_cliente') || 'null'); if (c) S.cliente = c; } catch (e) {}
+
+async function api(ruta, opts = {}) {
+  const r = await fetch(ruta, { ...opts, headers: { 'Authorization': 'Bearer ' + SES.token, ...(opts.body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 401) { location.href = '/'; throw new Error('Sesión expirada'); }
+  if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(typeof e.detail === 'string' ? e.detail : (Array.isArray(e.detail) ? e.detail.map(x => x.msg).join('; ') : 'No se pudo completar.')); }
+  return r.json();
+}
+function toast(t) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 2800); }
+const esAdmin = () => S.meta && S.meta.permiso === 'admin';
+const qb = () => '&base=' + S.base;
+async function conBoton(btn, fn) { const t = btn ? btn.textContent : ''; if (btn) { btn.disabled = true; btn.textContent = '⏳ ' + t; } try { await fn(); } finally { if (btn && document.body.contains(btn)) { btn.disabled = false; btn.textContent = t; } } }
+
+function tabs() {
+  const t = [['nueva', '📄 Factura nueva'], ['comp', '➕ Completar series'], ['hist', '🕒 Historial'], ...(esAdmin() ? [['adm', '⚙ Configuración y accesos']] : [])];
+  $('tabs').innerHTML = t.map(([k, n]) => `<div class="tab ${S.tab === k ? 'on' : ''}" onclick="irTab('${k}')">${n}</div>`).join('');
+}
+function irTab(k) { S.tab = k; S.res = ''; tabs(); k === 'hist' ? historial() : k === 'adm' ? admin() : pintar(); }
+
+async function iniciar() {
+  try { S.meta = await api('/api/traspaso-factura/meta'); }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; $('subt').textContent = 'Traspaso → factura'; return; }
+  $('subt').textContent = 'Mark·Inc · factura en Microsip sin timbrar, con todas las series del traspaso';
+  tabs(); pintar();
+}
+
+function banner() {
+  const m = S.meta;
+  const off = m.modulo_activo === false ? '<div class="base bloq">⏸ El módulo está DESACTIVADO: solo los administradores lo ven. Actívalo en ⚙ Configuración y accesos.</div>' : '';
+  const sel = esAdmin() ? ` <select onchange="S.base=this.value; S.tras=null; S.comp=null; S.res=''; pintar();" style="width:auto; display:inline-block; padding:3px 8px;">
+      <option value="real" ${S.base === 'real' ? 'selected' : ''}>Base REAL</option><option value="pruebas" ${S.base === 'pruebas' ? 'selected' : ''}>Base de PRUEBAS</option></select>` : '';
+  if (S.base === 'pruebas') return off + `<div class="base pruebas">🧪 BASE DE PRUEBAS de Microsip${m.ruta_pruebas ? ` (${esc(m.ruta_pruebas)})` : ''}: no toca la base real.${sel}</div>`;
+  if (m.real_activo) return off + `<div class="base real">✅ Base REAL de Microsip: las facturas se guardan sin timbrar; se certifican después en Microsip.${sel}</div>`;
+  return off + `<div class="base bloq">🔒 Guardar en la base real todavía no está activado: solo puedes «Probar sin guardar». ${esAdmin() ? 'Actívalo en ⚙ Configuración y accesos.' : ''}${sel}</div>`;
+}
+
+function pintar() {
+  const cuerpo = S.tab === 'comp' ? vistaCompletar() : vistaNueva();
+  $('main').innerHTML = banner() + cuerpo + `<div id="res">${S.res || ''}</div>`;
+  if (S.tab === 'nueva') recalcular();
+}
+
+// ---------------------------------------------------------------- factura nueva
+function vistaNueva() {
+  const t = S.tras, c = S.cliente;
+  return `<div class="tarjeta">
+    <h2>Factura nueva desde traspaso(s)</h2>
+    <div class="muted">Escribe uno o varios folios de traspaso (separados por coma). La factura sale en la sucursal y almacén que recibieron el traspaso, con los mismos artículos, cantidades y todas sus series/lotes.</div>
+    <div class="grid4">
+      <div><label class="c">Folio(s) del traspaso</label><input id="folio" placeholder="CDS8246  o  CDS8246, CDS8250" value="${esc(t ? t.folio : '')}" onkeydown="if(event.key==='Enter') buscar(this)" /></div>
+      <div style="position:relative;"><label class="c">Cliente</label>
+        ${c ? `<div class="fila" style="min-height:36px;"><b>${esc(c.nombre)}</b> <span class="muted">${esc(c.clave || '')}</span> <button class="mini" onclick="S.cliente=null; pintar();">Cambiar</button></div>`
+            : `<input id="cli" placeholder="Nombre o clave (ej. PEYMAR)" oninput="buscarCliente(this.value)" /><div id="cliRes"></div>`}</div>
+    </div>
+    <div class="fila" style="margin-top:10px;"><button class="pri" onclick="buscar(this)">Buscar traspaso</button></div>
+  </div>
+  ${t ? vistaTraspaso(t) : ''}`;
+}
+
+function vistaTraspaso(t) {
+  const malos = t.partidas.filter(p => p.no_disponibles || p.sin_desglose);
+  return `<div class="tarjeta">
+    ${(t.traspasos || []).length > 1 ? `<div style="margin-bottom:6px;">${t.traspasos.length} traspasos en una factura: ${t.traspasos.map(x => `<b>${fol(x.folio)}</b> <span class="muted">(${esc(x.fecha || '')}, ${esc(x.estatus_texto)})</span>`).join(' · ')}</div>` : ''}
+    <div><b>${esc(t.folio)}</b> · ${esc(t.fecha || '')} · <span class="tag ${t.estatus === 'R' ? 'ok' : 'mal'}">${esc(t.estatus_texto)}</span>
+      ${esc(t.sucursal_origen || '')} → <b>${esc(t.sucursal_destino || '')}</b> (${esc(t.almacen_destino || '')})</div>
+    ${t.descripcion ? `<div class="muted">${esc(t.descripcion)}</div>` : ''}
+    ${t.estatus !== 'R' ? '<div class="err">El traspaso no está recibido: no se puede facturar hasta que se reciba en Microsip.</div>' : ''}
+    ${t.facturas_con_folio.length ? `<div class="err" style="color:var(--ambar);">⚠ Ya hay factura con este traspaso en la descripción: ${t.facturas_con_folio.map(f => fol(f.folio)).join(', ')}</div>` : ''}
+    <table style="margin-top:8px;"><thead><tr><th>Artículo</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">Series / lotes</th><th>Precio sin IVA</th><th style="text-align:right;">Con IVA</th><th style="text-align:right;">Importe</th></tr></thead><tbody>
+      ${t.partidas.map(p => {
+        const pr = p.ultimo_precio ? p.ultimo_precio.precio : (p.precio_lista || '');
+        return `<tr><td><b>${esc(p.clave)}</b> ${esc(p.nombre)}
+          ${p.ultimo_precio ? `<div class="muted">Último precio a este cliente: ${dinero(p.ultimo_precio.precio)} (${fol(p.ultimo_precio.folio)}, ${esc(p.ultimo_precio.fecha || '')})</div>` : (p.precio_lista ? `<div class="muted">Precio de lista: ${dinero(p.precio_lista)}</div>` : '')}
+          ${p.no_disponibles ? `<div class="err">⚠ ${p.no_disponibles} ya no están en el almacén${p.ya_en_facturas.length ? ' — van en ' + p.ya_en_facturas.map(f => fol(f.folio) + ' (' + f.cuantas + ')').join(', ') : ''}</div>` : ''}
+          ${p.sin_desglose ? `<div class="err">⚠ ${num(p.sin_desglose)} piezas del traspaso no tienen serie/lote</div>` : ''}</td>
+          <td style="text-align:right;">${num(p.unidades)}</td>
+          <td style="text-align:right;">${p.series ? num(p.series) + ' series' : ''}${p.lotes.length ? p.lotes.map(l => esc(l.lote) + ' (' + num(l.unidades) + ')').join(', ') : ''}${!p.series && !p.lotes.length ? '—' : ''}</td>
+          <td><input type="number" step="0.01" min="0" style="width:120px;" data-art="${p.articulo_id}" data-u="${p.unidades}" data-iva="${p.pct_iva}" value="${pr}" oninput="recalcular()" /></td>
+          <td style="text-align:right;" id="iva_${p.articulo_id}"></td><td style="text-align:right;" id="imp_${p.articulo_id}"></td></tr>`;
+      }).join('')}
+      <tr><td colspan="5" style="text-align:right;"><b>Total con IVA</b></td><td style="text-align:right;" id="total"></td></tr>
+    </tbody></table>
+    <label class="c">Descripción de la factura</label>
+    <input id="desc" maxlength="200" value="${esc(((t.folios || []).length > 1 ? 'Traspasos ' : 'Traspaso ') + t.folio)}" />
+    ${t.facturas_con_folio.length ? '<label class="fila" style="margin-top:6px;"><input type="checkbox" id="forzar" style="width:auto;" /> Crear de todos modos</label>' : ''}
+    ${malos.length ? '<div class="err">Hay series que no se pueden facturar (ver ⚠). Corrígelo en Microsip primero.</div>' : ''}
+    <div class="fila" style="margin-top:10px;">
+      <button onclick="crear(this, true)">🔎 Probar sin guardar</button>
+      <button class="pri" onclick="crear(this, false)">📄 Crear factura sin timbrar</button>
+    </div></div>`;
+}
+
+function recalcular() {
+  let total = 0;
+  document.querySelectorAll('input[data-art]').forEach(i => {
+    const p = +i.value || 0, u = +i.dataset.u, iva = +i.dataset.iva, imp = Math.round(p * u * 100) / 100;
+    total += imp * (1 + iva / 100);
+    $('iva_' + i.dataset.art).textContent = p ? dinero(p * (1 + iva / 100)) : '';
+    $('imp_' + i.dataset.art).textContent = p ? dinero(imp) : '';
+  });
+  if ($('total')) $('total').innerHTML = '<b>' + dinero(total) + '</b>';
+}
+
+async function buscar(btn) {
+  const folio = ($('folio').value || '').trim();
+  if (!folio) return;
+  await conBoton(btn, async () => {
+    try {
+      S.tras = await api(`/api/traspaso-factura/traspaso?folio=${encodeURIComponent(folio)}${qb()}${S.cliente ? '&cliente_id=' + S.cliente.cliente_id : ''}`);
+      S.res = ''; pintar();
+    } catch (e) { S.tras = null; S.res = `<div class="tarjeta err">${esc(e.message)}</div>`; pintar(); }
+  });
+}
+
+let T_CLI = null;
+function buscarCliente(q) {
+  clearTimeout(T_CLI);
+  T_CLI = setTimeout(async () => {
+    if (!$('cliRes')) return;
+    if ((q || '').trim().length < 2) { $('cliRes').innerHTML = ''; return; }
+    try {
+      S.clientes = (await api(`/api/traspaso-factura/clientes?q=${encodeURIComponent(q.trim())}${qb()}`)).clientes;
+      $('cliRes').innerHTML = S.clientes.length ? `<div class="cajas tarjeta" style="position:absolute; z-index:6; left:0; right:0; max-height:240px; overflow:auto; padding:4px;">${S.clientes.map((c, i) =>
+        `<div class="it" onclick="elegirCliente(${i})">${esc(c.nombre)} <span class="muted">${esc(c.clave || '')}</span></div>`).join('')}</div>` : '<div class="muted">Sin resultados.</div>';
+    } catch (e) { $('cliRes').innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }, 350);
+}
+
+async function elegirCliente(i) {
+  S.cliente = S.clientes[i];
+  try { localStorage.setItem('tf_cliente', JSON.stringify(S.cliente)); } catch (e) {}
+  if (S.tras) { try { S.tras = await api(`/api/traspaso-factura/traspaso?folio=${encodeURIComponent(S.tras.folio)}${qb()}&cliente_id=${S.cliente.cliente_id}`); } catch (e) {} }
+  pintar();
+}
+
+function resultadoNueva(r) {
+  return `<div class="tarjeta"><div class="resul ${r.probado ? 'prueba' : ''}">
+    <div><b>${r.probado ? '🔎 Prueba: así quedaría (no se guardó nada)' : '✔ Factura creada sin timbrar'}</b> · base ${r.base_nombre === 'pruebas' ? 'de PRUEBAS' : 'REAL'}</div>
+    <div style="margin:6px 0;"><span class="num">${fol(r.folio)}</span> · ${esc(r.cliente)} · ${esc(r.sucursal || '')} (${esc(r.almacen || '')})</div>
+    <table><thead><tr><th>Clave</th><th>Artículo</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">Precio</th><th style="text-align:right;">Importe</th><th style="text-align:right;">Series/lotes</th></tr></thead><tbody>
+      ${r.partidas.map(p => `<tr><td>${esc(p.clave)}</td><td>${esc(p.nombre)}</td><td style="text-align:right;">${num(p.cantidad)}</td><td style="text-align:right;">${dinero(p.precio)}</td><td style="text-align:right;">${dinero(p.importe)}</td><td style="text-align:right;">${p.series ? num(p.series) + ' series' : ''}${p.lotes ? p.lotes + ' lotes' : ''}</td></tr>`).join('')}
+    </tbody></table>
+    <div style="margin-top:6px;">Subtotal ${dinero(r.importe_neto)} · IVA ${dinero(r.total_impuestos)} · <b>Total ${dinero(r.total)}</b></div>
+    <div class="muted">Salida de inventario ${fol((r.salida_inventario || {}).folio || '—')} con ${num((r.salida_inventario || {}).series_lotes)} series/lotes · Cargo CxC: ${r.cargo_cxc ? 'sí' : 'no'} · Timbrada: no</div>
+    ${(r.avisos || []).map(a => `<div class="err" style="color:var(--ambar);">⚠ ${esc(a)}</div>`).join('')}
+  </div></div>`;
+}
+
+async function crear(btn, probar) {
+  const t = S.tras;
+  if (!t) return;
+  if (!S.cliente) { toast('Elige el cliente'); return; }
+  const precios = {}; let falta = false;
+  document.querySelectorAll('input[data-art]').forEach(i => { const v = +i.value || 0; if (v <= 0) falta = true; precios[i.dataset.art] = v; });
+  if (falta) { toast('Pon el precio de todos los artículos'); return; }
+  if (!probar && !confirm(`¿Crear la factura de ${t.folio} a ${S.cliente.nombre} en la base ${S.base === 'pruebas' ? 'de PRUEBAS' : 'REAL'}? (no se timbra)`)) return;
+  $('res').innerHTML = `<div class="tarjeta muted">⏳ ${probar ? 'Probando' : 'Creando la factura'} con ${num(t.total_series)} series… puede tardar un minuto.</div>`;
+  await conBoton(btn, async () => {
+    try {
+      const r = await api('/api/traspaso-factura/crear', { method: 'POST', body: JSON.stringify({ folio: t.folio, cliente_id: S.cliente.cliente_id, precios, base: S.base, probar,
+        descripcion: $('desc').value, forzar: !!($('forzar') && $('forzar').checked) }) });
+      S.res = resultadoNueva(r);
+      if (!probar) S.tras = null;
+      pintar();
+    } catch (e) { $('res').innerHTML = `<div class="tarjeta"><div class="resul mal">${esc(e.message)}</div></div>`; }
+  });
+}
+
+// ---------------------------------------------------------------- completar series
+function vistaCompletar() {
+  const c = S.comp;
+  return `<div class="tarjeta">
+    <h2>Completar series de una factura empezada</h2>
+    <div class="muted">Para una factura sin timbrar a la que le faltan series (o que trae renglones «SIN SERIE»): se le agregan las que faltan, sacadas de los traspasos, en la factura y en su salida de inventario. Que nadie la tenga abierta en Microsip al guardar.</div>
+    <div class="grid4">
+      <div><label class="c">Factura</label><input id="fac" placeholder="FVC961" value="${esc(c ? c.factura.folio : '')}" /></div>
+      <div><label class="c">Traspaso(s) de donde salen las series</label><input id="tr2" placeholder="CDS8246, CDS8250" value="${esc(c ? c.traspaso : '')}" onkeydown="if(event.key==='Enter') revisar(this)" /></div>
+    </div>
+    <div class="fila" style="margin-top:10px;"><button class="pri" onclick="revisar(this)">Revisar</button></div>
+  </div>
+  ${c ? vistaComp(c) : ''}`;
+}
+
+function vistaComp(c) {
+  const f = c.factura;
+  return `<div class="tarjeta">
+    <div>Factura <b>${fol(f.folio)}</b> · ${esc(f.fecha || '')} · ${esc(f.cliente || '')} · ${esc(f.almacen || '')}
+      <span class="muted">· última modificación ${esc(f.ult_modif || '')} ${esc(f.ult_modif_fecha || '')}</span></div>
+    ${f.timbrada ? '<div class="err">Ya está timbrada: no se le pueden agregar series.</div>' : ''}
+    ${f.estatus === 'C' ? '<div class="err">Está cancelada.</div>' : ''}
+    <table style="margin-top:8px;"><thead><tr><th>Artículo</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">Series que tiene</th><th style="text-align:right;">«SIN SERIE»</th><th style="text-align:right;">Se agregan</th><th style="text-align:right;">Siguen faltando</th><th>Nota</th></tr></thead><tbody>
+      ${c.renglones.map(r => `<tr><td><b>${esc(r.clave)}</b> ${esc(r.nombre)}${(r.ejemplo || []).length ? `<div class="muted">${esc(r.ejemplo.join(', '))}</div>` : ''}</td>
+        <td style="text-align:right;">${num(r.unidades)}</td><td style="text-align:right;">${num(r.tiene)}</td><td style="text-align:right;">${r.sin_serie ? num(r.sin_serie) : '—'}</td>
+        <td style="text-align:right;"><b>${num(r.se_agregan)}</b></td><td style="text-align:right;" class="${r.quedan_faltando ? 'neg' : ''}">${num(r.quedan_faltando)}</td>
+        <td class="muted">${!r.en_traspaso ? 'no viene en esos traspasos' : (r.no_disponibles ? r.no_disponibles + ' del traspaso ya no están en el almacén' : '')}</td></tr>`).join('')}
+    </tbody></table>
+    <div style="margin:8px 0;">Se agregarían <b>${num(c.agregar)}</b> series/lotes.</div>
+    <div class="fila">
+      <button onclick="completar(this, true)" ${!c.agregar ? 'disabled' : ''}>🔎 Probar sin guardar</button>
+      <button class="pri" onclick="completar(this, false)" ${!c.agregar || f.timbrada ? 'disabled' : ''}>➕ Agregar series que faltan</button>
+    </div></div>`;
+}
+
+async function revisar(btn) {
+  const fac = ($('fac').value || '').trim(), tr = ($('tr2').value || '').trim();
+  if (!fac || !tr) { toast('Escribe la factura y el traspaso'); return; }
+  await conBoton(btn, async () => {
+    try { S.comp = await api(`/api/traspaso-factura/completar?factura=${encodeURIComponent(fac)}&traspasos=${encodeURIComponent(tr)}${qb()}`); S.res = ''; pintar(); }
+    catch (e) { S.comp = null; S.res = `<div class="tarjeta err">${esc(e.message)}</div>`; pintar(); }
+  });
+}
+
+async function completar(btn, probar) {
+  const c = S.comp;
+  if (!c) return;
+  if (!probar && !confirm(`¿Agregar ${c.agregar} series a ${c.factura.folio} en la base ${S.base === 'pruebas' ? 'de PRUEBAS' : 'REAL'}? Que nadie la tenga abierta en Microsip.`)) return;
+  $('res').innerHTML = `<div class="tarjeta muted">⏳ ${probar ? 'Probando' : 'Agregando las series'}… puede tardar un minuto.</div>`;
+  await conBoton(btn, async () => {
+    try {
+      const r = await api('/api/traspaso-factura/completar', { method: 'POST', body: JSON.stringify({ factura: c.factura.folio, traspasos: c.traspaso, base: S.base, probar }) });
+      S.res = `<div class="tarjeta"><div class="resul ${r.probado ? 'prueba' : ''}">
+        <div><b>${r.probado ? '🔎 Prueba: así quedaría (no se guardó nada)' : '✔ Series agregadas'}</b> · base ${r.base_nombre === 'pruebas' ? 'de PRUEBAS' : 'REAL'}</div>
+        <div style="margin:6px 0;">Factura <span class="num">${fol(r.folio)}</span>: se agregaron <b>${num(r.agregadas)}</b> · ahora tiene ${num(r.series_total)} series/lotes</div>
+        <div class="muted">Salida de inventario ${fol(r.salida_inventario.folio || '—')} con ${num(r.salida_inventario.series_lotes)} · Cargo CxC: ${r.cargo_cxc ? 'sí' : 'no'} · Timbrada: no</div>
+        ${(r.avisos || []).map(a => `<div class="err" style="color:var(--ambar);">⚠ ${esc(a)}</div>`).join('')}</div></div>`;
+      if (!probar) S.comp = null;
+      pintar();
+    } catch (e) { $('res').innerHTML = `<div class="tarjeta"><div class="resul mal">${esc(e.message)}</div></div>`; }
+  });
+}
+
+// ---------------------------------------------------------------- historial
+async function historial() {
+  $('main').innerHTML = '<div class="tarjeta muted">Cargando historial…</div>';
+  try { S.hist = (await api('/api/traspaso-factura/historial')).historial; }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  $('main').innerHTML = `<div class="tarjeta"><h2>Historial</h2>
+    ${S.hist.length ? `<table><thead><tr><th>Cuándo</th><th>Quién</th><th>Qué</th><th>Base</th><th>Traspaso(s)</th><th>Factura</th><th>Cliente</th><th style="text-align:right;">Series/lotes</th><th style="text-align:right;">Total</th></tr></thead><tbody>
+      ${S.hist.map(h => `<tr><td>${esc(h.creado_en)}</td><td>${esc(h.usuario)}</td><td>${h.tipo === 'completar' ? '<span class="tag warn">Completó series</span>' : '<span class="tag ok">Factura nueva</span>'}</td>
+        <td>${esc(h.base)}</td><td>${esc(h.traspaso)}</td><td><b>${fol(String(h.folio || '').replace(' (series agregadas)', ''))}</b></td><td>${esc(h.cliente)}</td>
+        <td style="text-align:right;">${num(h.series)}</td><td style="text-align:right;">${h.total ? dinero(h.total) : '—'}</td></tr>`).join('')}
+    </tbody></table>` : '<div class="muted">Todavía no hay facturas hechas desde aquí.</div>'}</div>`;
+}
+
+// ---------------------------------------------------------------- admin
+async function admin() {
+  $('main').innerHTML = '<div class="tarjeta muted">Cargando…</div>';
+  try { S.adm = await api('/api/traspaso-factura/admin'); }
+  catch (e) { $('main').innerHTML = `<div class="tarjeta err">${esc(e.message)}</div>`; return; }
+  const a = S.adm, c = a.config;
+  $('main').innerHTML = `
+    <div class="tarjeta"><h2>Configuración</h2>
+      <label class="fila"><input type="checkbox" style="width:auto;" ${c.modulo_activo ? 'checked' : ''} onchange="guardarCfg({modulo_activo:this.checked})" /> Módulo activo (apagado, solo los administradores lo ven)</label>
+      <label class="fila" style="margin-top:8px;"><input type="checkbox" style="width:auto;" ${c.real_activo ? 'checked' : ''} onchange="guardarCfg({real_activo:this.checked})" /> Guardar en la base REAL de Microsip (sin esto, solo «Probar sin guardar»)</label>
+      <div class="muted" style="margin-top:6px;">Los administradores de la empresa siempre lo pueden usar. Solo para Mark·Inc.</div>
+    </div>
+    <div class="tarjeta"><h2>Quién lo usa</h2>
+      <div class="grid4">
+        <div><label class="c">Usuario</label><select id="selU"><option value="">— elige —</option>${a.usuarios.map(u => `<option value="${u.id}">${esc(u.nombre)}${u.departamento ? ' · ' + esc(u.departamento) : ''}</option>`).join('')}</select></div>
+        <div style="display:flex; align-items:flex-end;"><button class="pri" onclick="darAcceso('usuario', $('selU').value)">+ Dar acceso al usuario</button></div>
+        <div><label class="c">Departamento completo</label><select id="selD"><option value="">— elige —</option>${a.departamentos.map(d => `<option>${esc(d)}</option>`).join('')}</select></div>
+        <div style="display:flex; align-items:flex-end;"><button class="pri" onclick="darAcceso('depto', $('selD').value)">+ Dar acceso al departamento</button></div>
+      </div>
+      <table style="margin-top:12px;"><thead><tr><th>Tipo</th><th>Quién</th><th>Desde</th><th>Estado</th><th></th></tr></thead><tbody>
+        ${a.accesos.length ? a.accesos.map(f => `<tr><td>${f.tipo === 'usuario' ? '👤 Usuario' : '👥 Departamento'}</td><td><b>${esc(f.nombre)}</b></td><td class="muted">${esc(f.creado_en || '')} ${esc(f.creado_por || '')}</td>
+          <td>${f.activo ? '<span class="tag ok">Activo</span>' : '<span class="tag no">En pausa</span>'}</td>
+          <td style="text-align:right;"><button class="mini" onclick='cambiarAcceso(${JSON.stringify(f.tipo)}, ${JSON.stringify(f.valor)}, {activo: ${!f.activo}})'>${f.activo ? '⏸ Pausar' : '▶ Reanudar'}</button>
+            <button class="mini peligro" onclick='cambiarAcceso(${JSON.stringify(f.tipo)}, ${JSON.stringify(f.valor)}, {quitar: true})'>Quitar</button></td></tr>`).join('')
+          : '<tr><td colspan="5" class="muted">Nadie más que los administradores todavía.</td></tr>'}
+      </tbody></table>
+    </div>`;
+}
+async function guardarCfg(c) { try { await api('/api/traspaso-factura/config', { method: 'PUT', body: JSON.stringify(c) }); S.meta = await api('/api/traspaso-factura/meta'); toast('Guardado'); } catch (e) { toast(e.message); } admin(); }
+async function darAcceso(tipo, valor) { if (!valor) { toast('Elige a quién'); return; } await cambiarAcceso(tipo, valor, {}); }
+async function cambiarAcceso(tipo, valor, extra) {
+  if (extra.quitar && !confirm('¿Quitarle el acceso?')) return;
+  try { await api('/api/traspaso-factura/accesos', { method: 'PUT', body: JSON.stringify({ tipo, valor: String(valor), ...extra }) }); toast('Listo'); } catch (e) { toast(e.message); }
+  admin();
+}
+
+iniciar();
+</script>
+</body>
+</html>

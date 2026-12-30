@@ -732,6 +732,7 @@
           <button class="menu-boton" id="btnPedidosDist" onclick="location.href='/pedidos-distribuidor'" style="display:none;"><span class="menu-icono">🧾</span>Pedidos de distribuidor</button>
           <button class="menu-boton" id="btnPedidosMk" onclick="location.href='/pedidos'" style="display:none;"><span class="menu-icono">📦</span>Pedidos</button>
           <button class="menu-boton" id="btnInventariosPp" onclick="location.href='/inventarios'" style="display:none;"><span class="menu-icono">🗃️</span>Inventarios</button>
+          <button class="menu-boton" id="btnTraspasoFactura" onclick="location.href='/traspaso-factura'" style="display:none;"><span class="menu-icono">📄</span>Traspaso → factura</button>
           <button class="menu-boton" id="btnInventariosIf" onclick="location.href='/inventarios/fisico'" style="display:none;" title="Arreglar SIN LOTE / SIN SERIE / negativos contando el producto"><span class="menu-icono">📋</span>Inventarios físicos</button>
           <button class="menu-boton" id="btnDocsSgc" onclick="location.href='/documentos-sgc'" style="display:none;" title="Documentos del sistema de gestión (ISO) por departamento, también como unidad de red en Windows"><span class="menu-icono">🗂️</span>Documentos SGC</button>
           <button class="menu-boton" id="btnCalSgc" onclick="location.href='/documentos-sgc?vista=calendario'" style="display:none;" title="Calendario de difusión y capacitación del SGC"><span class="menu-icono">📅</span>Calendario SGC</button>
@@ -2359,6 +2360,7 @@ async function iniciarApp() {
   document.getElementById('btnPedidosDist').style.display = META.mis_permisos.rol_pedidos_dist ? 'flex' : 'none';
   if (document.getElementById('btnPedidosMk')) document.getElementById('btnPedidosMk').style.display = META.mis_permisos.acceso_pedidos_mk ? 'flex' : 'none';
   if (document.getElementById('btnInventariosPp')) document.getElementById('btnInventariosPp').style.display = META.mis_permisos.acceso_paquete_piezas ? 'flex' : 'none';
+  if (document.getElementById('btnTraspasoFactura')) document.getElementById('btnTraspasoFactura').style.display = META.mis_permisos.acceso_traspaso_factura ? 'flex' : 'none';
   if (document.getElementById('btnInventariosIf')) document.getElementById('btnInventariosIf').style.display = META.mis_permisos.acceso_inventario_fisico ? 'flex' : 'none';
   document.getElementById('btnDocsSgc').style.display = META.mis_permisos.acceso_docs_sgc ? 'flex' : 'none';
   document.getElementById('btnCalSgc').style.display = (META.mis_permisos.modulo_docs_sgc && META.mis_permisos.calendario_sgc) ? 'flex' : 'none';
@@ -31289,8 +31291,7 @@ async function renderAdmin() {
       ['ms_otra', '📅 Ventas de otra base', esAdmin],
       ['ms_pruebas', '🧪 Base de pruebas', esAdmin],
       ['ms_checador', '🏷️ Checador de precio', esAdmin],
-      ['ms_ocped', '🧾 Folio OC → pedidos', esAdmin],
-      ['ms_trasfac', '📄 Traspaso → factura', esAdmin],
+      ['ms_ocped', '🧾 Folio OC → pedidos', esAdmin],  // Traspaso → factura: módulo aparte
       ['explorador_microsip', '🔍 Explorador de tablas', esAdmin],
     ] },
     { titulo: '🔗 Otras integraciones', tabs: [
@@ -31360,7 +31361,7 @@ async function renderAdmin() {
   } else if (ADMIN_TAB === 'terminologia' && esAdmin) {
     const datos = await api('/api/terminos/editables');
     renderTerminologiaAdmin(tabs, datos);
-  } else if (['microsip', 'ms_escritura', 'ms_lab', 'ms_vac', 'ms_usr', 'ms_lote', 'ms_otra', 'ms_pruebas', 'ms_checador', 'ms_ocped', 'ms_trasfac'].includes(ADMIN_TAB) && esAdmin) {
+  } else if (['microsip', 'ms_escritura', 'ms_lab', 'ms_vac', 'ms_usr', 'ms_lote', 'ms_otra', 'ms_pruebas', 'ms_checador', 'ms_ocped'].includes(ADMIN_TAB) && esAdmin) {
     const config = await api('/api/microsip/config');
     renderMicrosipAdmin(tabs, config, ADMIN_TAB);
   } else if (ADMIN_TAB === 'shopify' && esAdmin) {
@@ -32739,7 +32740,7 @@ function renderMicrosipAdmin(tabsHtml, config, seccion = 'microsip') {
     `;
     abrirModal(true);
     if (config.microsip_host) {
-      ({ ms_escritura: ms_cargarEscritura, ms_lab: ms_cargarLab, ms_vac: ms_cargarVac, ms_usr: ms_renderUsr, ms_lote: ms_renderLote, ms_otra: ms_renderOtra, ms_pruebas: ms_cargarPruebas, ms_checador: ms_cargarChecador, ms_ocped: ms_cargarOcPedido, ms_trasfac: ms_cargarTrasFac })[seccion]();
+      ({ ms_escritura: ms_cargarEscritura, ms_lab: ms_cargarLab, ms_vac: ms_cargarVac, ms_usr: ms_renderUsr, ms_lote: ms_renderLote, ms_otra: ms_renderOtra, ms_pruebas: ms_cargarPruebas, ms_checador: ms_cargarChecador, ms_ocped: ms_cargarOcPedido })[seccion]();
     }
     return;
   }
@@ -33469,233 +33470,7 @@ async function ms_correrOcPedido(btn, probar) {
   });
 }
 
-// ---- 📄 Traspaso → factura (sin timbrar) ----
-let MS_TF = { modo: 'nueva', base: 'pruebas', comp: null, traspaso: null, cliente: null, historial: [], ruta_pruebas: null };
-async function ms_cargarTrasFac() {
-  const caja = document.getElementById('ms_trasfac');
-  if (!caja) return;
-  try { const h = await api('/api/microsip/traspaso-factura/historial'); MS_TF.historial = h.historial || []; MS_TF.ruta_pruebas = h.ruta_pruebas; } catch (e) { MS_TF.historial = []; }
-  try { const c = JSON.parse(localStorage.getItem('tf_cliente') || 'null'); if (c && !MS_TF.cliente) MS_TF.cliente = c; } catch (e) { }
-  ms_renderTrasFac();
-}
-
-function ms_tfMoneda(n) { return '$' + Number(n || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-
-function ms_renderTrasFac(resHtml = '') {
-  const caja = document.getElementById('ms_trasfac');
-  if (!caja) return;
-  cv_asegurarEstilos();
-  const t = MS_TF.traspaso, c = MS_TF.cliente;
-  caja.innerHTML = `
-    <h3 style="margin:0 0 6px;">📄 Traspaso → factura (sin timbrar)</h3>
-    <p style="font-size:12px; color:var(--muted); margin:0 0 10px;">
-      Escribe el folio del traspaso (ej. <b>CDS8246</b>), elige el cliente y el precio, y se crea la factura en Microsip con los mismos
-      artículos, cantidades y <b>todas las series y lotes</b> del traspaso, en la sucursal y almacén que lo recibieron.
-      Puedes juntar <b>varios traspasos</b> en una sola factura (sepáralos con coma), o <b>completar</b> una factura ya empezada con solo las series que le faltan.
-      <b>No se timbra</b>: después se certifica en Microsip como siempre. Usa el usuario de escritura de la pestaña 📤.</p>
-    <div style="display:flex; gap:8px; margin-bottom:8px;">
-      <button class="${MS_TF.modo === 'nueva' ? 'primary' : 'secondary'}" style="flex:1;" onclick="MS_TF.modo='nueva'; ms_renderTrasFac();">📄 Factura nueva</button>
-      <button class="${MS_TF.modo === 'completar' ? 'primary' : 'secondary'}" style="flex:1;" onclick="MS_TF.modo='completar'; ms_renderTrasFac();">➕ Completar series de una factura</button>
-    </div>
-    <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end;">
-      <div class="field" style="flex:1; min-width:180px;"><label>Base</label>
-        <select id="ms_tf_base" onchange="MS_TF.base=this.value; MS_TF.traspaso=null; MS_TF.comp=null; ms_renderTrasFac();">
-          <option value="pruebas" ${MS_TF.base !== 'real' ? 'selected' : ''}>🧪 Pruebas ${escapeHtml(MS_TF.ruta_pruebas || '')}</option>
-          <option value="real" ${MS_TF.base === 'real' ? 'selected' : ''}>⚠️ REAL (Microsip de todos)</option></select></div>
-      ${MS_TF.modo === 'completar' ? `
-      <div class="field" style="flex:1; min-width:130px;"><label>Factura empezada</label>
-        <input id="ms_tf_fac" placeholder="FVC961" value="${escapeHtml(MS_TF.comp ? MS_TF.comp.factura.folio : '')}" /></div>
-      <div class="field" style="flex:2; min-width:180px;"><label>Traspaso(s) de donde salen las series</label>
-        <input id="ms_tf_tr2" placeholder="CDS8246, CDS8250" value="${escapeHtml(MS_TF.comp ? MS_TF.comp.traspaso : '')}" onkeydown="if(event.key==='Enter') ms_tfRevisarComp(this)" /></div>
-      <button class="primary" style="margin-bottom:10px;" onclick="ms_tfRevisarComp(this)">Revisar</button>
-    </div>
-    <div id="ms_tf_comp">${MS_TF.comp ? ms_tfCompHtml(MS_TF.comp) : ''}</div>` : `
-      <div class="field" style="flex:2; min-width:180px;"><label>Folio(s) del traspaso</label>
-        <input id="ms_tf_folio" placeholder="CDS8246  (o varios: CDS8246, CDS8250)" value="${escapeHtml(t ? t.folio : '')}" onkeydown="if(event.key==='Enter') ms_tfBuscar(this)" /></div>
-      <button class="primary" style="margin-bottom:10px;" onclick="ms_tfBuscar(this)">Buscar</button>
-    </div>
-    <div class="field" style="position:relative;"><label>Cliente</label>
-      ${c ? `<div style="display:flex; gap:8px; align-items:center;"><b>${escapeHtml(c.nombre)}</b> <span style="color:var(--muted);">clave ${escapeHtml(c.clave || '—')}</span>
-        <button class="secondary" style="width:auto; padding:2px 10px;" onclick="MS_TF.cliente=null; ms_renderTrasFac();">Cambiar</button></div>`
-      : `<input id="ms_tf_cli" placeholder="Nombre o clave (ej. PEYMAR)" oninput="ms_tfBuscarCliente(this.value)" /><div id="ms_tf_cli_res"></div>`}
-    </div>
-    <div id="ms_tf_tras">${t ? ms_tfTraspasoHtml(t) : ''}</div>`}
-    <div id="ms_tf_res">${resHtml}</div>
-    ${MS_TF.historial.length ? `<details style="margin-top:12px;"><summary>Bitácora: facturas creadas desde traspasos (${MS_TF.historial.length})</summary>
-      ${ms_ocpTabla(MS_TF.historial.map(h => ({ ...h, total: ms_tfMoneda(h.total) })), [['creado_en', 'Cuándo'], ['usuario', 'Quién'], ['base', 'Base'], ['traspaso', 'Traspaso'], ['folio', 'Factura'], ['cliente', 'Cliente'], ['series', 'Series/lotes'], ['total', 'Total'], ['salida', 'Salida inv.']])}</details>` : ''}`;
-}
-
-function ms_tfTraspasoHtml(t) {
-  const malos = t.partidas.filter(p => p.no_disponibles || p.sin_desglose);
-  return `<div class="cv-caja" style="font-size:13px; margin-top:8px;">
-    ${(t.traspasos || []).length > 1 ? `<div style="margin-bottom:4px;">${t.traspasos.length} traspasos en una factura: ${t.traspasos.map(x => '<b>' + escapeHtml(x.folio) + '</b> (' + escapeHtml(x.fecha || '') + ', ' + escapeHtml(x.estatus_texto) + ')').join(' · ')}</div>` : ''}
-    <div><b>${escapeHtml(t.folio)}</b> · ${escapeHtml(t.fecha || '')} · <b>${escapeHtml(t.estatus_texto)}</b>
-      · ${escapeHtml(t.sucursal_origen || '')} → <b>${escapeHtml(t.sucursal_destino || '')}</b> (${escapeHtml(t.almacen_destino || '')})</div>
-    ${t.descripcion ? `<div style="color:var(--muted);">${escapeHtml(t.descripcion)}</div>` : ''}
-    ${t.estatus !== 'R' ? `<div class="error-msg">El traspaso no está recibido: no se puede facturar hasta que se reciba en Microsip.</div>` : ''}
-    ${t.facturas_con_folio.length ? `<div style="color:#e8a33d;">⚠ Ya hay factura con este traspaso en la descripción: ${t.facturas_con_folio.map(f => escapeHtml(f.folio)).join(', ')}</div>` : ''}
-    <table class="tabla" style="width:100%; font-size:12px; margin-top:6px;"><thead><tr>
-      <th style="text-align:left;">Artículo</th><th>Cant.</th><th>Series / lotes</th><th>Precio sin IVA</th><th>Con IVA</th><th>Importe</th></tr></thead><tbody>
-      ${t.partidas.map(p => {
-        const pr = p.ultimo_precio ? p.ultimo_precio.precio : (p.precio_lista || '');
-        return `<tr><td><b>${escapeHtml(p.clave)}</b> ${escapeHtml(p.nombre)}
-          ${p.ultimo_precio ? `<div style="font-size:11px; color:var(--muted);">Último precio a este cliente: ${ms_tfMoneda(p.ultimo_precio.precio)} (${escapeHtml(p.ultimo_precio.folio)}, ${escapeHtml(p.ultimo_precio.fecha || '')})</div>` : (p.precio_lista ? `<div style="font-size:11px; color:var(--muted);">Precio de lista: ${ms_tfMoneda(p.precio_lista)}</div>` : '')}
-          ${p.no_disponibles ? `<div style="font-size:11px; color:#e05555;">⚠ ${p.no_disponibles} ya no están en el almacén${p.ya_en_facturas.length ? ' — van en ' + p.ya_en_facturas.map(f => escapeHtml(f.folio) + ' (' + f.cuantas + ')').join(', ') : ''}</div>` : ''}
-          ${p.sin_desglose ? `<div style="font-size:11px; color:#e05555;">⚠ ${p.sin_desglose} piezas del traspaso no tienen serie/lote</div>` : ''}</td>
-          <td style="text-align:right;">${Number(p.unidades).toLocaleString('es-MX')}</td>
-          <td style="text-align:right;">${p.series ? p.series.toLocaleString('es-MX') + ' series' : ''}${p.lotes.length ? p.lotes.map(l => escapeHtml(l.lote) + ' (' + l.unidades + ')').join(', ') : ''}${!p.series && !p.lotes.length ? '—' : ''}</td>
-          <td><input type="number" step="0.01" min="0" style="width:110px;" data-art="${p.articulo_id}" data-u="${p.unidades}" data-iva="${p.pct_iva}" value="${pr}" oninput="ms_tfRecalcular()" /></td>
-          <td style="text-align:right;" id="ms_tf_iva_${p.articulo_id}"></td><td style="text-align:right;" id="ms_tf_imp_${p.articulo_id}"></td></tr>`;
-      }).join('')}
-      <tr><td colspan="5" style="text-align:right;"><b>Total con IVA</b></td><td style="text-align:right;" id="ms_tf_total"></td></tr>
-    </tbody></table>
-    <div class="field" style="margin-top:8px;"><label>Descripción de la factura</label>
-      <input id="ms_tf_desc" value="${escapeHtml(((t.folios || []).length > 1 ? 'Traspasos ' : 'Traspaso ') + t.folio)}" maxlength="200" /></div>
-    ${t.facturas_con_folio.length ? `<label style="display:flex; gap:6px; align-items:center; font-size:13px;"><input type="checkbox" id="ms_tf_forzar" style="width:auto;" /> Crear de todos modos</label>` : ''}
-    ${malos.length ? `<div class="error-msg">Hay series que no se pueden facturar (ver ⚠). Corrige eso en Microsip primero.</div>` : ''}
-    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
-      <button class="secondary" style="flex:1;" onclick="ms_tfCrear(this, true)">🔎 Probar (no guarda)</button>
-      <button class="primary" style="flex:1;" onclick="ms_tfCrear(this, false)">📄 Crear factura sin timbrar</button>
-    </div></div>`;
-}
-
-function ms_tfRecalcular() {
-  let total = 0;
-  document.querySelectorAll('#ms_tf_tras input[data-art]').forEach(i => {
-    const p = Number(i.value || 0), u = Number(i.dataset.u), iva = Number(i.dataset.iva);
-    const imp = Math.round(p * u * 100) / 100, con = p * (1 + iva / 100);
-    total += imp * (1 + iva / 100);
-    document.getElementById('ms_tf_iva_' + i.dataset.art).textContent = p ? ms_tfMoneda(con) : '';
-    document.getElementById('ms_tf_imp_' + i.dataset.art).textContent = p ? ms_tfMoneda(imp) : '';
-  });
-  const tt = document.getElementById('ms_tf_total'); if (tt) tt.innerHTML = '<b>' + ms_tfMoneda(total) + '</b>';
-}
-
-async function ms_tfBuscar(btn) {
-  const folio = (document.getElementById('ms_tf_folio').value || '').trim();
-  if (!folio) return;
-  const caja = document.getElementById('ms_tf_tras');
-  caja.innerHTML = '<p style="font-size:12px; color:var(--muted);">⏳ Leyendo el traspaso y sus series…</p>';
-  await conBloqueoDeBoton(btn, async () => {
-    try {
-      const cli = MS_TF.cliente ? `&cliente_id=${MS_TF.cliente.cliente_id}` : '';
-      MS_TF.traspaso = await api(`/api/microsip/traspaso-factura/traspaso?folio=${encodeURIComponent(folio)}&base=${MS_TF.base}${cli}`);
-      ms_renderTrasFac(); ms_tfRecalcular();
-    } catch (e) { caja.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
-  });
-}
-
-let MS_TF_T = null;
-function ms_tfBuscarCliente(q) {
-  clearTimeout(MS_TF_T);
-  MS_TF_T = setTimeout(async () => {
-    const res = document.getElementById('ms_tf_cli_res');
-    if (!res) return;
-    if ((q || '').trim().length < 2) { res.innerHTML = ''; return; }
-    try {
-      const r = await api(`/api/microsip/traspaso-factura/clientes?q=${encodeURIComponent(q.trim())}&base=${MS_TF.base}`);
-      MS_TF._clientes = r.clientes;
-      res.innerHTML = r.clientes.length ? `<div class="cv-caja" style="max-height:200px; overflow:auto; font-size:13px;">${r.clientes.map((c, i) =>
-        `<div style="padding:4px; cursor:pointer;" onclick="ms_tfElegirCliente(${i})">${escapeHtml(c.nombre)} <span style="color:var(--muted);">${escapeHtml(c.clave || '')}</span></div>`).join('')}</div>`
-        : '<p style="font-size:12px; color:var(--muted);">Sin resultados.</p>';
-    } catch (e) { res.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
-  }, 350);
-}
-
-async function ms_tfElegirCliente(i) {
-  MS_TF.cliente = MS_TF._clientes[i];
-  try { localStorage.setItem('tf_cliente', JSON.stringify(MS_TF.cliente)); } catch (e) { }
-  if (MS_TF.traspaso) {
-    try { MS_TF.traspaso = await api(`/api/microsip/traspaso-factura/traspaso?folio=${encodeURIComponent(MS_TF.traspaso.folio)}&base=${MS_TF.base}&cliente_id=${MS_TF.cliente.cliente_id}`); } catch (e) { }
-  }
-  ms_renderTrasFac(); ms_tfRecalcular();
-}
-
-function ms_tfResultado(r) {
-  return `<div class="cv-caja" style="font-size:13px; margin-top:10px;">
-    <div><b>${r.probado ? '🔎 Prueba: así quedaría (no se guardó nada)' : '✔ Factura creada sin timbrar'}</b> en la base <b>${r.base_nombre === 'real' ? 'REAL' : 'de pruebas'}</b></div>
-    <div style="margin:6px 0; font-size:15px;">Folio <b>${escapeHtml(r.folio)}</b> · ${escapeHtml(r.cliente)} · ${escapeHtml(r.sucursal || '')} (${escapeHtml(r.almacen || '')})</div>
-    ${ms_ocpTabla(r.partidas.map(p => ({ ...p, precio: ms_tfMoneda(p.precio), importe: ms_tfMoneda(p.importe), sl: (p.series ? p.series + ' series' : '') + (p.lotes ? p.lotes + ' lotes' : '') })),
-      [['clave', 'Clave'], ['nombre', 'Artículo'], ['cantidad', 'Cant.'], ['precio', 'Precio'], ['importe', 'Importe'], ['sl', 'Series/lotes']])}
-    <div style="margin-top:6px;">Subtotal ${ms_tfMoneda(r.importe_neto)} · IVA ${ms_tfMoneda(r.total_impuestos)} · <b>Total ${ms_tfMoneda(r.total)}</b></div>
-    <div>Salida de inventario: <b>${escapeHtml((r.salida_inventario || {}).folio || '—')}</b> con ${(r.salida_inventario || {}).series_lotes ?? 0} series/lotes · Cargo CxC: ${r.cargo_cxc ? 'sí' : 'no'} · Timbrada: no</div>
-    ${(r.avisos || []).map(a => `<div style="color:#e8a33d;">⚠ ${escapeHtml(a)}</div>`).join('')}
-  </div>`;
-}
-
-async function ms_tfCrear(btn, probar) {
-  const t = MS_TF.traspaso;
-  if (!t) return;
-  if (!MS_TF.cliente) { alert('Elige el cliente'); return; }
-  const precios = {};
-  let falta = false;
-  document.querySelectorAll('#ms_tf_tras input[data-art]').forEach(i => { const v = Number(i.value || 0); if (v <= 0) falta = true; precios[i.dataset.art] = v; });
-  if (falta) { alert('Pon el precio de todos los artículos'); return; }
-  if (!probar && !confirm(`¿Crear la factura de ${t.folio} a ${MS_TF.cliente.nombre} en el Microsip ${MS_TF.base === 'real' ? 'REAL' : 'de PRUEBAS'}? (no se timbra)`)) return;
-  const res = document.getElementById('ms_tf_res');
-  res.innerHTML = `<p style="font-size:12px; color:var(--muted);">⏳ ${probar ? 'Probando' : 'Creando la factura'} con ${t.total_series.toLocaleString('es-MX')} series… puede tardar un minuto.</p>`;
-  await conBloqueoDeBoton(btn, async () => {
-    try {
-      const forz = document.getElementById('ms_tf_forzar');
-      const r = await api('/api/microsip/traspaso-factura/crear', { method: 'POST', body: JSON.stringify({
-        folio: t.folio, cliente_id: MS_TF.cliente.cliente_id, precios, base: MS_TF.base, probar,
-        descripcion: document.getElementById('ms_tf_desc').value, forzar: !!(forz && forz.checked) }) });
-      if (!probar) { try { const h = await api('/api/microsip/traspaso-factura/historial'); MS_TF.historial = h.historial || []; } catch (e) { } MS_TF.traspaso = null; ms_renderTrasFac(ms_tfResultado(r)); }
-      else res.innerHTML = ms_tfResultado(r);
-    } catch (e) { res.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
-  });
-}
-
-function ms_tfCompHtml(c) {
-  const f = c.factura;
-  return `<div class="cv-caja" style="font-size:13px; margin-top:8px;">
-    <div>Factura <b>${escapeHtml(f.folio)}</b> · ${escapeHtml(f.fecha || '')} · ${escapeHtml(f.cliente || '')} · ${escapeHtml(f.almacen || '')}
-      <span style="color:var(--muted);">· última modificación ${escapeHtml(f.ult_modif || '')} ${escapeHtml(f.ult_modif_fecha || '')}</span></div>
-    ${f.timbrada ? '<div class="error-msg">Ya está timbrada: no se le pueden agregar series.</div>' : ''}
-    ${f.estatus === 'C' ? '<div class="error-msg">Está cancelada.</div>' : ''}
-    ${ms_ocpTabla(c.renglones.map(r => ({ ...r, ej: (r.ejemplo || []).join(', '), nota: !r.en_traspaso ? 'no viene en esos traspasos' : (r.no_disponibles ? r.no_disponibles + ' del traspaso ya no están en el almacén' : '') })),
-      [['clave', 'Clave'], ['nombre', 'Artículo'], ['unidades', 'Cant.'], ['tiene', 'Series que tiene'], ['sin_serie', '«SIN SERIE» (se reemplaza)'], ['se_agregan', 'Se agregan'], ['quedan_faltando', 'Siguen faltando'], ['ej', 'Ej.'], ['nota', 'Nota']])}
-    <div style="margin:6px 0;">Se agregarían <b>${c.agregar.toLocaleString('es-MX')}</b> series/lotes.
-      <span style="color:#e8a33d;">Pide que nadie tenga abierta la factura en Microsip mientras se guarda.</span></div>
-    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-      <button class="secondary" style="flex:1;" onclick="ms_tfCompletar(this, true)">🔎 Probar (no guarda)</button>
-      <button class="primary" style="flex:1;" ${!c.agregar || f.timbrada ? 'disabled' : ''} onclick="ms_tfCompletar(this, false)">➕ Agregar series que faltan</button>
-    </div></div>`;
-}
-
-async function ms_tfRevisarComp(btn) {
-  const fac = (document.getElementById('ms_tf_fac').value || '').trim(), tr = (document.getElementById('ms_tf_tr2').value || '').trim();
-  if (!fac || !tr) { alert('Escribe la factura y el traspaso'); return; }
-  const caja = document.getElementById('ms_tf_comp');
-  caja.innerHTML = '<p style="font-size:12px; color:var(--muted);">⏳ Revisando la factura y las series de los traspasos…</p>';
-  await conBloqueoDeBoton(btn, async () => {
-    try {
-      MS_TF.comp = await api(`/api/microsip/traspaso-factura/completar?factura=${encodeURIComponent(fac)}&traspasos=${encodeURIComponent(tr)}&base=${MS_TF.base}`);
-      ms_renderTrasFac();
-    } catch (e) { caja.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
-  });
-}
-
-async function ms_tfCompletar(btn, probar) {
-  const c = MS_TF.comp;
-  if (!c) return;
-  if (!probar && !confirm(`¿Agregar ${c.agregar} series a ${c.factura.folio} en el Microsip ${MS_TF.base === 'real' ? 'REAL' : 'de PRUEBAS'}? Que nadie la tenga abierta en Microsip.`)) return;
-  const res = document.getElementById('ms_tf_res');
-  res.innerHTML = `<p style="font-size:12px; color:var(--muted);">⏳ ${probar ? 'Probando' : 'Agregando las series'}…</p>`;
-  await conBloqueoDeBoton(btn, async () => {
-    try {
-      const r = await api('/api/microsip/traspaso-factura/completar', { method: 'POST', body: JSON.stringify({ factura: c.factura.folio, traspasos: c.traspaso, base: MS_TF.base, probar }) });
-      const html = `<div class="cv-caja" style="font-size:13px; margin-top:10px;">
-        <div><b>${r.probado ? '🔎 Prueba: así quedaría (no se guardó nada)' : '✔ Series agregadas'}</b> en la base <b>${r.base_nombre === 'real' ? 'REAL' : 'de pruebas'}</b></div>
-        <div style="margin:6px 0;">Factura <b>${escapeHtml(r.folio)}</b>: se agregaron <b>${r.agregadas.toLocaleString('es-MX')}</b> · ahora tiene ${r.series_total.toLocaleString('es-MX')} series/lotes</div>
-        <div>Salida de inventario: <b>${escapeHtml(r.salida_inventario.folio || '—')}</b> con ${r.salida_inventario.series_lotes} · Cargo CxC: ${r.cargo_cxc ? 'sí' : 'no'} · Timbrada: no</div>
-        ${(r.avisos || []).map(a => `<div style="color:#e8a33d;">⚠ ${escapeHtml(a)}</div>`).join('')}</div>`;
-      if (!probar) { try { const h = await api('/api/microsip/traspaso-factura/historial'); MS_TF.historial = h.historial || []; } catch (e) { } MS_TF.comp = null; ms_renderTrasFac(html); }
-      else res.innerHTML = html;
-    } catch (e) { res.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`; }
-  });
-}
-
+// Traspaso → factura: ahora es módulo aparte (/traspaso-factura).
 let MS_ESC = null;
 
 async function ms_cargarEscritura() {

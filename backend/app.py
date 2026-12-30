@@ -52,6 +52,7 @@ import manuales_rutas
 import pedidos_dist
 import pedidos_mk
 import paquete_piezas
+import traspaso_factura
 import inventario_fisico
 import docs_sgc
 import microsip_unidades
@@ -1167,6 +1168,7 @@ def meta(usuario: dict = Depends(requiere_empresa_o_master)):
             "rol_pedidos_dist": _rol_pedidos_dist(usuario),
             "acceso_pedidos_mk": pedidos_mk.acceso(usuario),
             "acceso_paquete_piezas": paquete_piezas.acceso(usuario),
+            "acceso_traspaso_factura": traspaso_factura.acceso(usuario),
             "acceso_inventario_fisico": inventario_fisico.acceso(usuario),
             "acceso_docs_sgc": _acceso_docs_sgc(usuario),
             "modulo_docs_sgc": docs_sgc.modulo_activo(usuario.get("empresa_id")),
@@ -20752,150 +20754,7 @@ def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: di
     return r
 
 
-# ==================== TRASPASO → FACTURA (sin timbrar) ====================
-# Folio de traspaso → factura en Microsip con los mismos artículos, cantidades y series/lotes. Pedido de David (30 dic 2026).
-class TraspasoFacturaIn(BaseModel):
-    folio: str = Field(min_length=2, max_length=300)
-    cliente_id: int
-    precios: dict
-    base: str = "pruebas"
-    probar: bool = True
-    descripcion: Optional[str] = None
-    forzar: bool = False
-
-
-def _tf_bitacora(empresa_id, usuario, r, base):
-    conn = db.get_connection()
-    cur = conn.cursor()
-    try:
-        cur.execute("""CREATE TABLE IF NOT EXISTS tf_facturas (
-            id SERIAL PRIMARY KEY, empresa_id INTEGER NOT NULL, creado_en TIMESTAMP DEFAULT NOW(), usuario TEXT, base TEXT,
-            traspaso TEXT, folio TEXT, cliente TEXT, series INTEGER, importe NUMERIC, total NUMERIC, salida TEXT, detalle TEXT)""")
-        if r is not None:
-            cur.execute("""INSERT INTO tf_facturas (empresa_id, usuario, base, traspaso, folio, cliente, series, importe, total, salida, detalle)
-                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                        (empresa_id, usuario, base, r["traspaso"], r["folio"], r["cliente"], r["series_lotes"], r["importe_neto"], r["total"],
-                         (r.get("salida_inventario") or {}).get("folio"), json.dumps(r["partidas"], ensure_ascii=False, default=str)))
-        conn.commit()
-        cur.execute("""SELECT creado_en, usuario, base, traspaso, folio, cliente, series, importe, total, salida FROM tf_facturas
-                       WHERE empresa_id = %s ORDER BY id DESC LIMIT 200""", (empresa_id,))
-        filas = [dict(x) for x in cur.fetchall()]
-    finally:
-        cur.close(); conn.close()
-    for f in filas:
-        f["creado_en"] = f["creado_en"].strftime("%Y-%m-%d %H:%M") if f.get("creado_en") else None
-        f["importe"], f["total"] = float(f["importe"] or 0), float(f["total"] or 0)
-    return filas
-
-
-@app.get("/api/microsip/traspaso-factura/traspaso")
-def api_tf_traspaso(folio: str, base: str = "pruebas", cliente_id: Optional[int] = None, usuario: dict = Depends(requiere_admin_completo)):
-    import microsip_traspaso_factura as mtf
-    _requiere_microsip_disponible()
-    if base not in ("pruebas", "real"):
-        raise HTTPException(status_code=400, detail="Base inválida")
-    try:
-        return mtf.leer_traspaso(_oc_pedido_cfg(usuario["empresa_id"], base), folio, cliente_id)
-    except microsip_escritura.ErrorMicrosip as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"No se pudo leer el traspaso: {e}")
-
-
-@app.get("/api/microsip/traspaso-factura/clientes")
-def api_tf_clientes(q: str, base: str = "pruebas", usuario: dict = Depends(requiere_admin_completo)):
-    import microsip_traspaso_factura as mtf
-    _requiere_microsip_disponible()
-    if base not in ("pruebas", "real"):
-        raise HTTPException(status_code=400, detail="Base inválida")
-    try:
-        return {"clientes": mtf.buscar_clientes(_oc_pedido_cfg(usuario["empresa_id"], base), q)}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"No se pudo buscar: {e}")
-
-
-@app.post("/api/microsip/traspaso-factura/crear")
-def api_tf_crear(datos: TraspasoFacturaIn, usuario: dict = Depends(requiere_admin_completo)):
-    """probar=True: hace todo y lo deshace (ROLLBACK). probar=False: crea la factura (sin timbrar) en esa base."""
-    import microsip_traspaso_factura as mtf
-    _requiere_microsip_disponible()
-    if datos.base not in ("pruebas", "real"):
-        raise HTTPException(status_code=400, detail="Base inválida")
-    cfg = _oc_pedido_cfg(usuario["empresa_id"], datos.base)
-    quien = (usuario.get("microsip_usuario") or usuario.get("usuario") or usuario.get("nombre") or "TICKETS-TI")
-    try:
-        r = mtf.crear_factura(cfg, folio_traspaso=datos.folio, cliente_id=datos.cliente_id, precios=datos.precios,
-                              probar=datos.probar, usuario="TICKETS-TI", descripcion=datos.descripcion, forzar=datos.forzar)
-    except microsip_escritura.ErrorMicrosip as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"No se pudo crear la factura: {e}")
-    r["base_nombre"] = "real" if datos.base == "real" else "pruebas"
-    if not datos.probar:
-        try:
-            _tf_bitacora(usuario["empresa_id"], quien, r, r["base_nombre"])
-        except Exception:
-            r.setdefault("avisos", []).append("La factura se creó, pero no se pudo anotar en la bitácora de tickets-ti.")
-    return r
-
-
-class CompletarFacturaIn(BaseModel):
-    factura: str = Field(min_length=2, max_length=30)
-    traspasos: str = Field(min_length=2, max_length=300)
-    base: str = "pruebas"
-    probar: bool = True
-
-
-@app.get("/api/microsip/traspaso-factura/completar")
-def api_tf_completar_ver(factura: str, traspasos: str, base: str = "pruebas", usuario: dict = Depends(requiere_admin_completo)):
-    import microsip_traspaso_factura as mtf
-    _requiere_microsip_disponible()
-    if base not in ("pruebas", "real"):
-        raise HTTPException(status_code=400, detail="Base inválida")
-    try:
-        return mtf.leer_completar(_oc_pedido_cfg(usuario["empresa_id"], base), factura, traspasos)
-    except microsip_escritura.ErrorMicrosip as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"No se pudo revisar: {e}")
-
-
-@app.post("/api/microsip/traspaso-factura/completar")
-def api_tf_completar(datos: CompletarFacturaIn, usuario: dict = Depends(requiere_admin_completo)):
-    """Agrega a una factura empezada (sin timbrar) solo las series que le faltan. probar=True: lo deshace al final."""
-    import microsip_traspaso_factura as mtf
-    _requiere_microsip_disponible()
-    if datos.base not in ("pruebas", "real"):
-        raise HTTPException(status_code=400, detail="Base inválida")
-    cfg = _oc_pedido_cfg(usuario["empresa_id"], datos.base)
-    try:
-        r = mtf.completar_factura(cfg, folio_factura=datos.factura, folios_traspaso=datos.traspasos, probar=datos.probar, usuario="TICKETS-TI")
-    except microsip_escritura.ErrorMicrosip as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"No se pudo completar: {e}")
-    r["base_nombre"] = "real" if datos.base == "real" else "pruebas"
-    if not datos.probar:
-        quien = (usuario.get("microsip_usuario") or usuario.get("usuario") or usuario.get("nombre") or "TICKETS-TI")
-        try:
-            _tf_bitacora(usuario["empresa_id"], quien, {"traspaso": r["traspaso"], "folio": r["folio"] + " (series agregadas)", "cliente": r["cliente"],
-                                                         "series_lotes": r["agregadas"], "importe_neto": 0, "total": 0,
-                                                         "salida_inventario": r["salida_inventario"], "partidas": r["renglones"]}, r["base_nombre"])
-        except Exception:
-            r.setdefault("avisos", []).append("Se guardó, pero no se pudo anotar en la bitácora de tickets-ti.")
-    return r
-
-
-@app.get("/api/microsip/traspaso-factura/historial")
-def api_tf_historial(usuario: dict = Depends(requiere_admin_completo)):
-    pr = db.obtener_microsip_pruebas(usuario["empresa_id"]) or {}
-    return {"historial": _tf_bitacora(usuario["empresa_id"], None, None, None), "ruta_pruebas": (pr.get("ruta_db") or "").strip() or None}
+# Traspaso → factura: ahora es módulo aparte (traspaso_factura.py, página /traspaso-factura).
 
 
 @app.get("/api/microsip/tablas")
@@ -21119,6 +20978,7 @@ app.include_router(manuales_rutas.router)
 app.include_router(pedidos_dist.router)
 app.include_router(pedidos_mk.router)
 app.include_router(paquete_piezas.router)
+app.include_router(traspaso_factura.router)
 app.include_router(inventario_fisico.router)
 app.include_router(docs_sgc.router)
 
