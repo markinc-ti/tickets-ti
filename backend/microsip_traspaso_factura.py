@@ -490,16 +490,22 @@ def _plan_completar(cur, folio_factura, folios_traspaso):
                           WHERE d.DOCTO_VE_ID = ? ORDER BY d.POSICION, d.DOCTO_VE_DET_ID""", (f["docto_ve_id"],))
     ya = {}
     tiene_det = {}
+    comodin_det = {}  # renglones "SIN SERIE" que pusieron para poder guardar: se reemplazan por series reales
     for parte in _partes([d[0] for d in dets]):
-        for det, disc, u in _todos(cur, f"""SELECT DOCTO_VE_DET_ID, ART_DISCRETO_ID, UNIDADES FROM DESGLOSE_EN_DISCRETOS_VE
-                                           WHERE DOCTO_VE_DET_ID IN ({','.join('?' * len(parte))})""", parte):
+        for des_id, det, disc, u, cl in _todos(cur, f"""SELECT x.DESGLOSE_DISCRETO_VE_ID, x.DOCTO_VE_DET_ID, x.ART_DISCRETO_ID, x.UNIDADES, TRIM(a.CLAVE)
+                                           FROM DESGLOSE_EN_DISCRETOS_VE x JOIN ARTICULOS_DISCRETOS a ON a.ART_DISCRETO_ID = x.ART_DISCRETO_ID
+                                           WHERE x.DOCTO_VE_DET_ID IN ({','.join('?' * len(parte))})""", parte):
+            if _es_comodin(cl):
+                comodin_det.setdefault(det, []).append([des_id, _f(u), _t(cl)])
+                continue
             ya[disc] = True
             tiene_det[det] = tiene_det.get(det, 0.0) + _f(u)
     usados = set()
-    renglones, filas = [], []
+    renglones, filas, comodines = [], [], []
     for det_id, art, clave, u, nombre in dets:
         p = t["_partidas"].get(art)
         tiene = tiene_det.get(det_id, 0.0)
+        sin_serie = sum(c[1] for c in comodin_det.get(det_id, []))
         falta = round(_f(u) - tiene, 6)
         agregar = []
         no_disp = 0
@@ -517,18 +523,32 @@ def _plan_completar(cur, folio_factura, folios_traspaso):
                 usados.add(d["id"])
                 falta = round(falta - cuanto, 6)
         filas += [(a, b, c) for a, b, c, _ in agregar]
-        renglones.append({"clave": _t(clave), "nombre": _t(nombre), "unidades": _f(u), "tiene": tiene,
+        # lo agregado se descuenta de los renglones SIN SERIE (se borran o se reducen)
+        por_quitar = sum(x[2] for x in agregar)
+        for des_id, cu, cl in comodin_det.get(det_id, []):
+            if por_quitar <= 1e-9:
+                break
+            q = min(cu, por_quitar)
+            comodines.append((des_id, round(cu - q, 6)))
+            por_quitar = round(por_quitar - q, 6)
+        renglones.append({"clave": _t(clave), "nombre": _t(nombre), "unidades": _f(u), "tiene": tiene, "sin_serie": sin_serie,
                           "se_agregan": round(sum(x[2] for x in agregar), 6), "quedan_faltando": max(falta, 0) if p or tiene < _f(u) else 0,
                           "en_traspaso": bool(p), "no_disponibles": no_disp,
                           "ejemplo": [x[3] for x in agregar[:3]] + (["…"] if len(agregar) > 3 else [])})
-    return f, t, renglones, filas
+    return f, t, renglones, filas, comodines
+
+
+def _es_comodin(clave):
+    c = re.sub(r"[\s./_-]", "", _t(clave).upper())
+    return c in ("", "SINSERIE", "SINLOTE", "SS", "SL", "NA", "SINNUMERO", "SINNUMERODESERIE") or c.startswith("SINSERIE")
 
 
 def leer_completar(config, folio_factura, folios_traspaso):
     con = esc._conectar({k: v for k, v in config.items() if k != "_escritura_bloqueada"})
     try:
-        f, t, renglones, filas = _plan_completar(con.cursor(), folio_factura, folios_traspaso)
-        return {"factura": f, "traspaso": t["folio"], "traspasos": t["traspasos"], "renglones": renglones, "agregar": len(filas)}
+        f, t, renglones, filas, comodines = _plan_completar(con.cursor(), folio_factura, folios_traspaso)
+        return {"factura": f, "traspaso": t["folio"], "traspasos": t["traspasos"], "renglones": renglones, "agregar": len(filas),
+                "sin_serie": round(sum(r["sin_serie"] for r in renglones), 6)}
     finally:
         con.close()
 
@@ -540,7 +560,7 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
     try:
         cur = con.cursor()
         esq = esc._Esquema(cur, usuario)
-        f, t, renglones, filas = _plan_completar(cur, folio_factura, folios_traspaso)
+        f, t, renglones, filas, comodines = _plan_completar(cur, folio_factura, folios_traspaso)
         if f["estatus"] == "C":
             raise ErrorMicrosip("Factura", f"{f['folio']} está cancelada")
         if f["timbrada"]:
@@ -560,6 +580,15 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
         try:
             if f["aplicado"]:
                 esc._actualizar(esq, "DOCTOS_VE", "DOCTO_VE_ID", f["docto_ve_id"], {"APLICADO": "N"})
+            for des_id, resto in comodines:
+                c = cur.connection.cursor()
+                try:
+                    if resto <= 1e-9:
+                        c.execute("DELETE FROM DESGLOSE_EN_DISCRETOS_VE WHERE DESGLOSE_DISCRETO_VE_ID = ?", (des_id,))
+                    else:
+                        c.execute("UPDATE DESGLOSE_EN_DISCRETOS_VE SET UNIDADES = ? WHERE DESGLOSE_DISCRETO_VE_ID = ?", (resto, des_id))
+                finally:
+                    _cerrar(c)
             _insertar_desglose(esq, filas)
             esc._actualizar(esq, "DOCTOS_VE", "DOCTO_VE_ID", f["docto_ve_id"],
                             {"APLICADO": "S", "USUARIO_ULT_MODIF": esq.usuario, "FECHA_HORA_ULT_MODIF": ahora})
@@ -597,6 +626,6 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
     finally:
         con.close()
     return {"probado": probar, "folio": f["folio"], "cliente": f["cliente"], "traspaso": t["folio"], "renglones": renglones,
-            "agregadas": len(filas), "series_total": int(total_ve or 0),
+            "agregadas": len(filas), "series_total": int(total_ve or 0), "sin_serie_quitadas": len(comodines),
             "salida_inventario": {"folio": _t(r_in[0]) if r_in else None, "series_lotes": int(n_in or 0)},
             "cargo_cxc": bool(ligas.get("CC")), "timbrada": False, "avisos": avisos}

@@ -33654,7 +33654,7 @@ function ms_tfCompHtml(c) {
     ${f.timbrada ? '<div class="error-msg">Ya está timbrada: no se le pueden agregar series.</div>' : ''}
     ${f.estatus === 'C' ? '<div class="error-msg">Está cancelada.</div>' : ''}
     ${ms_ocpTabla(c.renglones.map(r => ({ ...r, ej: (r.ejemplo || []).join(', '), nota: !r.en_traspaso ? 'no viene en esos traspasos' : (r.no_disponibles ? r.no_disponibles + ' del traspaso ya no están en el almacén' : '') })),
-      [['clave', 'Clave'], ['nombre', 'Artículo'], ['unidades', 'Cant.'], ['tiene', 'Series que tiene'], ['se_agregan', 'Se agregan'], ['quedan_faltando', 'Siguen faltando'], ['ej', 'Ej.'], ['nota', 'Nota']])}
+      [['clave', 'Clave'], ['nombre', 'Artículo'], ['unidades', 'Cant.'], ['tiene', 'Series que tiene'], ['sin_serie', '«SIN SERIE» (se reemplaza)'], ['se_agregan', 'Se agregan'], ['quedan_faltando', 'Siguen faltando'], ['ej', 'Ej.'], ['nota', 'Nota']])}
     <div style="margin:6px 0;">Se agregarían <b>${c.agregar.toLocaleString('es-MX')}</b> series/lotes.
       <span style="color:#e8a33d;">Pide que nadie tenga abierta la factura en Microsip mientras se guarda.</span></div>
     <div style="display:flex; gap:8px; flex-wrap:wrap;">
