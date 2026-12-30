@@ -536,7 +536,27 @@ def _plan_completar(cur, folio_factura, folios_traspaso):
                           "se_agregan": round(sum(x[2] for x in agregar), 6), "quedan_faltando": max(falta, 0) if p or tiene < _f(u) else 0,
                           "en_traspaso": bool(p), "no_disponibles": no_disp,
                           "ejemplo": [x[3] for x in agregar[:3]] + (["…"] if len(agregar) > 3 else [])})
-    return f, t, renglones, filas, comodines
+    en_factura = {d[1] for d in dets}
+    info = {x["articulo_id"]: x for x in t["partidas"]}
+    nuevos = []
+    for art, p in t["_partidas"].items():
+        if art in en_factura:
+            continue
+        i = info.get(art, {})
+        ex, costo = _exis_art(cur, art, f["almacen_id"])
+        nuevos.append({"articulo_id": art, "clave": p["clave"], "nombre": p["nombre"], "unidades": p["unidades"], "seguimiento": p["seguimiento"],
+                       "series": i.get("series", 0), "lotes": len(i.get("lotes") or []), "no_disponibles": i.get("no_disponibles", 0),
+                       "sin_desglose": i.get("sin_desglose", 0), "existencia": ex, "costo_unitario": costo, "pct_iva": i.get("pct_iva", 16.0),
+                       "ultimo_precio": _ultimo_precio(cur, f["cliente_id"], art), "_discretos": p["discretos"]})
+    return f, t, renglones, filas, comodines, nuevos
+
+
+def _exis_art(cur, articulo_id, almacen_id):
+    """(existencia, costo unitario promedio) del artículo en el almacén según SALDOS_IN."""
+    r = _uno(cur, """SELECT COALESCE(SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES), 0), COALESCE(SUM(ENTRADAS_COSTO - SALIDAS_COSTO), 0)
+                     FROM SALDOS_IN WHERE ARTICULO_ID = ? AND ALMACEN_ID = ?""", (articulo_id, almacen_id))
+    u, c = (_f(r[0]), _f(r[1])) if r else (0.0, 0.0)
+    return round(u, 6), (round(c / u, 6) if u > 0 and c > 0 else 0.0)
 
 
 def _es_comodin(clave):
@@ -547,28 +567,41 @@ def _es_comodin(clave):
 def leer_completar(config, folio_factura, folios_traspaso):
     con = esc._conectar({k: v for k, v in config.items() if k != "_escritura_bloqueada"})
     try:
-        f, t, renglones, filas, comodines = _plan_completar(con.cursor(), folio_factura, folios_traspaso)
+        f, t, renglones, filas, comodines, nuevos = _plan_completar(con.cursor(), folio_factura, folios_traspaso)
         return {"factura": f, "traspaso": t["folio"], "traspasos": t["traspasos"], "renglones": renglones, "agregar": len(filas),
-                "sin_serie": round(sum(r["sin_serie"] for r in renglones), 6)}
+                "sin_serie": round(sum(r["sin_serie"] for r in renglones), 6),
+                "nuevos": [{k: v for k, v in n.items() if not k.startswith("_")} for n in nuevos]}
     finally:
         con.close()
 
 
-def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, usuario=None):
-    """Agrega a una factura ya empezada (sin timbrar) solo las series/lotes que le faltan, sacados de los traspasos."""
+def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, usuario=None, precios=None):
+    """Agrega a una factura ya empezada (sin timbrar) las series/lotes que le faltan y los artículos del traspaso que no trae
+    (precios: {articulo_id: precio sin IVA} para esos artículos nuevos)."""
+    precios = {int(k): _f(v) for k, v in (precios or {}).items()}
     avisos = []
     con = esc._conectar(config)
     try:
         cur = con.cursor()
         esq = esc._Esquema(cur, usuario)
-        f, t, renglones, filas, comodines = _plan_completar(cur, folio_factura, folios_traspaso)
+        f, t, renglones, filas, comodines, nuevos = _plan_completar(cur, folio_factura, folios_traspaso)
         if f["estatus"] == "C":
             raise ErrorMicrosip("Factura", f"{f['folio']} está cancelada")
         if f["timbrada"]:
             raise ErrorMicrosip("Factura", f"{f['folio']} ya está timbrada; ya no se le pueden agregar series")
-        if not filas:
-            raise ErrorMicrosip("Series", "no hay nada que agregar: a la factura no le faltan series de los artículos de esos traspasos "
-                                          "o las que faltan ya no están en el almacén")
+        if not filas and not nuevos:
+            raise ErrorMicrosip("Series", "no hay nada que agregar: a la factura no le faltan series ni artículos de esos traspasos "
+                                          "(o las series que faltan ya no están en el almacén)")
+        problemas = []
+        for n in nuevos:
+            if precios.get(n["articulo_id"], 0) <= 0:
+                problemas.append(f"falta el precio de {n['clave']}")
+            if n["existencia"] + 1e-9 < n["unidades"]:
+                problemas.append(f"{n['clave']}: hay {n['existencia']:g} en {f['almacen']} y se necesitan {n['unidades']:g}")
+            if n["no_disponibles"] or n["sin_desglose"]:
+                problemas.append(f"{n['clave']}: series/lotes del traspaso que ya no están en el almacén o sin serie")
+        if problemas:
+            raise ErrorMicrosip("Artículos nuevos", "; ".join(problemas))
         # si ya tiene cobros, no se toca (al re-aplicar Microsip rehace el cargo de CxC)
         cobros = _uno(cur, """SELECT COUNT(*) FROM IMPORTES_DOCTOS_CC i JOIN DOCTOS_ENTRE_SIS s ON s.DOCTO_DEST_ID = i.DOCTO_CC_ACR_ID
                               WHERE s.CLAVE_SIS_FTE = 'VE' AND s.CLAVE_SIS_DEST = 'CC' AND s.DOCTO_FTE_ID = ?
@@ -588,16 +621,70 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
         in_det_de_art = {}
         for a, b in _todos(cur, "SELECT ARTICULO_ID, DOCTO_IN_DET_ID FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ? ORDER BY DOCTO_IN_DET_ID", (in_id,)):
             in_det_de_art.setdefault(a, b)
-        faltan_in = sorted({art_de_det[d] for d, _, _ in filas if art_de_det.get(d) not in in_det_de_art})
-        if faltan_in:
-            raise ErrorMicrosip("Factura", "la salida de inventario no trae todos los artículos de la factura; agrega las series en Microsip")
-
         def _ejecutar(sql, args):
             c = cur.connection.cursor()
             try:
                 c.execute(sql, args)
             finally:
                 _cerrar(c)
+
+        # ---- artículos del traspaso que la factura no trae: renglón en la factura y en su salida de inventario
+        agregados = []
+        if nuevos:
+            pl_ve = esq.fila("SELECT FIRST 1 * FROM DOCTOS_VE_DET WHERE DOCTO_VE_ID = ? ORDER BY POSICION DESC", (f["docto_ve_id"],)) or {}
+            pl_in = esq.fila("SELECT FIRST 1 * FROM DOCTOS_IN_DET WHERE DOCTO_IN_ID = ? ORDER BY DOCTO_IN_DET_ID", (in_id,)) or {}
+            if not pl_in:
+                raise ErrorMicrosip("Factura", "la salida de inventario no tiene renglones de modelo")
+            pos = int(pl_ve.get("POSICION") or len(art_de_det))
+            ex_antes = {n["articulo_id"]: _exis_art(cur, n["articulo_id"], f["almacen_id"])[0] for n in nuevos}
+            try:
+                for n in nuevos:
+                    pos += 1
+                    precio = round(precios[n["articulo_id"]], 6)
+                    neto = round(n["unidades"] * precio, 2)
+                    det_ve = esc._insertar(esq, "DOCTOS_VE_DET", {
+                        "DOCTO_VE_ID": f["docto_ve_id"], "CLAVE_ARTICULO": n["clave"], "ARTICULO_ID": n["articulo_id"], "UNIDADES": n["unidades"],
+                        "UNIDADES_COMPROM": 0, "UNIDADES_SURT_DEV": 0, "UNIDADES_A_SURTIR": 0, "PRECIO_UNITARIO": precio,
+                        "PRECIO_UNITARIO_IMPTO": round(precio * (1 + n["pct_iva"] / 100), 6), "PCTJE_DSCTO": 0, "PCTJE_DSCTO_CLI": 0,
+                        "DSCTO_ART": 0, "DSCTO_EXTRA": 0, "PCTJE_DSCTO_VOL": 0, "PCTJE_DSCTO_PROMO": 0, "PRECIO_TOTAL_NETO": neto,
+                        "PRECIO_MODIFICADO": "N", "PCTJE_COMIS": 0, "POSICION": pos}, pl_ve, ("ROL",), "DOCTO_VE_DET_ID", "ID_DOCTOS")
+                    costo = n["costo_unitario"]
+                    det_in = esc._insertar(esq, "DOCTOS_IN_DET", {
+                        "DOCTO_IN_ID": in_id, "ALMACEN_ID": f["almacen_id"], "CLAVE_ARTICULO": n["clave"], "ARTICULO_ID": n["articulo_id"],
+                        "TIPO_MOVTO": "S", "UNIDADES": n["unidades"], "COSTO_UNITARIO": costo, "COSTO_TOTAL": round(costo * n["unidades"], 2),
+                        "CANCELADO": "N", "APLICADO": "S", "COSTEO_PEND": "S", "PEDIMENTO_PEND": "N"},
+                        pl_in, ("CONCEPTO_IN_ID", "METODO_COSTEO", "ROL", "FECHA"), "DOCTO_IN_DET_ID", "ID_DOCTOS")
+                    art_de_det[det_ve] = n["articulo_id"]
+                    in_det_de_art[n["articulo_id"]] = det_in
+                    filas += [(det_ve, d["id"], d["unidades"]) for d in n["_discretos"]]
+                    agregados.append({"clave": n["clave"], "nombre": n["nombre"], "cantidad": n["unidades"], "precio": precio, "importe": neto})
+            except fdb.DatabaseError as e:
+                raise ErrorMicrosip("Factura (artículos nuevos)", esc._error_fb(e))
+            # ¿bajó la existencia? (en un documento aplicado lo hacen los triggers de DOCTOS_IN_DET)
+            for n in nuevos:
+                ahora_ex = _exis_art(cur, n["articulo_id"], f["almacen_id"])[0]
+                if abs((ex_antes[n["articulo_id"]] - ahora_ex) - n["unidades"]) > 1e-6:
+                    raise ErrorMicrosip("Verificación", f"la existencia de {n['clave']} bajó {ex_antes[n['articulo_id']] - ahora_ex:g} y debía bajar "
+                                                        f"{n['unidades']:g}; no se guardó nada")
+            # totales de la factura y su cargo en CxC
+            todas = [{"articulo_id": a, "cantidad": _f(u), "precio": _f(p)} for a, u, p in _todos(
+                cur, "SELECT ARTICULO_ID, UNIDADES, PRECIO_UNITARIO FROM DOCTOS_VE_DET WHERE DOCTO_VE_ID = ?", (f["docto_ve_id"],))]
+            importe = sum(_f(x[0]) for x in _todos(cur, "SELECT PRECIO_TOTAL_NETO FROM DOCTOS_VE_DET WHERE DOCTO_VE_ID = ?", (f["docto_ve_id"],)))
+            try:
+                tot = esc._calcular_totales(esq, f["docto_ve_id"], todas, importe, avisos)
+                if ligas.get("CC"):
+                    _ejecutar("""UPDATE IMPORTES_DOCTOS_CC SET IMPORTE = ?, IMPUESTO = ? WHERE DOCTO_CC_ID = ? AND DOCTO_CC_ACR_ID = ? AND TIPO_IMPTE = 'C'""",
+                              (tot["importe_neto"], tot["total_impuestos"], ligas["CC"][0], ligas["CC"][0]))
+            except fdb.DatabaseError as e:
+                raise ErrorMicrosip("Factura (totales)", esc._error_fb(e))
+            if abs(tot["importe_neto"] - round(importe, 2)) > 0.05:
+                raise ErrorMicrosip("Verificación", f"el subtotal quedó en {tot['importe_neto']:,.2f} y la suma de renglones da {importe:,.2f}; no se guardó nada")
+            totales_nuevos = {"importe_neto": tot["importe_neto"], "total_impuestos": tot["total_impuestos"],
+                              "total": round(tot["importe_neto"] + tot["total_impuestos"], 2)}
+
+        faltan_in = sorted({art_de_det[d] for d, _, _ in filas if art_de_det.get(d) not in in_det_de_art})
+        if faltan_in:
+            raise ErrorMicrosip("Factura", "la salida de inventario no trae todos los artículos de la factura; agrega las series en Microsip")
 
         discretos = [x[1] for x in filas]
         antes = _existencia_discretos(cur, discretos, f["almacen_id"])
@@ -667,5 +754,6 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
         con.close()
     return {"probado": probar, "folio": f["folio"], "cliente": f["cliente"], "traspaso": t["folio"], "renglones": renglones,
             "agregadas": len(filas), "series_total": int(total_ve or 0), "sin_serie_quitadas": len(comodines),
+            "articulos_agregados": agregados, "totales": totales_nuevos if agregados else None,
             "salida_inventario": {"folio": _t(r_in[0]) if r_in else None, "series_lotes": int(n_in or 0)},
             "cargo_cxc": bool(ligas.get("CC")), "timbrada": False, "avisos": avisos}

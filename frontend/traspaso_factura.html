@@ -282,9 +282,18 @@ function vistaComp(c) {
         <td class="muted">${!r.en_traspaso ? 'no viene en esos traspasos' : (r.no_disponibles ? r.no_disponibles + ' del traspaso ya no están en el almacén' : '')}</td></tr>`).join('')}
     </tbody></table>
     <div style="margin:8px 0;">Se agregarían <b>${num(c.agregar)}</b> series/lotes.</div>
-    <div class="fila">
-      <button onclick="completar(this, true)" ${!c.agregar ? 'disabled' : ''}>🔎 Probar sin guardar</button>
-      <button class="pri" onclick="completar(this, false)" ${!c.agregar || f.timbrada ? 'disabled' : ''}>➕ Agregar series que faltan</button>
+    ${(c.nuevos || []).length ? `<h3>Artículos del traspaso que la factura no trae (se agregan como conceptos nuevos)</h3>
+    <table><thead><tr><th>Artículo</th><th style="text-align:right;">Cant.</th><th style="text-align:right;">Existencia en ${esc(f.almacen || '')}</th><th>Precio sin IVA</th><th style="text-align:right;">Importe</th></tr></thead><tbody>
+      ${c.nuevos.map(n => `<tr><td><b>${esc(n.clave)}</b> ${esc(n.nombre)}${n.series ? `<div class="muted">${num(n.series)} series</div>` : ''}${n.lotes ? `<div class="muted">${n.lotes} lotes</div>` : ''}
+        ${n.ultimo_precio ? `<div class="muted">Último precio a este cliente: ${dinero(n.ultimo_precio.precio)} (${fol(n.ultimo_precio.folio)})</div>` : ''}
+        ${n.existencia < n.unidades ? `<div class="err">No alcanza la existencia</div>` : ''}${n.no_disponibles || n.sin_desglose ? '<div class="err">Hay series/lotes que ya no están</div>' : ''}</td>
+        <td style="text-align:right;">${num(n.unidades)}</td><td style="text-align:right;" class="${n.existencia < n.unidades ? 'neg' : ''}">${num(n.existencia)}</td>
+        <td><input type="number" step="0.01" min="0" style="width:120px;" data-nart="${n.articulo_id}" data-u="${n.unidades}" value="${n.ultimo_precio ? n.ultimo_precio.precio : ''}" oninput="$('nimp_${n.articulo_id}').textContent = dinero((+this.value || 0) * ${n.unidades})" /></td>
+        <td style="text-align:right;" id="nimp_${n.articulo_id}">${n.ultimo_precio ? dinero(n.ultimo_precio.precio * n.unidades) : ''}</td></tr>`).join('')}
+    </tbody></table>` : ''}
+    <div class="fila" style="margin-top:8px;">
+      <button onclick="completar(this, true)" ${!c.agregar && !(c.nuevos || []).length ? 'disabled' : ''}>🔎 Probar sin guardar</button>
+      <button class="pri" onclick="completar(this, false)" ${(!c.agregar && !(c.nuevos || []).length) || f.timbrada ? 'disabled' : ''}>➕ Agregar a la factura</button>
     </div></div>`;
 }
 
@@ -300,14 +309,20 @@ async function revisar(btn) {
 async function completar(btn, probar) {
   const c = S.comp;
   if (!c) return;
-  if (!probar && !confirm(`¿Agregar ${c.agregar} series a ${c.factura.folio} en la base ${S.base === 'pruebas' ? 'de PRUEBAS' : 'REAL'}? Que nadie la tenga abierta en Microsip.`)) return;
+  const precios = {}; let falta = false;
+  document.querySelectorAll('input[data-nart]').forEach(i => { const v = +i.value || 0; if (v <= 0) falta = true; precios[i.dataset.nart] = v; });
+  if (falta) { toast('Pon el precio de los artículos nuevos'); return; }
+  const que = [c.agregar ? c.agregar + ' series' : '', (c.nuevos || []).length ? c.nuevos.length + ' artículos nuevos' : ''].filter(Boolean).join(' y ');
+  if (!probar && !confirm(`¿Agregar ${que} a ${c.factura.folio} en la base ${S.base === 'pruebas' ? 'de PRUEBAS' : 'REAL'}? Que nadie la tenga abierta en Microsip.`)) return;
   $('res').innerHTML = `<div class="tarjeta muted">⏳ ${probar ? 'Probando' : 'Agregando las series'}… puede tardar un minuto.</div>`;
   await conBoton(btn, async () => {
     try {
-      const r = await api('/api/traspaso-factura/completar', { method: 'POST', body: JSON.stringify({ factura: c.factura.folio, traspasos: c.traspaso, base: S.base, probar }) });
+      const r = await api('/api/traspaso-factura/completar', { method: 'POST', body: JSON.stringify({ factura: c.factura.folio, traspasos: c.traspaso, base: S.base, probar, precios }) });
       S.res = `<div class="tarjeta"><div class="resul ${r.probado ? 'prueba' : ''}">
         <div><b>${r.probado ? '🔎 Prueba: así quedaría (no se guardó nada)' : '✔ Series agregadas'}</b> · base ${r.base_nombre === 'pruebas' ? 'de PRUEBAS' : 'REAL'}</div>
-        <div style="margin:6px 0;">Factura <span class="num">${fol(r.folio)}</span>: se agregaron <b>${num(r.agregadas)}</b> · ahora tiene ${num(r.series_total)} series/lotes</div>
+        <div style="margin:6px 0;">Factura <span class="num">${fol(r.folio)}</span>: se agregaron <b>${num(r.agregadas)}</b> series/lotes · ahora tiene ${num(r.series_total)}</div>
+        ${(r.articulos_agregados || []).length ? `<div>Conceptos nuevos: ${r.articulos_agregados.map(a => '<b>' + esc(a.clave) + '</b> ' + num(a.cantidad) + ' × ' + dinero(a.precio)).join(' · ')}</div>` : ''}
+        ${r.totales ? `<div>Nuevo total de la factura: subtotal ${dinero(r.totales.importe_neto)} · IVA ${dinero(r.totales.total_impuestos)} · <b>${dinero(r.totales.total)}</b></div>` : ''}
         <div class="muted">Salida de inventario ${fol(r.salida_inventario.folio || '—')} con ${num(r.salida_inventario.series_lotes)} · Cargo CxC: ${r.cargo_cxc ? 'sí' : 'no'} · Timbrada: no</div>
         ${(r.avisos || []).map(a => `<div class="err" style="color:var(--ambar);">⚠ ${esc(a)}</div>`).join('')}</div></div>`;
       if (!probar) S.comp = null;

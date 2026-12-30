@@ -262,6 +262,7 @@ class CompletarIn(BaseModel):
     traspasos: str = Field(min_length=2, max_length=300)
     base: str = "real"
     probar: bool = True
+    precios: dict = {}
 
 
 @router.post("/api/traspaso-factura/completar")
@@ -270,7 +271,7 @@ def api_completar(datos: CompletarIn, u: dict = Depends(usar)):
     _puede_guardar(u, base, datos.probar)
     try:
         r = mtf.completar_factura(_cfg_microsip(u, base), folio_factura=datos.factura, folios_traspaso=datos.traspasos,
-                                  probar=datos.probar, usuario="TICKETS-TI")
+                                  probar=datos.probar, usuario="TICKETS-TI", precios=datos.precios)
     except Exception as e:
         raise _err(e)
     r["base_nombre"] = base
