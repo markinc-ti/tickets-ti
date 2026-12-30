@@ -1761,18 +1761,24 @@ def obtener_valor_inventario_precio_venta_por_almacen(config: dict, valores_clas
 # =============================================================================
 
 def obtener_descuentos_pv(config: dict, fecha_inicio: str, fecha_fin: str):
-    """Descuento total (en dinero) por sucursal entre fecha_inicio (incluida)
-    y fecha_fin (excluida), y los 50 descuentos más altos otorgados en cada
-    una, con el cliente y el monto del ticket."""
+    """Descuentos otorgados en Punto de Venta entre fecha_inicio (incluida) y fecha_fin (excluida).
+
+    Cuenta solo las VENTAS de mostrador (DOCTOS_PV.TIPO_DOCTO = 'V') que no se cancelaron
+    (FECHA_HORA_CANCELACION IS NULL). Antes se filtraba con ESTATUS = 'S', que en Microsip solo
+    cumplen las órdenes (tipo 'O') de 13 Sur, Dentigo y 33 Pte: dejaba fuera Corporativo,
+    Laboratorio, CEDIS y Eventos, y no eran las ventas. Las facturas de PV (tipo 'F') no se suman
+    porque todas vienen de tickets que ya están contados (DOCTOS_PV_LIGAS).
+
+    Regresa por sucursal: total vendido, descuento, top 50 descuentos y descuento por vendedor;
+    y "detalle" con todas las líneas con descuento (para el Excel)."""
     con = _conectar(config)
     cur = con.cursor()
-
     cur.execute("""
         SELECT p.SUCURSAL_ID, COALESCE(s.NOMBRE, 'Sin sucursal'), SUM(d.DSCTO_ART + d.DSCTO_EXTRA), SUM(d.PRECIO_TOTAL_NETO)
         FROM DOCTOS_PV_DET d
         JOIN DOCTOS_PV p ON p.DOCTO_PV_ID = d.DOCTO_PV_ID
         LEFT JOIN SUCURSALES s ON s.SUCURSAL_ID = p.SUCURSAL_ID
-        WHERE p.FECHA >= ? AND p.FECHA < ? AND p.ESTATUS = 'S'
+        WHERE p.FECHA >= ? AND p.FECHA < ? AND p.TIPO_DOCTO = 'V' AND p.FECHA_HORA_CANCELACION IS NULL
         GROUP BY p.SUCURSAL_ID, s.NOMBRE
     """, (fecha_inicio, fecha_fin))
     totales = {}
@@ -1783,48 +1789,64 @@ def obtener_descuentos_pv(config: dict, fecha_inicio: str, fecha_fin: str):
             "descuento_total": float(descuento or 0),
             "venta_total": float(venta_total or 0),
         }
+    cur.close()
 
+    cur = con.cursor()
     cur.execute("""
         SELECT p.SUCURSAL_ID, COALESCE(c.NOMBRE, 'Público en general'),
-               p.FOLIO, p.FECHA, p.HORA, (d.DSCTO_ART + d.DSCTO_EXTRA), d.PRECIO_TOTAL_NETO, p.DSCTO_PCTJE
+               p.FOLIO, p.FECHA, p.HORA, (d.DSCTO_ART + d.DSCTO_EXTRA), d.PRECIO_TOTAL_NETO, p.DSCTO_PCTJE,
+               COALESCE(v.NOMBRE, vp.NOMBRE, ''), p.USUARIO_CREADOR, a.NOMBRE, d.CLAVE_ARTICULO, d.UNIDADES, d.PRECIO_UNITARIO, d.PCTJE_DSCTO
         FROM DOCTOS_PV_DET d
         JOIN DOCTOS_PV p ON p.DOCTO_PV_ID = d.DOCTO_PV_ID
         LEFT JOIN CLIENTES c ON c.CLIENTE_ID = p.CLIENTE_ID
-        WHERE p.FECHA >= ? AND p.FECHA < ? AND p.ESTATUS = 'S' AND (d.DSCTO_ART + d.DSCTO_EXTRA) > 0
+        LEFT JOIN VENDEDORES v ON v.VENDEDOR_ID = d.VENDEDOR_ID
+        LEFT JOIN VENDEDORES vp ON vp.VENDEDOR_ID = p.VENDEDOR_ID
+        LEFT JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
+        WHERE p.FECHA >= ? AND p.FECHA < ? AND p.TIPO_DOCTO = 'V' AND p.FECHA_HORA_CANCELACION IS NULL
+          AND (d.DSCTO_ART + d.DSCTO_EXTRA) > 0
         ORDER BY (d.DSCTO_ART + d.DSCTO_EXTRA) DESC
     """, (fecha_inicio, fecha_fin))
     filas = cur.fetchall()
     con.close()
 
-    # Como la consulta ya viene ordenada de mayor a menor descuento, ir
-    # repartiendo cada fila en su sucursal y cortar en 50 mantiene el orden
-    # correcto dentro de cada sucursal sin tener que reordenar después.
-    por_sucursal_desc = {}
-    for sucursal_id, cliente, folio, fecha, hora, descuento, monto, pctje_docto in filas:
-        lista = por_sucursal_desc.setdefault(sucursal_id, [])
-        if len(lista) >= 50:
-            continue
-        lista.append({
+    por_sucursal_desc, por_vendedor, detalle = {}, {}, []
+    for (sucursal_id, cliente, folio, fecha, hora, descuento, monto, pctje_docto,
+         vendedor, usuario, articulo, clave, unidades, precio_u, pctje_linea) in filas:
+        vendedor = (vendedor or "").strip() or "Sin vendedor"
+        fila = {
             "cliente": (cliente or "Público en general").strip(),
             "folio": folio,
             "fecha": str(fecha)[:10] if fecha else None,
             "hora": str(hora)[:8] if hora else None,
             "descuento": float(descuento or 0),
             "monto": float(monto or 0),
-            # Porcentaje real del documento en Microsip (no uno calculado
-            # por nosotros) — es el mismo % para todas las líneas de un
-            # mismo ticket, porque el descuento se aplica a nivel documento.
+            # % del documento en Microsip (el mismo para todas las líneas del ticket).
             "porcentaje": float(pctje_docto or 0),
-        })
+            "vendedor": vendedor,
+            "capturo": (usuario or "").strip(),
+        }
+        lista = por_sucursal_desc.setdefault(sucursal_id, [])
+        if len(lista) < 50:
+            lista.append(fila)
+        pv = por_vendedor.setdefault(sucursal_id, {}).setdefault(vendedor, {"vendedor": vendedor, "descuento": 0.0, "lineas": 0, "tickets": set()})
+        pv["descuento"] += fila["descuento"]
+        pv["lineas"] += 1
+        pv["tickets"].add(folio)
+        detalle.append({**fila, "sucursal": totales.get(sucursal_id, {}).get("sucursal", "Sin sucursal"),
+                        "clave": (clave or "").strip(), "articulo": (articulo or "").strip(), "unidades": float(unidades or 0),
+                        "precio_unitario": float(precio_u or 0), "pctje_linea": float(pctje_linea or 0)})
 
     resultado = []
     for sucursal_id, datos in sorted(totales.items(), key=lambda kv: -kv[1]["descuento_total"]):
         datos = dict(datos)
         datos["top_descuentos"] = por_sucursal_desc.get(sucursal_id, [])
+        datos["por_vendedor"] = sorted(({"vendedor": x["vendedor"], "descuento": x["descuento"], "lineas": x["lineas"],
+                                         "tickets": len(x["tickets"])} for x in por_vendedor.get(sucursal_id, {}).values()),
+                                       key=lambda x: -x["descuento"])
         resultado.append(datos)
 
     total_general = sum(d["descuento_total"] for d in resultado)
-    return {"por_sucursal": resultado, "total_general": total_general}
+    return {"por_sucursal": resultado, "total_general": total_general, "detalle": detalle[:20000]}
 
 
 def obtener_empleado_por_numero(config: dict, numero):

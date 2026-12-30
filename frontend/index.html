@@ -5955,6 +5955,7 @@ function abrirDesgloseDescuentosDashboard() {
     <button class="close-btn" onclick="cerrarModal()">cerrar</button>
     <h2>🏷️ Descuentos otorgados en Punto de Venta</h2>
     <div style="display:flex; justify-content:flex-end; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
+      <button class="secondary" style="padding:4px 10px;" onclick="exportarDescuentosExcel()">📊 Descargar Excel</button>
       <button id="dashDescuentosTabDia" class="secondary" style="padding:4px 10px;" onclick="cambiarPeriodoDescuentos('dia')">Día</button>
       <button id="dashDescuentosTabMes" class="secondary" style="padding:4px 10px;" onclick="cambiarPeriodoDescuentos('mes')">Mes</button>
       <input id="dashDescuentosFecha" type="date" style="width:auto;" onchange="renderDescuentosDashboard()" />
@@ -6055,22 +6056,29 @@ function renderTopDescuentos() {
   if (DESCUENTOS_PAGINA >= totalPaginas) DESCUENTOS_PAGINA = totalPaginas - 1;
   const inicio = DESCUENTOS_PAGINA * porPagina;
   const pagina = lista.slice(inicio, inicio + porPagina);
+  const vendedores = (sucursal && sucursal.por_vendedor) || [];
   cont.innerHTML = `
+    ${vendedores.length ? `<h4 style="margin:0 0 6px; font-size:13px;">Descuento por vendedor</h4>
+    <div style="overflow-x:auto; margin-bottom:14px;"><table class="users">
+      <thead><tr><th>Vendedor</th><th>Tickets</th><th>Líneas</th><th>Descuento</th></tr></thead>
+      <tbody>${vendedores.map(x => `<tr><td>${escapeHtml(x.vendedor)}</td><td>${x.tickets}</td><td>${x.lineas}</td><td>$${x.descuento.toLocaleString('es-MX', {minimumFractionDigits:2})}</td></tr>`).join('')}</tbody>
+    </table></div>` : ''}
     <div style="overflow-x:auto;">
       <table class="users">
-        <thead><tr><th>#</th><th>Cliente</th><th>Folio</th><th>Fecha / Hora</th><th>Descuento</th><th>% aplicado</th><th>Monto del ticket</th></tr></thead>
+        <thead><tr><th>#</th><th>Cliente</th><th>Vendedor</th><th>Folio</th><th>Fecha / Hora</th><th>Descuento</th><th>% aplicado</th><th>Monto del ticket</th></tr></thead>
         <tbody>
           ${pagina.length ? pagina.map((v, i) => `
             <tr>
               <td>${inicio + i + 1}</td>
               <td>${escapeHtml(v.cliente)}</td>
+              <td>${escapeHtml(v.vendedor || '—')}</td>
               <td>${escapeHtml(v.folio || '—')}</td>
               <td>${escapeHtml(v.fecha || '—')} ${escapeHtml(v.hora || '')}</td>
               <td>$${v.descuento.toLocaleString('es-MX', {minimumFractionDigits:2})}</td>
               <td>${v.porcentaje ? v.porcentaje.toFixed(1) + '%' : '—'}</td>
               <td>$${v.monto.toLocaleString('es-MX', {minimumFractionDigits:2})}</td>
             </tr>
-          `).join('') : `<tr><td colspan="7" class="empty-col">— sin descuentos en esta sucursal —</td></tr>`}
+          `).join('') : `<tr><td colspan="8" class="empty-col">— sin descuentos en esta sucursal —</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -6080,6 +6088,31 @@ function renderTopDescuentos() {
       <button class="secondary" style="padding:5px 14px;" ${DESCUENTOS_PAGINA >= totalPaginas - 1 ? 'disabled' : ''} onclick="cambiarPaginaDescuentos(1)">Siguientes 10 →</button>
     </div>
   `;
+}
+
+// 📊 Excel de descuentos: por sucursal, por vendedor y todas las líneas con descuento del periodo.
+function exportarDescuentosExcel() {
+  if (typeof XLSX === 'undefined') { alert('No se pudo cargar el generador de Excel — revisa tu conexión e intenta de nuevo.'); return; }
+  const d = DESCUENTOS_DATOS_ACTUALES;
+  if (!d || !d.por_sucursal || !d.por_sucursal.length) { alert('No hay descuentos que exportar en este periodo.'); return; }
+  const periodo = String(d.fecha || '');
+  const libro = XLSX.utils.book_new();
+  const r2 = n => Math.round((n || 0) * 100) / 100;
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(d.por_sucursal.map(s => ({
+    'Sucursal': s.sucursal, 'Monto vendido': r2(s.venta_total), 'Descuento total': r2(s.descuento_total),
+    '% del vendido': s.venta_total ? r2(s.descuento_total / (s.venta_total + s.descuento_total) * 100) : 0,
+  })).concat([{ 'Sucursal': 'TOTAL', 'Monto vendido': r2(d.por_sucursal.reduce((a, x) => a + x.venta_total, 0)), 'Descuento total': r2(d.total_general) }])), 'Por sucursal');
+  const vend = [];
+  d.por_sucursal.forEach(s => (s.por_vendedor || []).forEach(v => vend.push({ 'Sucursal': s.sucursal, 'Vendedor': v.vendedor, 'Tickets': v.tickets, 'Líneas': v.lineas, 'Descuento': r2(v.descuento) })));
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(vend.length ? vend : [{ 'Sucursal': '', 'Vendedor': '', 'Tickets': 0, 'Líneas': 0, 'Descuento': 0 }]), 'Por vendedor');
+  const det = (d.detalle || []).map(x => ({
+    'Sucursal': x.sucursal, 'Fecha': x.fecha || '', 'Hora': x.hora || '', 'Folio': x.folio || '', 'Cliente': x.cliente,
+    'Vendedor': x.vendedor, 'Capturó': x.capturo || '', 'Clave': x.clave || '', 'Artículo': x.articulo || '', 'Unidades': x.unidades,
+    'Precio unitario': r2(x.precio_unitario), '% desc. línea': r2(x.pctje_linea), '% desc. ticket': r2(x.porcentaje),
+    'Descuento': r2(x.descuento), 'Importe neto': r2(x.monto),
+  }));
+  XLSX.utils.book_append_sheet(libro, XLSX.utils.json_to_sheet(det.length ? det : [{ 'Sucursal': 'Sin descuentos' }]), 'Detalle');
+  XLSX.writeFile(libro, `Descuentos_PV_${periodo || new Date().toISOString().slice(0, 10)}.xlsx`);
 }
 
 function cambiarPaginaDescuentos(delta) {
