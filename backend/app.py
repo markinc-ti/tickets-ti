@@ -20757,6 +20757,26 @@ def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: di
 # Traspaso → factura: ahora es módulo aparte (traspaso_factura.py, página /traspaso-factura).
 
 
+class CerrarTraspasoIn(BaseModel):
+    folio: str = Field(min_length=2, max_length=30)
+    nota: Optional[str] = Field(default=None, max_length=150)
+    probar: bool = True
+
+
+@app.post("/api/microsip/traspasos/cerrar-sin-mover")
+def api_cerrar_traspaso_sin_mover(datos: CerrarTraspasoIn, usuario: dict = Depends(requiere_admin_completo)):
+    """Traspaso E cuya mercancía ya se recibió con otra recepción: lo deja en R sin mover inventario. probar=True: ROLLBACK."""
+    import microsip_cerrar_traspaso as mct
+    _requiere_microsip_disponible()
+    cfg = _oc_pedido_cfg(usuario["empresa_id"], "real")
+    try:
+        return mct.cerrar(cfg, datos.folio, nota=datos.nota, probar=datos.probar, usuario="TICKETS-TI")
+    except microsip_escritura.ErrorMicrosip as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo: {e}")
+
+
 @app.get("/api/microsip/tablas")
 def api_listar_tablas_microsip(usuario: dict = Depends(requiere_admin_completo)):
     _requiere_microsip_disponible()
