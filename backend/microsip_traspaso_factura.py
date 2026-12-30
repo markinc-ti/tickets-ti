@@ -635,6 +635,19 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
             raise ErrorMicrosip("Verificación", f"la salida de inventario quedó con {n_in} series/lotes y la factura con {total_ve}; no se guardó nada")
         despues = _existencia_discretos(cur, discretos, f["almacen_id"])
         esperado = sum(x[2] for x in filas)
+        if abs(antes - despues) <= 1e-9:
+            # En un documento ya aplicado los triggers no mueven EXIS_DISCRETOS al agregar desglose: se mueve aquí,
+            # igual que lo dejaría Microsip (las series salen del almacén y el «SIN SERIE» regresa).
+            try:
+                for d, disc, u in filas:
+                    _ejecutar("UPDATE EXIS_DISCRETOS SET EXISTENCIA = EXISTENCIA - ? WHERE ART_DISCRETO_ID = ? AND ALMACEN_ID = ?",
+                              (u, disc, f["almacen_id"]))
+                for des_id, resto, det_id, disc, quitar in comodines:
+                    _ejecutar("UPDATE EXIS_DISCRETOS SET EXISTENCIA = EXISTENCIA + ? WHERE ART_DISCRETO_ID = ? AND ALMACEN_ID = ?",
+                              (quitar, disc, f["almacen_id"]))
+            except fdb.DatabaseError as e:
+                raise ErrorMicrosip("Factura (existencia de series)", esc._error_fb(e))
+            despues = _existencia_discretos(cur, discretos, f["almacen_id"])
         if abs((antes - despues) - esperado) > 1e-6:
             raise ErrorMicrosip("Verificación", f"las series bajaron {antes - despues:g} y debían bajar {esperado:g}; no se guardó nada")
         if not ligas.get("CC"):
