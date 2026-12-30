@@ -124,10 +124,67 @@ def _exis(cur, articulos, almacen_id):
     return por_art, por_lote
 
 
-def ajuste_cierre(config, folio, paso, *, probar=True, usuario=None):
-    """paso='entrada': ajuste de entrada al tránsito (el traspaso debe seguir E).
-       paso='salida': ajuste de salida en el destino (el traspaso ya debe estar R)."""
+def _hacer_ajuste(cur, esq, t, paso):
+    """Inserta y aplica el ajuste (sin commit) y verifica la existencia. Regresa el folio y el costo."""
     import microsip_paquete_piezas as mpp
+    marca = f"Cierre de {t['folio']}"
+    conc, nat = (CONCEPTO_ENTRADA, "E") if paso == "entrada" else (CONCEPTO_SALIDA, "S")
+    almacen = t["transito"] if paso == "entrada" else t["destino"]
+    ya = mtf._todos(cur, """SELECT FOLIO FROM DOCTOS_IN WHERE CONCEPTO_IN_ID = ? AND ALMACEN_ID = ? AND CANCELADO = 'N' AND DESCRIPCION CONTAINING ?""",
+                    (conc, almacen, marca))
+    if ya:
+        raise ErrorMicrosip("Ajuste", f"ya existe el ajuste de {paso} para {t['folio']}: {', '.join(mtf._t(x[0]) for x in ya)}")
+    antes = _exis(cur, t["articulos"], almacen)
+    if paso == "salida":
+        faltan = [a["clave"] for a in t["articulos"] if antes[0][a["articulo_id"]] + 1e-9 < a["unidades"] or
+                  any(antes[1][d] + 1e-9 < u for d, u in a["lotes"].items())]
+        if faltan:
+            raise ErrorMicrosip("Existencia", "en el destino no alcanza para sacar: " + ", ".join(faltan))
+    pl, pld = mpp._plantilla(esq, conc, almacen)
+    folio_doc = mpp._folio(esq, conc, pl, False)
+    texto = f"{marca}: {'regresa a tránsito lo que ya entró con otra recepción' if paso == 'entrada' else 'quita lo duplicado al recibirlo'} (tickets-ti)"
+    primero = t["articulos"][0]
+    try:
+        doc, _ = mpp._documento(esq, conc, nat, almacen, folio_doc, texto[:200], pl, pld,
+                                {"ARTICULO_ID": primero["articulo_id"], "CLAVE_ARTICULO": primero["clave"], "UNIDADES": primero["unidades"],
+                                 "COSTO_UNITARIO": round(primero["costo"], 6), "COSTO_TOTAL": round(primero["costo"] * primero["unidades"], 2)},
+                                list(primero["lotes"].items()))
+        hoy = esc._ahora().date()
+        for a in t["articulos"][1:]:
+            det = esc._insertar(esq, "DOCTOS_IN_DET", {
+                "DOCTO_IN_ID": doc, "ALMACEN_ID": almacen, "CONCEPTO_IN_ID": conc, "TIPO_MOVTO": nat, "FECHA": hoy, "APLICADO": "N",
+                "CANCELADO": "N", "ARTICULO_ID": a["articulo_id"], "CLAVE_ARTICULO": a["clave"], "UNIDADES": a["unidades"],
+                "COSTO_UNITARIO": round(a["costo"], 6), "COSTO_TOTAL": round(a["costo"] * a["unidades"], 2)},
+                plantilla=pld, copiar=("METODO_COSTEO", "COSTEO_PEND", "PEDIMENTO_PEND", "ROL"), id_col="DOCTO_IN_DET_ID", generador="ID_DOCTOS")
+            for disc, u in a["lotes"].items():
+                esc._insertar(esq, "DESGLOSE_EN_DISCRETOS", {"DOCTO_IN_DET_ID": det, "ART_DISCRETO_ID": disc, "UNIDADES": u},
+                              id_col="DESGLOSE_DISCRETO_ID", generador="ID_DOCTOS")
+        mpp._aplicar(esq, doc)
+    except fdb.DatabaseError as e:
+        raise ErrorMicrosip(f"Ajuste de {paso}", esc._error_fb(e))
+    despues = _exis(cur, t["articulos"], almacen)
+    signo = 1 if paso == "entrada" else -1
+    mal = []
+    for a in t["articulos"]:
+        if abs((despues[0][a["articulo_id"]] - antes[0][a["articulo_id"]]) - signo * a["unidades"]) > 1e-6:
+            mal.append(a["clave"])
+        for d, u in a["lotes"].items():
+            if abs((despues[1][d] - antes[1][d]) - signo * u) > 1e-6:
+                mal.append(a["clave"] + " (lote)")
+    if mal:
+        raise ErrorMicrosip("Verificación", f"después del ajuste de {paso} la existencia no quedó como debía en: " + ", ".join(sorted(set(mal))) + "; no se guardó nada")
+    return {"folio": folio_doc, "almacen_id": almacen, "costo_total": round(sum(round(a["costo"] * a["unidades"], 2) for a in t["articulos"]), 2)}
+
+
+def _terminar(con, probar):
+    if probar:
+        con.rollback()
+    else:
+        con.commit()
+
+
+def ajuste_cierre(config, folio, paso, *, probar=True, usuario=None):
+    """Un solo paso: 'entrada' (traspaso E) o 'salida' (traspaso R)."""
     if paso not in ("entrada", "salida"):
         raise ErrorMicrosip("Ajuste", "paso inválido")
     con = esc._conectar(config)
@@ -135,62 +192,12 @@ def ajuste_cierre(config, folio, paso, *, probar=True, usuario=None):
         cur = con.cursor()
         esq = esc._Esquema(cur, usuario)
         t = _contenido(cur, folio)
-        marca = f"Cierre de {t['folio']}"
         if paso == "entrada" and t["estatus"] != "E":
-            raise ErrorMicrosip("Traspaso", f"{t['folio']} ya no está enviado (estatus {t['estatus']}); la entrada a tránsito solo se hace antes de recibirlo")
+            raise ErrorMicrosip("Traspaso", f"{t['folio']} ya no está enviado (estatus {t['estatus']})")
         if paso == "salida" and t["estatus"] != "R":
-            raise ErrorMicrosip("Traspaso", f"{t['folio']} todavía no está recibido (estatus {t['estatus']}); primero recíbanlo en Microsip")
-        conc, nat = (CONCEPTO_ENTRADA, "E") if paso == "entrada" else (CONCEPTO_SALIDA, "S")
-        almacen = t["transito"] if paso == "entrada" else t["destino"]
-        ya = mtf._todos(cur, """SELECT FOLIO FROM DOCTOS_IN WHERE CONCEPTO_IN_ID = ? AND ALMACEN_ID = ? AND CANCELADO = 'N' AND DESCRIPCION CONTAINING ?""",
-                        (conc, almacen, marca))
-        if ya:
-            raise ErrorMicrosip("Ajuste", f"ya existe el ajuste de {paso} para {t['folio']}: {', '.join(mtf._t(x[0]) for x in ya)}")
-        if paso == "salida":
-            ex, exl = _exis(cur, t["articulos"], almacen)
-            faltan = [a["clave"] for a in t["articulos"] if ex[a["articulo_id"]] + 1e-9 < a["unidades"] or
-                      any(exl[d] + 1e-9 < u for d, u in a["lotes"].items())]
-            if faltan:
-                raise ErrorMicrosip("Existencia", "en el destino no alcanza para sacar: " + ", ".join(faltan))
-        antes = _exis(cur, t["articulos"], almacen)
-        pl, pld = mpp._plantilla(esq, conc, almacen)
-        folio_doc = mpp._folio(esq, conc, pl, False)
-        texto = f"{marca}: {'regresa a tránsito lo que ya entró con otra recepción' if paso == 'entrada' else 'quita lo duplicado al recibirlo'} (tickets-ti)"
-        primero = t["articulos"][0]
-        try:
-            doc, _ = mpp._documento(esq, conc, nat, almacen, folio_doc, texto[:200], pl, pld,
-                                    {"ARTICULO_ID": primero["articulo_id"], "CLAVE_ARTICULO": primero["clave"], "UNIDADES": primero["unidades"],
-                                     "COSTO_UNITARIO": round(primero["costo"], 6), "COSTO_TOTAL": round(primero["costo"] * primero["unidades"], 2)},
-                                    list(primero["lotes"].items()))
-            hoy = esc._ahora().date()
-            for a in t["articulos"][1:]:
-                det = esc._insertar(esq, "DOCTOS_IN_DET", {
-                    "DOCTO_IN_ID": doc, "ALMACEN_ID": almacen, "CONCEPTO_IN_ID": conc, "TIPO_MOVTO": nat, "FECHA": hoy, "APLICADO": "N",
-                    "CANCELADO": "N", "ARTICULO_ID": a["articulo_id"], "CLAVE_ARTICULO": a["clave"], "UNIDADES": a["unidades"],
-                    "COSTO_UNITARIO": round(a["costo"], 6), "COSTO_TOTAL": round(a["costo"] * a["unidades"], 2)},
-                    plantilla=pld, copiar=("METODO_COSTEO", "COSTEO_PEND", "PEDIMENTO_PEND", "ROL"), id_col="DOCTO_IN_DET_ID", generador="ID_DOCTOS")
-                for disc, u in a["lotes"].items():
-                    esc._insertar(esq, "DESGLOSE_EN_DISCRETOS", {"DOCTO_IN_DET_ID": det, "ART_DISCRETO_ID": disc, "UNIDADES": u},
-                                  id_col="DESGLOSE_DISCRETO_ID", generador="ID_DOCTOS")
-            mpp._aplicar(esq, doc)
-        except fdb.DatabaseError as e:
-            raise ErrorMicrosip(f"Ajuste de {paso}", esc._error_fb(e))
-        despues = _exis(cur, t["articulos"], almacen)
-        signo = 1 if paso == "entrada" else -1
-        mal = []
-        for a in t["articulos"]:
-            if abs((despues[0][a["articulo_id"]] - antes[0][a["articulo_id"]]) - signo * a["unidades"]) > 1e-6:
-                mal.append(a["clave"])
-            for d, u in a["lotes"].items():
-                if abs((despues[1][d] - antes[1][d]) - signo * u) > 1e-6:
-                    mal.append(a["clave"] + " (lote)")
-        if mal:
-            raise ErrorMicrosip("Verificación", "la existencia no quedó como debía en: " + ", ".join(sorted(set(mal))) + "; no se guardó nada")
-        costo_total = sum(round(a["costo"] * a["unidades"], 2) for a in t["articulos"])
-        if probar:
-            con.rollback()
-        else:
-            con.commit()
+            raise ErrorMicrosip("Traspaso", f"{t['folio']} todavía no está recibido (estatus {t['estatus']})")
+        r = _hacer_ajuste(cur, esq, t, paso)
+        _terminar(con, probar)
     except fdb.DatabaseError as e:
         con.rollback()
         raise ErrorMicrosip("Microsip", esc._error_fb(e))
@@ -199,7 +206,54 @@ def ajuste_cierre(config, folio, paso, *, probar=True, usuario=None):
         raise
     finally:
         con.close()
-    return {"probado": probar, "paso": paso, "traspaso": t["folio"], "folio": folio_doc, "almacen_id": almacen,
-            "articulos": len(t["articulos"]), "unidades": sum(a["unidades"] for a in t["articulos"]),
-            "lotes": sum(len(a["lotes"]) for a in t["articulos"]), "costo_total": round(costo_total, 2),
-            "detalle": [{"clave": a["clave"], "unidades": a["unidades"], "lotes": len(a["lotes"]), "costo": a["costo"]} for a in t["articulos"]]}
+    return {"probado": probar, "paso": paso, "traspaso": t["folio"], **r}
+
+
+def cerrar_completo(config, folio, *, probar=True, usuario=None):
+    """Todo en UNA transacción: entrada de ajuste al tránsito → recepción del traspaso (Microsip la arma al pasar a R)
+    → salida de ajuste en el destino. Verifica que origen, tránsito y destino terminen con la misma existencia que al inicio."""
+    con = esc._conectar(config)
+    try:
+        cur = con.cursor()
+        esq = esc._Esquema(cur, usuario)
+        t = _contenido(cur, folio)
+        if t["estatus"] != "E":
+            raise ErrorMicrosip("Traspaso", f"{t['folio']} no está enviado (estatus {t['estatus']})")
+        origen = mtf._uno(cur, "SELECT ALMACEN_ORIGEN_ID FROM TRASPASOS_IN WHERE TRASPASO_IN_ID = ?", (t["traspaso_in_id"],))[0]
+        fotos = {al: _exis(cur, t["articulos"], al) for al in (origen, t["transito"], t["destino"])}
+        entrada = _hacer_ajuste(cur, esq, t, "entrada")
+        try:
+            esc._actualizar(esq, "TRASPASOS_IN", "TRASPASO_IN_ID", t["traspaso_in_id"], {
+                "ESTATUS": "R", "USUARIO_ULT_MODIF": esq.usuario, "FECHA_HORA_ULT_MODIF": esc._ahora()})
+        except fdb.DatabaseError as e:
+            raise ErrorMicrosip("Recepción", esc._error_fb(e))
+        est, rec = mtf._uno(cur, "SELECT ESTATUS, DOCTO_IN_ID_RECEP FROM TRASPASOS_IN WHERE TRASPASO_IN_ID = ?", (t["traspaso_in_id"],))
+        if mtf._t(est) != "R":
+            raise ErrorMicrosip("Verificación", f"el traspaso quedó en {mtf._t(est)}; no se guardó nada")
+        rec_folio = mtf._uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (rec,)) if rec else None
+        # la recepción debió llevar todo de tránsito al destino
+        medio = _exis(cur, t["articulos"], t["destino"])
+        mal = [a["clave"] for a in t["articulos"]
+               if abs((medio[0][a["articulo_id"]] - fotos[t["destino"]][0][a["articulo_id"]]) - a["unidades"]) > 1e-6]
+        if mal:
+            raise ErrorMicrosip("Verificación", "la recepción no metió completo a 13 Sur: " + ", ".join(mal) + "; no se guardó nada")
+        salida = _hacer_ajuste(cur, esq, t, "salida")
+        # al final, todo igual que al inicio
+        for al, (ex0, lot0) in fotos.items():
+            ex1, lot1 = _exis(cur, t["articulos"], al)
+            dif = [a["clave"] for a in t["articulos"] if abs(ex1[a["articulo_id"]] - ex0[a["articulo_id"]]) > 1e-6 or
+                   any(abs(lot1[d] - lot0[d]) > 1e-6 for d in a["lotes"])]
+            if dif:
+                raise ErrorMicrosip("Verificación", f"el almacén {al} no quedó igual que al inicio: " + ", ".join(dif) + "; no se guardó nada")
+        _terminar(con, probar)
+    except fdb.DatabaseError as e:
+        con.rollback()
+        raise ErrorMicrosip("Microsip", esc._error_fb(e))
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return {"probado": probar, "traspaso": t["folio"], "entrada": entrada, "recepcion": mtf._t(rec_folio[0]) if rec_folio else None,
+            "salida": salida, "articulos": len(t["articulos"]), "unidades": sum(a["unidades"] for a in t["articulos"]),
+            "lotes": sum(len(a["lotes"]) for a in t["articulos"]), "existencia_final_igual": True}
