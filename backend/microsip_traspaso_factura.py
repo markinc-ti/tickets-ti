@@ -25,6 +25,7 @@ import microsip_escritura as esc
 
 ErrorMicrosip = esc.ErrorMicrosip
 _LOTE = 400  # ids por consulta IN (...)
+_BLOQUE = 20  # inserts por EXECUTE BLOCK (Firebird admite máx. 256 contextos contando los triggers)
 
 
 def _t(v):
@@ -288,10 +289,10 @@ def _ids(esq, n):
 def _insertar_desglose(esq, filas):
     """filas: [(docto_ve_det_id, art_discreto_id, unidades)] en bloques EXECUTE BLOCK (rápido aunque sean miles)."""
     ids = _ids(esq, len(filas))
-    for i in range(0, len(filas), 300):
+    for i in range(0, len(filas), _BLOQUE):
         partes = [f"INSERT INTO DESGLOSE_EN_DISCRETOS_VE (DESGLOSE_DISCRETO_VE_ID, DOCTO_VE_DET_ID, ART_DISCRETO_ID, UNIDADES) "
                   f"VALUES ({int(ids[i + j])}, {int(det)}, {int(disc)}, {float(u)!r});"
-                  for j, (det, disc, u) in enumerate(filas[i:i + 300])]
+                  for j, (det, disc, u) in enumerate(filas[i:i + _BLOQUE])]
         c = esq.cur.connection.cursor()
         try:
             c.execute("EXECUTE BLOCK AS BEGIN " + " ".join(partes) + " END")
@@ -619,10 +620,10 @@ def completar_factura(config, *, folio_factura, folios_traspaso, probar=True, us
             _insertar_desglose(esq, filas)
             filas_in = [(in_det_de_art[art_de_det[d]], disc, u) for d, disc, u in filas]
             ids = _ids(esq, len(filas_in))
-            for k in range(0, len(filas_in), 300):
+            for k in range(0, len(filas_in), _BLOQUE):
                 partes = [f"INSERT INTO DESGLOSE_EN_DISCRETOS (DESGLOSE_DISCRETO_ID, DOCTO_IN_DET_ID, ART_DISCRETO_ID, UNIDADES) "
                           f"VALUES ({int(ids[k + m])}, {int(det)}, {int(disc)}, {float(u)!r});"
-                          for m, (det, disc, u) in enumerate(filas_in[k:k + 300])]
+                          for m, (det, disc, u) in enumerate(filas_in[k:k + _BLOQUE])]
                 _ejecutar("EXECUTE BLOCK AS BEGIN " + " ".join(partes) + " END", ())
         except fdb.DatabaseError as e:
             raise ErrorMicrosip("Factura (series)", esc._error_fb(e))
