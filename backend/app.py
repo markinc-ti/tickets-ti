@@ -20762,6 +20762,7 @@ class DuplicarInvFisIn(BaseModel):
     probar: bool = True
     ceros: bool = False
     aplicar: bool = False
+    solo_completos: bool = False
 
 
 @app.post("/api/microsip/invfis/duplicar")
@@ -20771,7 +20772,7 @@ def api_duplicar_invfis(datos: DuplicarInvFisIn, usuario: dict = Depends(requier
     _requiere_microsip_disponible()
     cfg = _oc_pedido_cfg(usuario["empresa_id"], "real")
     try:
-        return mid.duplicar(cfg, datos.folio, probar=datos.probar, usuario="TICKETS-TI", ceros=datos.ceros, aplicar=datos.aplicar)
+        return mid.duplicar(cfg, datos.folio, probar=datos.probar, usuario="TICKETS-TI", ceros=datos.ceros, aplicar=datos.aplicar, solo_completos=datos.solo_completos)
     except microsip_escritura.ErrorMicrosip as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

@@ -47,7 +47,7 @@ def _siguiente_folio(esq, cur, folio_base, sucursal_id):
     return folio, bool(contador)
 
 
-def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, ceros=False, aplicar=False):
+def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, ceros=False, aplicar=False, solo_completos=False):
     avisos = []
     con = esc._conectar(config)
     try:
@@ -76,6 +76,30 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
             dets = mtf._todos(cur, "SELECT DOCTO_INVFIS_DET_ID, CLAVE_ARTICULO, ARTICULO_ID, UNIDADES FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?",
                               (orig["DOCTO_INVFIS_ID"],))
             mapa = {}
+            excluidos = []
+            if solo_completos:
+                info = {}
+                arts_todos = {d[2] for d in dets} | {a for (a,) in mtf._todos(cur, """SELECT ARTICULO_ID FROM SALDOS_IN WHERE ALMACEN_ID = ?
+                                                                             GROUP BY ARTICULO_ID HAVING SUM(ENTRADAS_UNIDADES - SALIDAS_UNIDADES) <> 0""",
+                                                                             (orig["ALMACEN_ID"],))}
+                for parte in mtf._partes(list(arts_todos)):
+                    for a, nom, seg, imp in mtf._todos(cur, f"SELECT ARTICULO_ID, NOMBRE, SEGUIMIENTO, ES_IMPORTADO FROM ARTICULOS WHERE ARTICULO_ID IN ({','.join('?' * len(parte))})", parte):
+                        motivo = ", ".join(x for x, ok in (("lleva lote", mtf._t(seg) == "L"), ("lleva serie", mtf._t(seg) == "S"),
+                                                            ("importado (pedimento)", mtf._t(imp) == "S")) if ok)
+                        info[a] = (mtf._t(nom), motivo)
+                conteo_orig = collections.defaultdict(float)
+                for d in dets:
+                    conteo_orig[d[2]] += mtf._f(d[3])
+                for a in sorted(arts_todos, key=lambda x: info.get(x, ("", ""))[0]):
+                    if info.get(a, ("", ""))[1]:
+                        clave_a = next((mtf._t(d[1]) for d in dets if d[2] == a), None) or mtf._t((mtf._uno(cur, "SELECT FIRST 1 CLAVE_ARTICULO FROM CLAVES_ARTICULOS WHERE ARTICULO_ID = ?", (a,)) or [""])[0])
+                        excluidos.append({"articulo_id": a, "clave": clave_a, "nombre": info[a][0], "motivo": info[a][1],
+                                          "conteo": conteo_orig.get(a) if a in conteo_orig else None,
+                                          "existencia": mtf._exis_art(cur, a, orig["ALMACEN_ID"])[0]})
+                fuera = {x["articulo_id"] for x in excluidos}
+                dets = [d for d in dets if d[2] not in fuera]
+            else:
+                fuera = set()
             for det_id, clave, art, u in dets:
                 mapa[det_id] = esc._insertar(esq, "DOCTOS_INVFIS_DET", {"DOCTO_INVFIS_ID": nuevo_id, "CLAVE_ARTICULO": clave, "ARTICULO_ID": art,
                                                                         "UNIDADES": u}, id_col="DOCTO_INVFIS_DET_ID", generador="ID_DOCTOS")
@@ -107,7 +131,7 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
                                                      FROM SALDOS_IN s LEFT JOIN CLAVES_ARTICULOS c ON c.ARTICULO_ID = s.ARTICULO_ID
                                                      WHERE s.ALMACEN_ID = ? GROUP BY s.ARTICULO_ID
                                                      HAVING SUM(s.ENTRADAS_UNIDADES - s.SALIDAS_UNIDADES) <> 0""", (orig["ALMACEN_ID"],)):
-                if art in contados:
+                if art in contados or art in fuera:
                     continue
                 try:
                     esc._insertar(esq, "DOCTOS_INVFIS_DET", {"DOCTO_INVFIS_ID": nuevo_id, "CLAVE_ARTICULO": mtf._t(clave), "ARTICULO_ID": art,
@@ -118,7 +142,7 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
         # importados sin pedimento: Microsip no deja aplicar sin él. Se reparte lo contado entre los pedimentos que tiene el
         # artículo en el almacén (capas con existencia) y lo que sobre va al pedimento más reciente del artículo.
         sin_pedimento, con_pedimento = [], 0
-        if esq.existe("DESGLOSE_EN_PEDIMENTOS_INVFIS"):
+        if esq.existe("DESGLOSE_EN_PEDIMENTOS_INVFIS") and not solo_completos:
             for det_id, art, u, clave in mtf._todos(cur, """SELECT d.DOCTO_INVFIS_DET_ID, d.ARTICULO_ID, d.UNIDADES, d.CLAVE_ARTICULO
                                                            FROM DOCTOS_INVFIS_DET d JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
                                                            WHERE d.DOCTO_INVFIS_ID = ? AND a.ES_IMPORTADO = 'S'
@@ -209,4 +233,4 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
     return {"probado": probar, "original": mtf._t(orig["FOLIO"]), "original_fecha": mtf._iso(orig.get("FECHA")),
             "original_cancelado": mtf._t(orig.get("CANCELADO")) == "S", "folio": nuevo_folio, "fecha": esc._ahora().date().isoformat(),
             "almacen": alm, "renglones": len(dets), "unidades": round(u1, 4), "lotes_series": n_disc, "pedimentos": n_ped,
-            "aplicado": aplicado, "renglones_en_cero": agregados_cero, "avisos": avisos}
+            "aplicado": aplicado, "renglones_en_cero": agregados_cero, "excluidos": excluidos, "avisos": avisos}
