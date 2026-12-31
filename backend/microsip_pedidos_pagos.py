@@ -743,6 +743,26 @@ def _ordenes_compra(cur, claves, desde, folios_extra=()):
     return out, por_folio
 
 
+def _claves_de_pedidos(cur, claves):
+    """De las claves que mencionan los pagos (MII170, P1258…), cuáles son pedidos que existen en Microsip."""
+    folios = {}
+    for k in claves:
+        m = _TOKEN.fullmatch(k)
+        if not m:
+            continue
+        serie, num = m.group(1), m.group(2)
+        if len(serie) + len(num) <= 9:          # FOLIO es CHAR(9): un parámetro más largo truena la consulta
+            folios[serie + num.zfill(9 - len(serie))] = k
+    out = set()
+    lista = list(folios)
+    for i in range(0, len(lista), 400):
+        lote = lista[i:i + 400]
+        cur.execute(f"SELECT FOLIO FROM DOCTOS_VE WHERE TIPO_DOCTO = 'P' AND COALESCE(ESTATUS, '') <> 'C' AND FOLIO IN ({','.join('?' * len(lote))})",
+                    tuple(lote))
+        out.update(clave_folio(f) for (f,) in cur.fetchall())
+    return out
+
+
 def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fecha_fin: str | None, dias_antes: int = DIAS_ANTES,
             solo_pendientes: bool = True, pospuestas: dict | None = None) -> dict:
     con = microsip._conectar(config)
@@ -793,6 +813,11 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
         except Exception as e:
             tipos_ped, errores["unidades/muebles"] = {}, str(e)[-200:]
         try:
+            mios = {p["clave"] for p in pedidos}
+            otros_pedidos = _claves_de_pedidos(cur, {k for pg in pagos for k in (pg.get("claves") or ()) if k not in mios})
+        except Exception as e:
+            otros_pedidos, errores["pedidos de otros pagos"] = set(), str(e)[-200:]
+        try:
             ocs, ocs_folio = _ordenes_compra(cur, {p["clave"] for p in pedidos if p["clave"]}, desde - timedelta(days=30),
                                              [(p.get("_entrega") or {}).get("folio_oc") for p in pedidos])
         except Exception as e:
@@ -810,30 +835,48 @@ def reporte(config: dict, sucursal_id: int | None, fecha_inicio: str | None, fec
     por_clave = {}
     for p in pedidos:
         por_clave.setdefault(p["clave"], []).append(p)
+    # 1) Primero los pagos que dicen a qué pedido son (notas / descripción), sin importar la fecha: si no, un pago anterior
+    #    de otro pedido (de otra sucursal, fuera del reporte) llenaba el pedido y el pago marcado quedaba como saldo a favor.
+    # 2) Luego lo que quede, por fecha, al pedido más antiguo sin pagar del cliente; pero un pago que menciona otro pedido
+    #    que existe en Microsip (aunque no salga en este reporte) no se reparte a otros pedidos.
+    restos = {}
+    def _aplicar(pago, p, resto):
+        falta = round(p["total"] - p["pagado"], 2)
+        if falta <= 0.004:
+            return resto
+        aplica = min(resto, falta)
+        p["pagado"] = round(p["pagado"] + aplica, 2)
+        p["pagos"].append(pago["folio"])
+        detalle.append({"pedido": p["folio"], "cliente": p["cliente"], "ticket": pago["folio"], "fecha": pago["fecha"],
+                        "origen": pago["origen"], "forma": ", ".join(pago["formas"]) or "—", "importe": pago["importe"],
+                        "aplicado": round(aplica, 2)})
+        return round(resto - aplica, 2)
     for pago in pagos:
         resto = pago["importe"]
-        lista = por_cliente.get(pago["cliente_id"], [])
-        # el pago dice a qué pedido es (notas / descripción): va primero ahí, aunque esté a nombre de otro cliente
         marcados = [p for k in sorted(pago.get("claves", ())) for p in por_clave.get(k, [])
                     if p["cliente_id"] == pago["cliente_id"] or pago["origen"] == "Punto de venta"]
-        orden = marcados + [p for p in lista if p not in marcados]
-        for p in orden:
+        for p in marcados:
             if resto <= 0.004:
                 break
-            if p not in marcados and p["fecha"] and pago["fecha"] and pago["fecha"] < p["fecha"] - timedelta(days=dias_antes):
-                continue
-            falta = round(p["total"] - p["pagado"], 2)
-            if falta <= 0.004:
-                continue
-            aplica = min(resto, falta)
-            p["pagado"] = round(p["pagado"] + aplica, 2)
-            p["pagos"].append(pago["folio"])
-            resto = round(resto - aplica, 2)
-            detalle.append({"pedido": p["folio"], "cliente": p["cliente"], "ticket": pago["folio"], "fecha": pago["fecha"],
-                            "origen": pago["origen"], "forma": ", ".join(pago["formas"]) or "—", "importe": pago["importe"],
-                            "aplicado": round(aplica, 2)})
+            resto = _aplicar(pago, p, resto)
+        restos[pago["id"]] = (resto, marcados)
+    for pago in pagos:
+        resto, marcados = restos[pago["id"]]
+        if resto <= 0.004:
+            continue
+        de_otro = sorted((pago.get("claves") or set()) & otros_pedidos) if not marcados else []
+        if not de_otro:
+            for p in por_cliente.get(pago["cliente_id"], []):
+                if resto <= 0.004:
+                    break
+                if p in marcados:
+                    continue
+                if p["fecha"] and pago["fecha"] and pago["fecha"] < p["fecha"] - timedelta(days=dias_antes):
+                    continue
+                resto = _aplicar(pago, p, resto)
         if resto > 0.004:
-            detalle.append({"pedido": "Sin pedido (saldo a favor)", "cliente": nombres.get(pago["cliente_id"], ""), "ticket": pago["folio"],
+            detalle.append({"pedido": f"De otro pedido ({', '.join(de_otro)})" if de_otro else "Sin pedido (saldo a favor)",
+                            "cliente": nombres.get(pago["cliente_id"], ""), "ticket": pago["folio"],
                             "fecha": pago["fecha"], "origen": pago["origen"], "forma": ", ".join(pago["formas"]) or "—",
                             "importe": pago["importe"], "aplicado": round(resto, 2)})
 
