@@ -115,6 +115,47 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
                 except fdb.DatabaseError as e:
                     raise ErrorMicrosip("Inventario físico (renglones en 0)", esc._error_fb(e))
                 agregados_cero.append({"articulo_id": art, "clave": mtf._t(clave), "existencia": mtf._f(ex)})
+        # importados sin pedimento: Microsip no deja aplicar sin él. Se reparte lo contado entre los pedimentos que tiene el
+        # artículo en el almacén (capas con existencia) y lo que sobre va al pedimento más reciente del artículo.
+        sin_pedimento, con_pedimento = [], 0
+        if esq.existe("DESGLOSE_EN_PEDIMENTOS_INVFIS"):
+            for det_id, art, u, clave in mtf._todos(cur, """SELECT d.DOCTO_INVFIS_DET_ID, d.ARTICULO_ID, d.UNIDADES, d.CLAVE_ARTICULO
+                                                           FROM DOCTOS_INVFIS_DET d JOIN ARTICULOS a ON a.ARTICULO_ID = d.ARTICULO_ID
+                                                           WHERE d.DOCTO_INVFIS_ID = ? AND a.ES_IMPORTADO = 'S'
+                                                             AND NOT EXISTS (SELECT 1 FROM DESGLOSE_EN_PEDIMENTOS_INVFIS x
+                                                                             WHERE x.DOCTO_INVFIS_DET_ID = d.DOCTO_INVFIS_DET_ID)""", (nuevo_id,)):
+                u = mtf._f(u)
+                if u <= 0:
+                    continue
+                capas = mtf._todos(cur, """SELECT PEDIMENTO_ID, SUM(EXISTENCIA) FROM CAPAS_PEDIMENTOS WHERE ARTICULO_ID = ? AND ALMACEN_ID = ?
+                                            AND EXISTENCIA > 0 GROUP BY PEDIMENTO_ID ORDER BY 2 DESC""", (art, orig["ALMACEN_ID"]))
+                reparto, resto = [], u
+                for ped, ex in capas:
+                    q = min(resto, mtf._f(ex))
+                    if q > 0:
+                        reparto.append([ped, q]); resto = round(resto - q, 6)
+                if resto > 1e-9:
+                    ult = mtf._uno(cur, """SELECT FIRST 1 PEDIMENTO_ID FROM CAPAS_PEDIMENTOS WHERE ARTICULO_ID = ?
+                                           ORDER BY FECHA DESC, CAPA_PEDIMENTO_ID DESC""", (art,))
+                    if not ult:
+                        sin_pedimento.append(mtf._t(clave)); continue
+                    hit = next((r for r in reparto if r[0] == ult[0]), None)
+                    if hit:
+                        hit[1] += resto
+                    else:
+                        reparto.append([ult[0], resto])
+                for ped, q in reparto:
+                    try:
+                        esc._insertar(esq, "DESGLOSE_EN_PEDIMENTOS_INVFIS", {"DOCTO_INVFIS_DET_ID": det_id, "PEDIMENTO_ID": ped, "UNIDADES": q,
+                                                                              "ART_DISCRETO_ID": None}, id_col="DESGL_PEDIMENTO_INVFIS_ID", generador="ID_DOCTOS")
+                    except fdb.DatabaseError as e:
+                        raise ErrorMicrosip("Inventario físico (pedimentos)", esc._error_fb(e))
+                con_pedimento += 1
+        if sin_pedimento and aplicar:
+            raise ErrorMicrosip("Pedimentos", "estos artículos importados no tienen ningún pedimento en Microsip: " + ", ".join(sin_pedimento[:15]) +
+                                "; no se guardó nada")
+        if con_pedimento:
+            avisos.append(f"A {con_pedimento} artículos importados se les asignó pedimento (el que ya tenían en el almacén o el más reciente del artículo).")
         # verificación: mismos renglones, unidades y desglose; sin aplicar
         n_det2, u2 = mtf._uno(cur, "SELECT COUNT(*), COALESCE(SUM(UNIDADES), 0) FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
         u1 = sum(mtf._f(d[3]) for d in dets)
