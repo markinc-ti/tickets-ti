@@ -20760,6 +20760,8 @@ def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: di
 class DuplicarInvFisIn(BaseModel):
     folio: str = Field(min_length=2, max_length=30)
     probar: bool = True
+    ceros: bool = False
+    aplicar: bool = False
 
 
 @app.post("/api/microsip/invfis/duplicar")
@@ -20769,7 +20771,7 @@ def api_duplicar_invfis(datos: DuplicarInvFisIn, usuario: dict = Depends(requier
     _requiere_microsip_disponible()
     cfg = _oc_pedido_cfg(usuario["empresa_id"], "real")
     try:
-        return mid.duplicar(cfg, datos.folio, probar=datos.probar, usuario="TICKETS-TI")
+        return mid.duplicar(cfg, datos.folio, probar=datos.probar, usuario="TICKETS-TI", ceros=datos.ceros, aplicar=datos.aplicar)
     except microsip_escritura.ErrorMicrosip as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:

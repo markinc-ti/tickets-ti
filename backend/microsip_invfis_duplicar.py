@@ -5,6 +5,7 @@ conteo en un documento nuevo, fechado hoy, para que lo apliquen en Microsip. Mic
 aplicarlo contra la existencia de ese momento, así que aquí NO se aplica: solo se copian encabezado, renglones, lotes/series,
 pedimentos y datos particulares. probar=True hace todo y al final ROLLBACK.
 """
+import collections
 import re
 
 import fdb
@@ -46,7 +47,7 @@ def _siguiente_folio(esq, cur, folio_base, sucursal_id):
     return folio, bool(contador)
 
 
-def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None):
+def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, ceros=False, aplicar=False):
     avisos = []
     con = esc._conectar(config)
     try:
@@ -98,15 +99,60 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None):
                 esc._insertar(esq, "LIBRES_INVFIS", {**{k: v for k, v in dict(libres).items() if k != "DOCTO_INVFIS_ID"}, "DOCTO_INVFIS_ID": nuevo_id})
         except fdb.DatabaseError as e:
             raise ErrorMicrosip("Inventario físico (copia)", esc._error_fb(e))
+        # artículos con existencia en el almacén que no vienen en el conteo → renglón en 0
+        agregados_cero = []
+        if ceros:
+            contados = {d[2] for d in dets}
+            for art, clave, ex in mtf._todos(cur, """SELECT s.ARTICULO_ID, MAX(TRIM(c.CLAVE_ARTICULO)), SUM(s.ENTRADAS_UNIDADES - s.SALIDAS_UNIDADES)
+                                                     FROM SALDOS_IN s LEFT JOIN CLAVES_ARTICULOS c ON c.ARTICULO_ID = s.ARTICULO_ID
+                                                     WHERE s.ALMACEN_ID = ? GROUP BY s.ARTICULO_ID
+                                                     HAVING SUM(s.ENTRADAS_UNIDADES - s.SALIDAS_UNIDADES) <> 0""", (orig["ALMACEN_ID"],)):
+                if art in contados:
+                    continue
+                try:
+                    esc._insertar(esq, "DOCTOS_INVFIS_DET", {"DOCTO_INVFIS_ID": nuevo_id, "CLAVE_ARTICULO": mtf._t(clave), "ARTICULO_ID": art,
+                                                             "UNIDADES": 0}, id_col="DOCTO_INVFIS_DET_ID", generador="ID_DOCTOS")
+                except fdb.DatabaseError as e:
+                    raise ErrorMicrosip("Inventario físico (renglones en 0)", esc._error_fb(e))
+                agregados_cero.append({"articulo_id": art, "clave": mtf._t(clave), "existencia": mtf._f(ex)})
         # verificación: mismos renglones, unidades y desglose; sin aplicar
         n_det2, u2 = mtf._uno(cur, "SELECT COUNT(*), COALESCE(SUM(UNIDADES), 0) FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
         u1 = sum(mtf._f(d[3]) for d in dets)
         ap = mtf._uno(cur, "SELECT APLICADO, DOCTO_IN_ID_ENT, DOCTO_IN_ID_SAL FROM DOCTOS_INVFIS WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
-        if int(n_det2) != len(dets) or abs(mtf._f(u2) - u1) > 1e-6:
+        if int(n_det2) != len(dets) + len(agregados_cero) or abs(mtf._f(u2) - u1) > 1e-6:
             raise ErrorMicrosip("Verificación", "la copia no quedó con los mismos renglones; no se guardó nada")
         if mtf._t(ap[0]) == "S" or ap[1] or ap[2]:
             raise ErrorMicrosip("Verificación", "Microsip aplicó la copia al crearla; no se guardó nada")
         alm = mtf._nombre(cur, "ALMACENES", "ALMACEN_ID", orig["ALMACEN_ID"])
+        aplicado = None
+        if aplicar:
+            conteo = collections.defaultdict(float)
+            for _, art, u in mtf._todos(cur, "SELECT DOCTO_INVFIS_DET_ID, ARTICULO_ID, UNIDADES FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,)):
+                conteo[art] += mtf._f(u)
+            antes = {a: mtf._exis_art(cur, a, orig["ALMACEN_ID"])[0] for a in conteo}
+            try:
+                esc._actualizar(esq, "DOCTOS_INVFIS", "DOCTO_INVFIS_ID", nuevo_id, {"APLICADO": "S"})
+            except fdb.DatabaseError as e:
+                raise ErrorMicrosip("Inventario físico (aplicar)", esc._error_fb(e))
+            ent, sal = mtf._uno(cur, "SELECT DOCTO_IN_ID_ENT, DOCTO_IN_ID_SAL FROM DOCTOS_INVFIS WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
+            despues = {a: mtf._exis_art(cur, a, orig["ALMACEN_ID"])[0] for a in conteo}
+            mal = [a for a in conteo if abs(despues[a] - conteo[a]) > 1e-6]
+            folios = {}
+            for k, did in (("entrada", ent), ("salida", sal)):
+                if did:
+                    r = mtf._uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (did,))
+                    folios[k] = mtf._t(r[0]) if r else None
+            cambian = [a for a in conteo if abs(antes[a] - conteo[a]) > 1e-6]
+            if not ent and not sal and cambian:
+                raise ErrorMicrosip("Aplicar", "Microsip no generó las entradas/salidas al marcar el inventario como aplicado; no se guardó nada")
+            if mal:
+                claves = {d[2]: mtf._t(d[1]) for d in dets}
+                claves.update({x["articulo_id"]: x["clave"] for x in agregados_cero})
+                ej = ", ".join(f"{claves.get(a, a)} quedó {despues[a]:g} (conteo {conteo[a]:g})" for a in mal[:8])
+                raise ErrorMicrosip("Verificación", f"{len(mal)} artículos no quedaron como el conteo: {ej}; no se guardó nada")
+            aplicado = {"entrada": folios.get("entrada"), "salida": folios.get("salida"), "articulos_que_cambian": len(cambian),
+                        "sube": round(sum(max(0, conteo[a] - antes[a]) for a in conteo), 4),
+                        "baja": round(sum(max(0, antes[a] - conteo[a]) for a in conteo), 4)}
         if probar:
             con.rollback()
         else:
@@ -122,4 +168,4 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None):
     return {"probado": probar, "original": mtf._t(orig["FOLIO"]), "original_fecha": mtf._iso(orig.get("FECHA")),
             "original_cancelado": mtf._t(orig.get("CANCELADO")) == "S", "folio": nuevo_folio, "fecha": esc._ahora().date().isoformat(),
             "almacen": alm, "renglones": len(dets), "unidades": round(u1, 4), "lotes_series": n_disc, "pedimentos": n_ped,
-            "aplicado": False, "avisos": avisos}
+            "aplicado": aplicado, "renglones_en_cero": agregados_cero, "avisos": avisos}
