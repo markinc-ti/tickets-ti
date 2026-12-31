@@ -195,11 +195,59 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
             for _, art, u in mtf._todos(cur, "SELECT DOCTO_INVFIS_DET_ID, ARTICULO_ID, UNIDADES FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,)):
                 conteo[art] += mtf._f(u)
             antes = {a: mtf._exis_art(cur, a, orig["ALMACEN_ID"])[0] for a in conteo}
+            # Microsip (el programa, no la base) arma las entradas/salidas al aplicar; aquí se hacen igual: una entrada
+            # (Inventario físico, entrada) por lo que sobra y una salida (Inventario físico, salida) por lo que falta,
+            # ligadas al inventario, y luego se marca aplicado.
+            import microsip_paquete_piezas as mpp
+            dets_nuevo = mtf._todos(cur, "SELECT DOCTO_INVFIS_DET_ID, ARTICULO_ID, CLAVE_ARTICULO FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
+            det_de_art = {a: (d, mtf._t(c)) for d, a, c in dets_nuevo}
+            def _costo(a):
+                u, c = mtf._exis_art(cur, a, orig["ALMACEN_ID"])
+                if c > 0:
+                    return c
+                r = mtf._uno(cur, """SELECT FIRST 1 COSTO_UNITARIO FROM DOCTOS_IN_DET WHERE ARTICULO_ID = ? AND COSTO_UNITARIO > 0
+                                     AND COALESCE(CANCELADO, 'N') = 'N' ORDER BY FECHA DESC, DOCTO_IN_DET_ID DESC""", (a,))
+                return mtf._f(r[0]) if r else 0.0
+            ligas = {}
+            docs = {}
+            for nat, conc, campo_doc, campo_det in (("E", 26, "DOCTO_IN_ID_ENT", "DOCTO_IN_DET_ID_ENT"), ("S", 37, "DOCTO_IN_ID_SAL", "DOCTO_IN_DET_ID_SAL")):
+                movs = [(a, round(conteo[a] - antes[a], 6)) for a in conteo]
+                movs = [(a, d) for a, d in movs if (d > 1e-6 if nat == "E" else d < -1e-6)]
+                if not movs:
+                    continue
+                try:
+                    pl, pld = mpp._plantilla(esq, conc, orig["ALMACEN_ID"])
+                    pl = dict(pl, SUCURSAL_ID=orig.get("SUCURSAL_ID") or pl.get("SUCURSAL_ID"))
+                    fol = mpp._folio(esq, conc, pl, False)
+                    texto_doc = f"Inventario físico {nuevo_folio} (tickets-ti)"
+                    a0, d0 = movs[0]
+                    c0 = _costo(a0)
+                    doc, det0 = mpp._documento(esq, conc, nat, orig["ALMACEN_ID"], fol, texto_doc, pl, pld,
+                                               {"ARTICULO_ID": a0, "CLAVE_ARTICULO": det_de_art[a0][1], "UNIDADES": abs(d0),
+                                                "COSTO_UNITARIO": round(c0, 6), "COSTO_TOTAL": round(c0 * abs(d0), 2)}, [])
+                    ligas[(campo_det, a0)] = det0
+                    hoy = esc._ahora().date()
+                    for a, d in movs[1:]:
+                        c = _costo(a)
+                        ligas[(campo_det, a)] = esc._insertar(esq, "DOCTOS_IN_DET", {
+                            "DOCTO_IN_ID": doc, "ALMACEN_ID": orig["ALMACEN_ID"], "CONCEPTO_IN_ID": conc, "TIPO_MOVTO": nat, "FECHA": hoy,
+                            "APLICADO": "N", "CANCELADO": "N", "ARTICULO_ID": a, "CLAVE_ARTICULO": det_de_art[a][1], "UNIDADES": abs(d),
+                            "COSTO_UNITARIO": round(c, 6), "COSTO_TOTAL": round(c * abs(d), 2)},
+                            plantilla=pld, copiar=("METODO_COSTEO", "COSTEO_PEND", "PEDIMENTO_PEND", "ROL"), id_col="DOCTO_IN_DET_ID", generador="ID_DOCTOS")
+                    mpp._aplicar(esq, doc)
+                    docs[campo_doc] = (doc, fol, len(movs))
+                except fdb.DatabaseError as e:
+                    raise ErrorMicrosip(f"Inventario físico ({'entrada' if nat == 'E' else 'salida'})", esc._error_fb(e))
             try:
-                esc._actualizar(esq, "DOCTOS_INVFIS", "DOCTO_INVFIS_ID", nuevo_id, {"APLICADO": "S"})
+                for (campo_det, a), did in ligas.items():
+                    esc._actualizar(esq, "DOCTOS_INVFIS_DET", "DOCTO_INVFIS_DET_ID", det_de_art[a][0], {campo_det: did})
+                vals = {k: v[0] for k, v in docs.items()}
+                vals["APLICADO"] = "S"
+                esc._actualizar(esq, "DOCTOS_INVFIS", "DOCTO_INVFIS_ID", nuevo_id, vals)
             except fdb.DatabaseError as e:
                 raise ErrorMicrosip("Inventario físico (aplicar)", esc._error_fb(e))
-            ent, sal = mtf._uno(cur, "SELECT DOCTO_IN_ID_ENT, DOCTO_IN_ID_SAL FROM DOCTOS_INVFIS WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
+            ent = docs.get("DOCTO_IN_ID_ENT", (None,))[0]
+            sal = docs.get("DOCTO_IN_ID_SAL", (None,))[0]
             despues = {a: mtf._exis_art(cur, a, orig["ALMACEN_ID"])[0] for a in conteo}
             mal = [a for a in conteo if abs(despues[a] - conteo[a]) > 1e-6]
             folios = {}
@@ -208,8 +256,7 @@ def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None, cero
                     r = mtf._uno(cur, "SELECT FOLIO FROM DOCTOS_IN WHERE DOCTO_IN_ID = ?", (did,))
                     folios[k] = mtf._t(r[0]) if r else None
             cambian = [a for a in conteo if abs(antes[a] - conteo[a]) > 1e-6]
-            if not ent and not sal and cambian:
-                raise ErrorMicrosip("Aplicar", "Microsip no generó las entradas/salidas al marcar el inventario como aplicado; no se guardó nada")
+
             if mal:
                 claves = {d[2]: mtf._t(d[1]) for d in dets}
                 claves.update({x["articulo_id"]: x["clave"] for x in agregados_cero})
