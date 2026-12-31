@@ -20757,6 +20757,25 @@ def api_oc_pedido_correr(base: str = "pruebas", probar: bool = True, usuario: di
 # Traspaso → factura: ahora es módulo aparte (traspaso_factura.py, página /traspaso-factura).
 
 
+class DuplicarInvFisIn(BaseModel):
+    folio: str = Field(min_length=2, max_length=30)
+    probar: bool = True
+
+
+@app.post("/api/microsip/invfis/duplicar")
+def api_duplicar_invfis(datos: DuplicarInvFisIn, usuario: dict = Depends(requiere_admin_completo)):
+    """Copia un inventario físico (DOCTOS_INVFIS) con fecha de hoy y sin aplicar. probar=True: ROLLBACK."""
+    import microsip_invfis_duplicar as mid
+    _requiere_microsip_disponible()
+    cfg = _oc_pedido_cfg(usuario["empresa_id"], "real")
+    try:
+        return mid.duplicar(cfg, datos.folio, probar=datos.probar, usuario="TICKETS-TI")
+    except microsip_escritura.ErrorMicrosip as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"No se pudo: {e}")
+
+
 class CerrarCompletoIn(BaseModel):
     folio: str = Field(min_length=2, max_length=30)
     probar: bool = True

@@ -1,0 +1,125 @@
+"""Duplicar un inventario físico de Microsip (DOCTOS_INVFIS) con la fecha de hoy y SIN aplicar.
+
+Caso (31 dic 2026): ICS000177 (almacén Reparaciones, capturado el 24 jun) quedó mal y ya se canceló. Se quiere el mismo
+conteo en un documento nuevo, fechado hoy, para que lo apliquen en Microsip. Microsip calcula las entradas y salidas al
+aplicarlo contra la existencia de ese momento, así que aquí NO se aplica: solo se copian encabezado, renglones, lotes/series,
+pedimentos y datos particulares. probar=True hace todo y al final ROLLBACK.
+"""
+import re
+
+import fdb
+
+import microsip_escritura as esc
+import microsip_traspaso_factura as mtf
+
+ErrorMicrosip = esc.ErrorMicrosip
+
+
+def _siguiente_folio(esq, cur, folio_base, sucursal_id):
+    m = re.fullmatch(r"([A-Za-z]*)(\d+)", mtf._t(folio_base))
+    if not m:
+        raise ErrorMicrosip("Folio", f"no entiendo el folio {folio_base}")
+    serie, largo = m.group(1), len(mtf._t(folio_base))
+    contador = None
+    if esq.existe("FOLIOS_CONCEPTOS"):
+        filas = mtf._todos(cur, "SELECT FOLIO_CONCEPTO_ID, CONSECUTIVO, SUCURSAL_ID FROM FOLIOS_CONCEPTOS WHERE TRIM(SERIE) = ?", (serie,))
+        filas = [f for f in filas if f[2] == sucursal_id] or filas
+        if len(filas) == 1:
+            contador = filas[0]
+    maximo = 0
+    for (f,) in mtf._todos(cur, "SELECT FOLIO FROM DOCTOS_INVFIS WHERE FOLIO STARTING WITH ?", (serie,)):
+        mm = re.fullmatch(re.escape(serie) + r"(\d+)", mtf._t(f))
+        if mm:
+            maximo = max(maximo, int(mm.group(1)))
+    n = max(maximo + 1, int(contador[1] or 0) if contador else 0)
+    while True:
+        folio = serie + str(n).zfill(largo - len(serie))
+        if not mtf._uno(cur, "SELECT 1 FROM DOCTOS_INVFIS WHERE FOLIO = ?", (folio,)):
+            break
+        n += 1
+    if contador:
+        c = cur.connection.cursor()
+        try:
+            c.execute("UPDATE FOLIOS_CONCEPTOS SET CONSECUTIVO = ? WHERE FOLIO_CONCEPTO_ID = ?", (n + 1, contador[0]))
+        finally:
+            mtf._cerrar(c)
+    return folio, bool(contador)
+
+
+def duplicar(config, folio, *, probar=True, usuario=None, descripcion=None):
+    avisos = []
+    con = esc._conectar(config)
+    try:
+        cur = con.cursor()
+        esq = esc._Esquema(cur, usuario)
+        vs = mtf.variantes_folio(folio)
+        orig = esq.fila(f"SELECT * FROM DOCTOS_INVFIS WHERE FOLIO IN ({','.join('?' * len(vs))}) ORDER BY DOCTO_INVFIS_ID DESC", tuple(vs))
+        if not orig:
+            raise ErrorMicrosip("Inventario físico", f"no encontré {folio}")
+        orig = dict(orig)
+        if mtf._t(orig.get("CANCELADO")) != "S":
+            avisos.append(f"{mtf._t(orig['FOLIO'])} no está cancelado: el nuevo es una copia aparte; revisen que no se aplique dos veces.")
+        nuevo_folio, con_contador = _siguiente_folio(esq, cur, orig["FOLIO"], orig.get("SUCURSAL_ID"))
+        if not con_contador:
+            avisos.append("No encontré el contador de folios de esta serie; tomé el siguiente libre después del último folio.")
+        ahora = esc._ahora()
+        texto = descripcion or f"Copia de {mtf._t(orig['FOLIO'])} (cancelado) para aplicarse con fecha {ahora.date().isoformat()} (tickets-ti)"
+        if mtf._t(orig.get("DESCRIPCION")):
+            texto = mtf._t(orig["DESCRIPCION"]) + " | " + texto
+        try:
+            nuevo_id = esc._insertar(esq, "DOCTOS_INVFIS", {
+                "ALMACEN_ID": orig["ALMACEN_ID"], "SUCURSAL_ID": orig.get("SUCURSAL_ID"), "FOLIO": nuevo_folio, "FECHA": ahora.date(),
+                "CANCELADO": "N", "APLICADO": "N", "DESCRIPCION": texto[:200], "DOCTO_IN_ID_ENT": None, "DOCTO_IN_ID_SAL": None,
+                "USUARIO_CREADOR": esq.usuario, "FECHA_HORA_CREACION": ahora, "USUARIO_ULT_MODIF": esq.usuario, "FECHA_HORA_ULT_MODIF": ahora},
+                plantilla=orig, id_col="DOCTO_INVFIS_ID", generador="ID_DOCTOS")
+            dets = mtf._todos(cur, "SELECT DOCTO_INVFIS_DET_ID, CLAVE_ARTICULO, ARTICULO_ID, UNIDADES FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?",
+                              (orig["DOCTO_INVFIS_ID"],))
+            mapa = {}
+            for det_id, clave, art, u in dets:
+                mapa[det_id] = esc._insertar(esq, "DOCTOS_INVFIS_DET", {"DOCTO_INVFIS_ID": nuevo_id, "CLAVE_ARTICULO": clave, "ARTICULO_ID": art,
+                                                                        "UNIDADES": u}, id_col="DOCTO_INVFIS_DET_ID", generador="ID_DOCTOS")
+            n_disc = n_ped = 0
+            for parte in mtf._partes(list(mapa)):
+                ph = ",".join("?" * len(parte))
+                for det_id, disc, u in mtf._todos(cur, f"""SELECT DOCTO_INVFIS_DET_ID, ART_DISCRETO_ID, UNIDADES FROM DESGLOSE_EN_DISCRETOS_INVFIS
+                                                          WHERE DOCTO_INVFIS_DET_ID IN ({ph})""", parte):
+                    esc._insertar(esq, "DESGLOSE_EN_DISCRETOS_INVFIS", {"DOCTO_INVFIS_DET_ID": mapa[det_id], "ART_DISCRETO_ID": disc, "UNIDADES": u},
+                                  id_col="DESGL_DISCRETO_INVFIS_ID", generador="ID_DOCTOS")
+                    n_disc += 1
+                if esq.existe("DESGLOSE_EN_PEDIMENTOS_INVFIS"):
+                    for det_id, ped, u, disc in mtf._todos(cur, f"""SELECT DOCTO_INVFIS_DET_ID, PEDIMENTO_ID, UNIDADES, ART_DISCRETO_ID
+                                                                   FROM DESGLOSE_EN_PEDIMENTOS_INVFIS WHERE DOCTO_INVFIS_DET_ID IN ({ph})""", parte):
+                        esc._insertar(esq, "DESGLOSE_EN_PEDIMENTOS_INVFIS", {"DOCTO_INVFIS_DET_ID": mapa[det_id], "PEDIMENTO_ID": ped,
+                                                                              "UNIDADES": u, "ART_DISCRETO_ID": disc},
+                                      id_col="DESGL_PEDIMENTO_INVFIS_ID", generador="ID_DOCTOS")
+                        n_ped += 1
+            libres = esq.fila("SELECT * FROM LIBRES_INVFIS WHERE DOCTO_INVFIS_ID = ?", (orig["DOCTO_INVFIS_ID"],)) if esq.existe("LIBRES_INVFIS") else None
+            if libres:
+                esc._insertar(esq, "LIBRES_INVFIS", {**{k: v for k, v in dict(libres).items() if k != "DOCTO_INVFIS_ID"}, "DOCTO_INVFIS_ID": nuevo_id})
+        except fdb.DatabaseError as e:
+            raise ErrorMicrosip("Inventario físico (copia)", esc._error_fb(e))
+        # verificación: mismos renglones, unidades y desglose; sin aplicar
+        n_det2, u2 = mtf._uno(cur, "SELECT COUNT(*), COALESCE(SUM(UNIDADES), 0) FROM DOCTOS_INVFIS_DET WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
+        u1 = sum(mtf._f(d[3]) for d in dets)
+        ap = mtf._uno(cur, "SELECT APLICADO, DOCTO_IN_ID_ENT, DOCTO_IN_ID_SAL FROM DOCTOS_INVFIS WHERE DOCTO_INVFIS_ID = ?", (nuevo_id,))
+        if int(n_det2) != len(dets) or abs(mtf._f(u2) - u1) > 1e-6:
+            raise ErrorMicrosip("Verificación", "la copia no quedó con los mismos renglones; no se guardó nada")
+        if mtf._t(ap[0]) == "S" or ap[1] or ap[2]:
+            raise ErrorMicrosip("Verificación", "Microsip aplicó la copia al crearla; no se guardó nada")
+        alm = mtf._nombre(cur, "ALMACENES", "ALMACEN_ID", orig["ALMACEN_ID"])
+        if probar:
+            con.rollback()
+        else:
+            con.commit()
+    except fdb.DatabaseError as e:
+        con.rollback()
+        raise ErrorMicrosip("Microsip", esc._error_fb(e))
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return {"probado": probar, "original": mtf._t(orig["FOLIO"]), "original_fecha": mtf._iso(orig.get("FECHA")),
+            "original_cancelado": mtf._t(orig.get("CANCELADO")) == "S", "folio": nuevo_folio, "fecha": esc._ahora().date().isoformat(),
+            "almacen": alm, "renglones": len(dets), "unidades": round(u1, 4), "lotes_series": n_disc, "pedimentos": n_ped,
+            "aplicado": False, "avisos": avisos}
